@@ -6087,8 +6087,11 @@ async function checkTimingCheck(js) {
   const r = await js(`(async () => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const out = {};
+    // (their motion sensors switched on: since 2026-11-13 each OAK camera's is off until turned on for it)
+    const beacons = ["oak:SIMULATED-OAK-BEACON-0", "oak:SIMULATED-OAK-BEACON-80-CLOCK-2000"];
     try {
-      await MultiCamera.start(["oak:SIMULATED-OAK-BEACON-0", "oak:SIMULATED-OAK-BEACON-80-CLOCK-2000"]);
+      for (const id of beacons) MultiCamera.setOakSettings(id, { imu: true });
+      await MultiCamera.start(beacons);
       for (let i = 0; i < 100 && !(MultiCamera._tiles().length === 2 && MultiCamera._tiles().every((t) => t.oakState === "running")); i++) await sleep(100);
       await sleep(500);
       const flashes = () => { const now = Date.now(); return Array.from({ length: 12 }, (_, k) => now - (now % 1000) - k * 1000); };
@@ -6113,6 +6116,7 @@ async function checkTimingCheck(js) {
       document.getElementById("motionDiscardBtn").click();
     } finally {
       MultiCamera.close();
+      for (const id of beacons) MultiCamera.setOakSettings(id, null);
       await sleep(300);
     }
     return out;
@@ -8269,7 +8273,7 @@ async function checkViewer(jsonPath, files) {
     const csvHead = fs.existsSync(out("csv")) ? fs.readFileSync(out("csv"), "utf8").slice(0, 14) : "";
     const json = JSON.parse(fs.readFileSync(out("json"), "utf8"));
     const glb = fs.readFileSync(out("glb"));
-    const npz = spawnSync("python", ["-c", "import sys, numpy as np; z = np.load(sys.argv[1]); print(z['positions'].shape, list(z['labels']))", out("npz")], { encoding: "utf8" });
+    const npz = spawnSync(process.env.HT_TEST_PYTHON || "python", ["-c", "import sys, numpy as np; z = np.load(sys.argv[1]); print(z['positions'].shape, list(z['labels']))", out("npz")], { encoding: "utf8" });
     check("Take exports are valid files",
       c3d.header.points === 3 && c3d.data.length === 1000 && trc.nMarkers === 3 && trc.nFrames === 1000 && fbxHead === "Kaydara FBX Binary" &&
         csvHead === "Format Version" && json.labels.length === 3 && json.frames.length === 1000 && glb.readUInt32LE(0) === 0x46546c67 && /\(1000, 3, 3\)/.test(npz.stdout),

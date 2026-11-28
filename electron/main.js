@@ -879,10 +879,14 @@ class SimulatedOak {
     const frozen = /FREEZES/.test(options.device || "") && !SimulatedOak.frozeOnce.has(options.device);
     const lag = /BEACON-(\d+)/.exec(options.device || "");
     const clockLate = Number((/CLOCK-(\d+)/.exec(options.device || "") || [0, 0])[1]);
+    // (its pictures of the beacon: 33 greys, from black to white)
     const beacon = lag && {
       lag: Number(lag[1]),
-      white: nativeImage.createFromBitmap(Buffer.alloc(64 * 36 * 4, 255), { width: 64, height: 36 }).toJPEG(80),
-      black: nativeImage.createFromBitmap(Buffer.alloc(64 * 36 * 4, 0).fill(Buffer.from([0, 0, 0, 255])), { width: 64, height: 36 }).toJPEG(80),
+      at: 0,
+      greys: Array.from({ length: 33 }, (_, k) => {
+        const v = Math.round((k * 255) / 32);
+        return nativeImage.createFromBitmap(Buffer.alloc(64 * 36 * 4).fill(Buffer.from([v, v, v, 255])), { width: 64, height: 36 }).toJPEG(80);
+      }),
     };
     if (frozen) SimulatedOak.frozeOnce.add(options.device);
     this.onMessage = onMessage;
@@ -897,13 +901,16 @@ class SimulatedOak {
       infrared: true, night: options.night === "on", nightMode: options.night || "off", dots: !!options.dots, lm: options.lm || "lite", twoHands: !!options.twoHands, xyz: !!options.xyz,
       imu: !!options.imu, imuToCamera: options.imu ? [[1, 0, 0], [0, 1, 0], [0, 0, 1]] : null, // (its motion sensor on its camera's own axes)
       h264 }); // (h264: its colour picture's H.264 too, when asked)
+    let imuAt = t0 - 30; // (the time of its motion sensor's last reading)
     this.timer = setInterval(() => {
-      const t = (Date.now() - t0) / 1000;
+      // (one moment for the whole frame: its time, its picture and its motion readings)
+      const now = Date.now();
+      const t = (now - t0) / 1000;
       const cx = 0.5 + 0.2 * Math.sin(t), cy = 0.75;
       const hand = { lm: T.map(([x, y]) => [cx + x, cy + y, 0]), world: T.map(([x, y]) => [x * 0.75, y * 0.75, 0]), label: "Left", anatomical: false, score: 0.97, lm_score: 0.95, xyz: [120, -40, 850] };
       // (CLOCK-<ms>: its own clock started that long after it did, as a real helper's starts
       // once its camera's running, seconds after its tile opened)
-      const frame = { t: Math.round(t * 1000) - clockLate, u: Date.now(), w, h, fps: 30, hands: options.hands === false ? [] : [hand] };
+      const frame = { t: Math.round(t * 1000) - clockLate, u: now, w, h, fps: 30, hands: options.hands === false ? [] : [hand] };
       // Its chip's temperature (one whose id has HOT-<°C>: that hot, for the checks' too-hot alerts).
       frame.chipC = Number((/HOT-(\d+)/.exec(options.device || "") || [])[1]) || 47.5;
       // As oak_bridge.py --simulate: a cat walking along the bottom (moving its ninth of the
@@ -922,13 +929,22 @@ class SimulatedOak {
         onMessage({ video: { u: frame.u, key: pic.key }, data: pic.data });
       }
       if (options.imu) {
-        const now = Date.now();
+        // (100 readings a second, as a real one sends: those since the last frame, however late it came; 3 a
+        // frame fell short when the computer was busy)
         frame.imu = [];
-        for (let k = 3; k >= 1; k--) frame.imu.push([now - k * 10, 0.1, -9.8, 0.2, 0.01, 0.5 * Math.sin(t), 0]);
+        for (; imuAt + 10 <= now; imuAt += 10) frame.imu.push([imuAt + 10, 0.1, -9.8, 0.2, 0.01, 0.5 * Math.sin(t), 0]);
       }
       // A camera whose id has BEACON-<ms> films a beacon flashing once a second (white for the
-      // first half), that many ms late (for the checks' timing check).
-      if (beacon) return onMessage({ frame, jpeg: (Date.now() - beacon.lag) % 1000 < 500 ? beacon.white : beacon.black });
+      // first half), that many ms late (for the checks' timing check). As a real camera's, each
+      // picture is as bright as the beacon was on average since the one before (one taken as it
+      // flashed is grey), so the timing check can place each flash between two pictures.
+      if (beacon) {
+        const whiteFor = (at) => { const s = at - beacon.lag; return Math.floor(s / 1000) * 500 + Math.min(500, ((s % 1000) + 1000) % 1000); };
+        const from = beacon.at || now - 33;
+        beacon.at = now;
+        const lit = now > from ? (whiteFor(now) - whiteFor(from)) / (now - from) : (now - beacon.lag) % 1000 < 500 ? 1 : 0;
+        return onMessage({ frame, jpeg: beacon.greys[Math.round(lit * 32)] });
+      }
       onMessage({ frame, jpeg });
     }, 33);
     // A camera whose id has CRASHES crashes after a second each time it runs, as oak_bridge.py
@@ -2373,7 +2389,7 @@ function registerIpc() {
 // HT_CLUSTER_CALL_SIM (the checks): several devices on this computer, [{ name, port }], each page saying which it is.
 let clusterCall = null;
 if (APP.kind === "clustercall") {
-  const { Notification, Tray } = require("electron");
+  const { Notification } = require("electron");
   const { createClusterCall, createRig } = require("./cluster-call");
   let sim = null;
   try {
@@ -2527,8 +2543,12 @@ function clusterCallWindow() {
     mainWindow.focus();
   };
   try {
+    // (Tray asked for here: the one Cluster Call's setup above asked for is only in its own block, so the tray
+    // never came, the error hidden by the catch below)
+    const { Tray } = require("electron");
     const icon = nativeImage.createFromPath(path.join(APP_ROOT, "build", "icon.png"));
     clusterCall.tray = new Tray(icon.isEmpty() ? icon : icon.resize({ width: 16, height: 16 }));
+    if (process.env.HT_CLUSTER_CALL_SIM) global.clusterCallTray = clusterCall.tray; // (for the checks to see it)
     clusterCall.tray.setToolTip("Cluster Call: ready for calls");
     clusterCall.tray.setContextMenu(Menu.buildFromTemplate([
       { label: "Open Cluster Call", click: open },

@@ -104,6 +104,8 @@ def imu_to_camera(device):
     """How its motion sensor sits against its colour camera: the 3 x 3 rotation taking the sensor's axes to the
     camera's (x right, y down, z out of the lens), from its own calibration; None when it can't be told."""
     try:
+        import depthai as dai  # (imported in each function that uses it: without this, a NameError always gave None)
+
         socket = getattr(dai.CameraBoardSocket, "CAM_A", None) or dai.CameraBoardSocket.RGB
         m = device.readCalibration().getImuToCameraExtrinsics(socket, True)
         r = [[round(float(m[i][j]), 5) for j in range(3)] for i in range(3)]

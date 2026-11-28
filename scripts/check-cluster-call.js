@@ -343,6 +343,10 @@ app.whenReady().then(async () => {
 
     // Each computer app's own page is in what's packaged (package.json's build files; these checks run from the folder,
     // where every file is there: Cluster Call's own page was missing from its packages until 2026-11-27, a blank window).
+    // The tray icon (Open, Quit): Tray had been asked for only inside Cluster Call's setup block, so making the icon
+    // threw and the catch hid it (found 2026-11-28 by ESLint's no-undef).
+    const tray = global.clusterCallTray;
+    check("Cluster Call's tray icon is there, to open it or quit when its window is closed", !!tray && !tray.isDestroyed(), tray ? "destroyed" : "no tray");
     const packaged = require("../package.json").build.files;
     const mainSource = fs.readFileSync(path.join(ROOT, "electron/main.js"), "utf8");
     const pages = [...mainSource.matchAll(/^\s+\w+: \{ name: "[^"]+", page: "([^"]+)"/gm)].map((m) => m[1]);

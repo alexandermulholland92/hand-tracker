@@ -290,7 +290,8 @@ print(json.dumps(out))
 `;
 
 function checkNPZ(file, jsonFile, data) {
-  const run = spawnSync("python", ["-c", NPZ_CHECK, file, jsonFile], { encoding: "utf8" });
+  // (HT_TEST_PYTHON: a Python with NumPy, where the one on the PATH has none: as HT_TEST_FFMPEG for ffmpeg)
+  const run = spawnSync(process.env.HT_TEST_PYTHON || "python", ["-c", NPZ_CHECK, file, jsonFile], { encoding: "utf8" });
   if (run.status !== 0) return { ok: false, detail: (run.stderr || run.error || "python failed").toString().slice(-300) };
   const out = JSON.parse(run.stdout);
   const ok =
