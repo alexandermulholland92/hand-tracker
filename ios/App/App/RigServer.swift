@@ -69,7 +69,7 @@ public class RigServerPlugin: CAPPlugin, CAPBridgedPlugin {
     // A picked camera's id: "cam:" and its name here ("cam:Back Camera"), any printable characters
     // but quotes and angle brackets (electron/remote-record.js's PICK_ID).
     static let pickId = "^[^\\x00-\\x1f\\x7f<>\"'`]{1,200}$"
-    static let csp = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src blob:; media-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'"
+    static let csp = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src blob:; media-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'"
     static let jsonType = "application/json; charset=utf-8"
 
     private let queue = DispatchQueue(label: "hand-tracker.rig-server", attributes: .concurrent)
@@ -902,9 +902,14 @@ public class RigServerPlugin: CAPPlugin, CAPBridgedPlugin {
             guard let page = asset("remote-client.html") else { return Self.error(404, "Not found") }
             return Response(code: 200, type: "text/html; charset=utf-8", body: page, csp: Self.csp)
         }
-        if r.method == "GET" && (r.path == "/remote-client.js" || r.path == "/bt-link-client.js" || r.path == "/screen-modes.js") {
+        if r.method == "GET" && (r.path == "/remote-client.js" || r.path == "/bt-link-client.js" || r.path == "/screen-modes.js" || r.path == "/appearance.js") {
             guard let js = asset(String(r.path.dropFirst())) else { return Self.error(404, "Not found") }
             return Response(code: 200, type: "text/javascript; charset=utf-8", body: js)
+        }
+        // (the page's look: theme.css, with appearance.js above)
+        if r.method == "GET" && r.path == "/theme.css" {
+            guard let css = asset("theme.css") else { return Self.error(404, "Not found") }
+            return Response(code: 200, type: "text/css; charset=utf-8", body: css)
         }
         if !r.path.hasPrefix("/api/") { return Self.error(404, "Not found") }
         if !authorized(r) && !(r.path.hasPrefix("/api/ha/") && basicOk(r)) { return Self.error(401, "This page's key isn't the one Hand Tracker shows now.") }

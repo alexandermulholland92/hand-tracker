@@ -8,14 +8,17 @@
 <!-- The Android app controlling the phone itself: the small window that tracks your hand
      while other apps are in front (phone-control.js, in PhoneControlService.java's overlay). -->
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'" />
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' data: blob: https://cloudflareinsights.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'" />
 <title>Hand Tracker</title>
+<!-- The look (appearance.js: Appearance in the app's settings): theme.css's colors, set before the page is drawn. -->
+<link rel="stylesheet" href="theme.css" />
+<script src="appearance.js"></script>
 <style>
-  html, body { margin: 0; height: 100%; background: #0e0f12; overflow: hidden; }
+  html, body { margin: 0; height: 100%; background: #0b0c0f; overflow: hidden; } /* (a camera's picture: dark, in every look) */
   #stage { width: 100%; height: 100%; object-fit: cover; display: block; }
   #video { display: none; }
   #message { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 4px;
-    color: #c9c9cf; font: 11px "Segoe UI", system-ui, sans-serif; }
+    color: #c9cdd6; font: 11px var(--font); }
   #message[hidden] { display: none; }
 </style>
 </head>

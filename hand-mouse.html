@@ -10,58 +10,60 @@
      each can control (hand-mouse.js). scripts/build-web.js --hand-mouse makes it the phone apps'
      index.html; the computer apps open it as their page. -->
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'" />
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' data: blob: https://cloudflareinsights.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'" />
 <title>Hand Mouse</title>
+<!-- The look (appearance.js: Appearance in the app's settings): theme.css's colors, set before the page is drawn. -->
+<link rel="stylesheet" href="theme.css" />
+<script src="appearance.js"></script>
 <style>
   * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 16px; background: #0e0f12; color: #e8e8ea;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  }
+  body { margin: 0; padding: 16px; }
   [hidden] { display: none !important; }
   header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-  h1 { font-size: 16px; font-weight: 600; margin: 0; flex: 1; }
-  #buildInfo { font-size: 11px; opacity: 0.45; white-space: nowrap; }
+  h1 { font-size: 19px; font-weight: 650; letter-spacing: -0.01em; margin: 0; flex: 1; color: var(--text-strong); }
+  #buildInfo { font-size: 11px; color: var(--text-faint); white-space: nowrap; }
   #backBtn { padding: 6px 12px; }
 
   #chooser { display: flex; flex-direction: column; gap: 12px; }
   #chooser > p { margin: 0 0 4px; font-size: 14px; opacity: 0.7; }
+  /* The choices: big cards, the accent along the left. */
   .choice {
     display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: 100%;
-    padding: 18px 18px; border-radius: 12px; border: 1px solid #2c2e36; background: #17181c;
-    color: #e8e8ea; font-family: inherit; text-align: left; cursor: pointer;
+    padding: 18px 20px; border-radius: var(--radius-l); border: 1px solid var(--card-border); background: var(--surface);
+    color: var(--text); font-family: inherit; text-align: left; cursor: pointer; box-shadow: var(--shadow-s); border-left: 4px solid var(--accent);
   }
-  .choice:active { background: #1f2026; }
-  .choice b { font-size: 18px; font-weight: 600; }
-  .choice span { font-size: 13px; opacity: 0.6; line-height: 1.4; }
+  .choice:hover:not(:disabled) { background: var(--surface-2); border-color: var(--accent); }
+  .choice:active:not(:disabled) { transform: translateY(1px); }
+  .choice b { font-size: 18px; font-weight: 650; color: var(--text-strong); }
+  .choice span { font-size: 13px; color: var(--text-dim); line-height: 1.45; }
+  :root[data-look="glass"] .choice { -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
+  :root[data-look="bright"] .choice { border-radius: var(--radius-l); border-left: 0; background-image: linear-gradient(135deg, rgba(124, 58, 237, 0.08), rgba(219, 39, 119, 0.06)); }
 
-  #stageWrap { position: relative; width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: 10px; overflow: hidden; }
+  #stageWrap { position: relative; width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: var(--radius-l); overflow: hidden; box-shadow: var(--shadow); }
   #stage { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
   #video { display: none; }
   #stageMessage {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
-    padding: 16px; font-size: 13px; color: #c9c9cf;
+    padding: 16px; font-size: 13px; color: #c9cdd6; /* (over the camera's black: light, in every look) */
   }
   #stageMessage.error { color: #ffc9c9; }
 
-  .card { background: #17181c; border-radius: 10px; padding: 14px 16px; margin-top: 12px; }
-  .section-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.45; margin: 12px 0 6px; }
+  .card { background: var(--surface); border: 1px solid var(--card-border); border-radius: var(--radius-l); padding: 14px 16px; margin-top: 12px; box-shadow: var(--shadow-s); }
+  .section-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-faint); margin: 12px 0 6px; }
   .card > .section-label:first-child { margin-top: 0; }
   .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
-  .toolbar label { font-size: 12px; opacity: 0.85; display: inline-flex; align-items: center; gap: 6px; }
-  button, select, input[type="text"] {
-    padding: 8px 12px; border-radius: 6px; border: 1px solid #333;
-    background: #1a1b1f; color: #e8e8ea; font-size: 13px; font-family: inherit;
-  }
-  select { padding: 6px 8px; max-width: 220px; }
-  button { cursor: pointer; }
-  button:disabled, select:disabled { opacity: 0.45; cursor: default; }
-  button.active { background: #2b5c3f; border-color: #51cf66; color: #d3f9d8; }
-  button.primary { background: #1f4f7a; border-color: #4dabf7; color: #d0ebff; }
+  .toolbar label { font-size: 12px; color: var(--text-dim); display: inline-flex; align-items: center; gap: 6px; }
+  /* (colors, corners and hover: theme.css) */
+  button, select, input[type="text"] { font-size: 13px; }
+  button { padding: 8px 13px; }
+  select, input[type="text"] { padding: 6px 9px; }
+  select { max-width: 220px; }
   kbd { display: none; }
   .note { font-size: 12px; opacity: 0.6; margin-top: 10px; line-height: 1.5; }
-  .notice { margin-top: 10px; padding: 12px 14px; border: 1px solid #4dabf7; border-radius: 8px; background: #14202c; font-size: 13px; line-height: 1.5; }
+  .notice { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: var(--radius-m); background: var(--accent-soft); font-size: 13px; line-height: 1.5; }
   .notice p, .notice ul { margin: 8px 0; } .notice ul { padding-left: 18px; }
+  .app-foot { margin: 14px 0 6px; padding-top: 12px; border-top: 1px solid var(--border-soft); font-size: 12px; color: var(--text-dim); }
+  .app-foot label { display: inline-flex; align-items: center; gap: 8px; }
   #linkCodeInput { flex: 1; min-width: 180px; }
   .link-pair { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; margin-top: 8px; }
   .link-pair canvas { width: 180px; height: 180px; image-rendering: pixelated; border-radius: 6px; }
@@ -73,20 +75,20 @@
      the top with the app shown full screen over the website (as in index.html). */
   #hbUrl { flex: 1 1 200px; min-width: 0; }
   #hbBar { position: fixed; top: 0; left: 0; right: 0; z-index: 50; display: flex; gap: 6px; align-items: center; padding: 6px 8px;
-    background: rgba(14, 15, 18, 0.82); font-size: 13px; }
+    background: var(--overlay); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); font-size: 13px; }
   #hbBar button { padding: 6px 10px; font-size: 13px; }
   #hbBar #hbTitle { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.8; }
   html.hb-pip, html.hb-pip body { overflow: hidden; }
   html.hb-pip #stageWrap { display: block !important; position: fixed; inset: 0; z-index: 45; aspect-ratio: auto; border-radius: 0; }
-  html.hb-pip #hbBar { top: auto; bottom: 0; gap: 4px; padding: 4px; background: rgba(14, 15, 18, 0.6); }
+  html.hb-pip #hbBar { top: auto; bottom: 0; gap: 4px; padding: 4px; background: var(--overlay); }
   html.hb-pip #hbBar button { flex: 1 1 0; min-width: 0; padding: 5px 0; font-size: 15px; }
   html.hb-pip #hbBar #hbTitle { display: none; }
   .steps { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
   .steps button { text-align: left; }
-  .action-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 0; border-top: 1px solid #25272e; font-size: 12px; }
+  .action-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 0; border-top: 1px solid var(--border-soft); font-size: 12px; }
   .action-row select, .action-row input[type="text"] { padding: 4px 6px; font-size: 12px; }
   .action-row input[type="text"] { min-width: 150px; flex: 1; }
-  .action-row input[type="number"] { width: 58px; padding: 3px 4px; background: #1a1b1f; color: #e8e8ea; border: 1px solid #333; border-radius: 5px; font: inherit; }
+  .action-row input[type="number"] { width: 58px; padding: 3px 4px; font: inherit; }
   .action-row button { padding: 3px 9px; }
 </style>
 </head>
@@ -111,6 +113,9 @@
   <button class="choice" data-mode="browser" data-for="ios"><b>Hand browser</b><span>Websites full screen, worked with your hand: it taps, scrolls and types. (iOS lets no app tap inside other apps.)</span></button>
   <button class="choice" data-mode="gestures" data-for="android desktop ios"><b>My gestures</b><span>Record your own hand shapes and movements, and choose what gestures do.</span></button>
   <p id="noApp" class="note" hidden>Hand Mouse runs in its app: for Android, iPhone and iPad, Windows, Mac and Linux.</p>
+  <footer class="app-foot">
+    <label title="How the app looks: Auto follows this device's light or dark setting. Remembered on this device.">Appearance <select id="appearanceSelect" data-appearance></select></label>
+  </footer>
 </section>
 
 <section id="running" hidden>

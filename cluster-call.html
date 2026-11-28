@@ -7,71 +7,74 @@
 <!-- Cluster Call (an app of its own: the computer apps' "clustercall" builds, scripts/dist.js --app clustercall): video calls between
      your own devices over Tailscale. The page: cluster-call-page.js; each call set up through electron/cluster-call.js,
      its pictures and sound sent straight between the two apps (WebRTC). -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src 'self' https://*.ts.net:47865; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src 'self' https://*.ts.net:47865 https://cloudflareinsights.com; base-uri 'none'; form-action 'none'" />
 <title>Cluster Call</title>
+<!-- The look (appearance.js: Appearance in the app's settings): theme.css's colors, set before the page is drawn. -->
+<link rel="stylesheet" href="theme.css" />
+<script src="appearance.js"></script>
 <style>
   * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 16px; background: #0e0f12; color: #e8e8ea;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 14px;
-  }
+  body { margin: 0; padding: 16px; font-size: 14px; }
   [hidden] { display: none !important; }
   main { max-width: 1040px; margin: 0 auto; }
   header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; }
-  h1 { font-size: 17px; font-weight: 600; margin: 0; }
+  h1 { font-size: 19px; font-weight: 650; letter-spacing: -0.01em; margin: 0; color: var(--text-strong); }
   h2 { font-size: 14px; font-weight: 600; margin: 18px 0 8px; display: flex; align-items: center; gap: 10px; }
   #me { font-size: 12px; opacity: 0.55; }
-  button, select {
-    font: inherit; font-size: 13px; color: #e8e8ea; background: #22242b; border: 1px solid #343743;
-    border-radius: 8px; padding: 6px 11px; cursor: pointer;
-  }
-  button:hover { background: #2a2d36; }
-  button:disabled { opacity: 0.45; cursor: default; }
-  button.go { background: #2b8a3e; border-color: #37a14c; }
-  button.stop { background: #c92a2a; border-color: #e03131; }
-  button.on { background: #2f5fd0; border-color: #3b6ce0; }
+  /* (colors, corners and hover: theme.css) */
+  button, select { font: inherit; font-size: 13px; padding: 6px 12px; }
+  button.go { background: var(--go-bg); border-color: var(--on-border); color: var(--go-fg); box-shadow: var(--glow-on); }
+  button.go:hover:not(:disabled) { background: var(--go-bg); filter: brightness(1.1); }
+  button.stop { background: var(--danger); border-color: var(--danger); color: #fff; }
+  button.stop:hover:not(:disabled) { background: var(--danger); filter: brightness(1.1); }
+  button.on { background: var(--accent-bg); border-color: var(--accent); color: var(--accent-fg); }
   label { display: inline-flex; align-items: center; gap: 6px; }
   .sub { font-size: 12px; opacity: 0.55; }
   .note { font-size: 13px; opacity: 0.75; min-height: 18px; margin: 10px 0; }
-  .note.err { color: #ffa8a8; opacity: 1; }
+  .note.err { color: var(--danger-text); opacity: 1; }
   .home { display: grid; grid-template-columns: 320px 1fr; gap: 18px; align-items: start; }
   @media (max-width: 720px) { .home { grid-template-columns: 1fr; } }
-  .preview { position: relative; aspect-ratio: 4 / 3; background: #000; border-radius: 12px; overflow: hidden; }
+  .preview { position: relative; aspect-ratio: 4 / 3; background: #000; border-radius: var(--radius-l); overflow: hidden; box-shadow: var(--shadow); border: 1px solid var(--card-border); }
+  .preview .off { color: #fff; }
   .preview video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
   .preview .off { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; opacity: 0.6; }
   .choices { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
   .choices select { max-width: 100%; }
   #devices { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   #devices li {
-    display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px;
-    background: #17181c; border: 1px solid #2c2e36;
+    display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: var(--radius-m);
+    background: var(--surface); border: 1px solid var(--card-border); box-shadow: var(--shadow-s);
   }
+  :root[data-look="glass"] #devices li { -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
   #devices li .name { font-weight: 600; }
   #devices li .what { font-size: 12px; opacity: 0.55; flex: 1; }
   #devices li.off { opacity: 0.5; }
   .overlay {
-    position: fixed; inset: 0; background: rgba(8, 9, 11, 0.86); display: flex; flex-direction: column;
+    position: fixed; inset: 0; background: var(--overlay); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 18px; z-index: 10;
   }
   .overlay .who { font-size: 22px; font-weight: 600; }
   .overlay .row { display: flex; gap: 14px; }
   .overlay button { font-size: 16px; padding: 10px 22px; border-radius: 22px; }
-  #call { position: fixed; inset: 0; background: #000; z-index: 5; }
+  #call { position: fixed; inset: 0; background: #000; z-index: 5; color: #fff; } /* (over the other side's picture: light, in every look) */
   #remote { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
   #self {
     position: absolute; right: 16px; top: 16px; width: 22%; max-width: 260px; aspect-ratio: 4 / 3; object-fit: cover;
-    border-radius: 10px; border: 1px solid #343743; transform: scaleX(-1); background: #111;
+    border-radius: 10px; border: 1px solid var(--border); transform: scaleX(-1); background: #111;
   }
   #remoteName { position: absolute; left: 16px; top: 14px; font-weight: 600; text-shadow: 0 1px 3px #000; }
   #remoteState { position: absolute; left: 16px; top: 38px; font-size: 13px; opacity: 0.85; text-shadow: 0 1px 3px #000; }
   .bar {
     position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; gap: 10px; align-items: center;
-    background: rgba(23, 24, 28, 0.85); padding: 10px 14px; border-radius: 16px; flex-wrap: wrap; justify-content: center;
+    background: rgba(18, 20, 26, 0.72); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); padding: 10px 14px; border-radius: 18px;
+    border: 1px solid rgba(255, 255, 255, 0.12); flex-wrap: wrap; justify-content: center;
   }
   #callTime { font-variant-numeric: tabular-nums; opacity: 0.7; min-width: 44px; }
   #callNote { position: absolute; left: 16px; bottom: 84px; }
   /* Picture-in-picture on Android: the whole app small over other apps (screen-modes.js), only the other side's picture */
   html.pip body { padding: 0; }
+  /* (Appearance: the look, at the foot of the page) */
+  .app-foot { margin: 22px 0 6px; padding-top: 12px; border-top: 1px solid var(--border-soft); font-size: 12px; color: var(--text-dim); }
   html.pip #call .bar, html.pip #self, html.pip #remoteName, html.pip #remoteState, html.pip #callNote { display: none !important; }
 </style>
 </head>
@@ -96,6 +99,9 @@
       <p class="sub">Your own devices on Tailscale. One with Cluster Call open (or waiting in the background) can be called.</p>
     </div>
   </div>
+  <footer class="app-foot">
+    <label title="How the app looks: Auto follows this device's light or dark setting. Remembered on this device.">Appearance <select id="appearanceSelect" data-appearance></select></label>
+  </footer>
 </main>
 
 <div class="overlay" id="ringing" hidden>

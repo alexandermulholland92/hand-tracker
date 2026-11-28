@@ -24,7 +24,8 @@
  *   const remote = new RemoteRecordServer({ keyStore, page: (name) => text, host, ask, onWantPreviews, wifi, hotspot });
  *     wifi: { available(), status() -> { connecting, last }, list() -> { current, networks },
  *             connect(ssid, password) -> { ok, message } } or null; hotspot() -> its address or null
- *     (page("html") / page("js") / page("screen"): remote-client.html / remote-client.js / screen-modes.js)
+ *     (page("html") / page("js") / page("screen") / page("theme") / page("look"): remote-client.html / remote-client.js /
+ *     screen-modes.js / theme.css / appearance.js)
  *   await remote.start();   // -> status { on, port, addresses: [{ address, kind }], urls: [{ kind, url, keyed }], viewer }
  *   remote.on("status", (s) => …); remote.newKey(); remote.stop();
  *   remote.setState(state); // what the page shows, from the main window (about twice a second)
@@ -144,7 +145,7 @@ const VIDEO_QUALITIES = ["low", "standard", "high", "best"]; // (camera-video.js
 const RIG_HOST = /^(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*):(\d{1,5})$/i;
 const RIG_PATH = /^\/api\/(state|command|imu(\?name=[A-Za-z0-9%._-]{1,60})?|wifi|takes|history\?span=(1h|24h|7d)(&after=\d{1,15})?|preview\?i=[0-3](&full=1)?(&after=\d{1,12})?|video\?i=[0-3]&after=\d{1,12}|take\?f=[A-Za-z0-9%._~!*'()-]{1,800}&at=\d{1,12}|listen(\?after=\d{1,12})?|talk)$/;
 
-const PAGE_CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src blob:; media-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'";
+const PAGE_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src blob:; media-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'";
 
 // A camera's video for a page (/api/video): records one after another, each a 17-byte head (its kind: 1 a
 // keyframe's picture, 2 another picture, 3 a frame's hands and objects as JSON; its picture number (32 bits;
@@ -1298,6 +1299,9 @@ class RemoteRecordServer extends EventEmitter {
     if (req.method === "GET" && url.pathname === "/bt-link-client.js") return this.send(res, 200, this.page("bt"), "text/javascript; charset=utf-8");
     // (full screen and picture-in-picture for a camera: screen-modes.js)
     if (req.method === "GET" && url.pathname === "/screen-modes.js") return this.send(res, 200, this.page("screen"), "text/javascript; charset=utf-8");
+    // (its look: theme.css and appearance.js, Appearance in the page's settings; 2026-11-28)
+    if (req.method === "GET" && url.pathname === "/theme.css") return this.send(res, 200, this.page("theme"), "text/css; charset=utf-8");
+    if (req.method === "GET" && url.pathname === "/appearance.js") return this.send(res, 200, this.page("look"), "text/javascript; charset=utf-8");
     if (!url.pathname.startsWith("/api/")) return this.send(res, 404, { error: "Not found" });
     // ---------- Home Assistant (the user, 2026-11-26: "make the video be able to be linked to home assistant") ----------
     // An alert's photo or clip by the signed link sent to Home Assistant's webhook with it (haLink): that file only.

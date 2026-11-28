@@ -9,9 +9,12 @@
      "converter" flavor and the iPhone app's "converter" build; the computer apps open viewer.html
      itself): the Recording Converter (viewer.html) on its own, with no way back to a tracker.
      recording-converter.js. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src https://cloudflareinsights.com" />
 <title>Recording Converter</title>
-<style>body { margin: 0; background: #0e0f12; }</style>
+<!-- The look (appearance.js: Appearance in the app's settings): theme.css's colors, set before the page is drawn. -->
+<link rel="stylesheet" href="theme.css" />
+<script src="appearance.js"></script>
+<style>body { margin: 0; }</style>
 </head>
 <body>
 <script src="recording-converter.js"></script>

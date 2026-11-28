@@ -1,0 +1,161 @@
+/* theme.css: the look of every page, in the apps and on the website (the user, 2026-11-28: "make them look more
+   modern and prettier", with "A choice in settings"): Polished dark, Light, Glassy dark or Bright and colorful, set on
+   <html data-look="…"> by appearance.js (Auto: the device's light or dark). Each page's own styles use these colors
+   (var(--…)) and keep their own layout; the controls every page has are styled here once. */
+
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --radius-s: 8px; --radius-m: 12px; --radius-l: 16px; --radius-pill: 999px;
+  --pad-btn: 7px 13px; --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --bg-image: none; --blur: none; --glow: none; --glow-on: none; --glow-rec: none;
+  --stage-bg: #000;
+}
+
+/* Polished dark (also Auto on a device set to dark) */
+:root, :root[data-look="dark"] {
+  color-scheme: dark;
+  --bg: #0c0d10; --surface: #15171b; --surface-2: #1c1e23; --surface-3: #24272d; --sunken: #0f1013;
+  --border: #2c2f36; --border-soft: #212329; --card-border: #1f2126;
+  --text: #eceef2; --text-dim: #b3b8c2; --text-faint: #7e838d; --text-strong: #ffffff;
+  --accent: #4dabf7; --accent-text: #79c0ff; --accent-bg: #1d4a78; --accent-bg-hover: #23578b; --accent-fg: #e1f0ff; --accent-soft: #14273a;
+  --on-bg: #1f4b33; --on-bg-hover: #255a3d; --on-border: #4fca70; --on-fg: #d6f6df;
+  --rec-bg: #55222a; --rec-bg-hover: #642831; --rec-border: #ff6b6b; --rec-fg: #ffd2d2;
+  --danger: #ff6b6b; --danger-text: #ff9e9e; --ok: #51cf66; --warn: #ff922b; --warn-text: #ffb46b;
+  --ok-bg: #14301f; --ok-border: #2f7d47; --ok-fg: #d3f9d8; --fail-bg: #3a1a1d; --fail-border: #8f2d36; --fail-fg: #ffc9c9;
+  --left: #4dabf7; --right: #ff922b; --track: #2a2d34; --focus: #79c0ff;
+  --go-bg: #2b8a3e; --go-fg: #ffffff; --warn-bg: #5a3518; --warn-border: #8a4c25; --warn-fg: #ffd8a8;
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.45); --shadow-s: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --overlay: rgba(12, 13, 16, 0.82); --backdrop: rgba(0, 0, 0, 0.62);
+  --stage-msg-bg: #0a0b0d; --stage-msg: #c9cdd6;
+  --badge-rec-bg: rgba(85, 34, 42, 0.92); --badge-pause-bg: rgba(22, 43, 68, 0.92);
+}
+
+/* Light (also Auto on a device set to light) */
+:root[data-look="light"] {
+  color-scheme: light;
+  --bg: #f2f4f7; --surface: #ffffff; --surface-2: #f6f7f9; --surface-3: #eceef3; --sunken: #eef0f4;
+  --border: #d6dae2; --border-soft: #e5e8ee; --card-border: #e3e6ec;
+  --text: #1b1e25; --text-dim: #4f5662; --text-faint: #858b96; --text-strong: #000000;
+  --accent: #2563eb; --accent-text: #1d4fd8; --accent-bg: #2563eb; --accent-bg-hover: #1d55d4; --accent-fg: #ffffff; --accent-soft: #e8efff;
+  --on-bg: #e4f6ea; --on-bg-hover: #d5f0de; --on-border: #2f9e44; --on-fg: #1c6631;
+  --rec-bg: #fff0f0; --rec-bg-hover: #ffe2e2; --rec-border: #e03131; --rec-fg: #b42323;
+  --danger: #e03131; --danger-text: #c92a2a; --ok: #2f9e44; --warn: #e8590c; --warn-text: #c4470a;
+  --ok-bg: #ebfbee; --ok-border: #8ce99a; --ok-fg: #1c6631; --fail-bg: #fff5f5; --fail-border: #ffa8a8; --fail-fg: #b42323;
+  --left: #1c7ed6; --right: #e8590c; --track: #e1e5eb; --focus: #2563eb;
+  --go-bg: #2f9e44; --go-fg: #ffffff; --warn-bg: #fff4e6; --warn-border: #f08c00; --warn-fg: #a14a00;
+  --shadow: 0 12px 30px rgba(22, 34, 58, 0.14); --shadow-s: 0 1px 2px rgba(22, 34, 58, 0.08);
+  --overlay: rgba(255, 255, 255, 0.86); --backdrop: rgba(20, 24, 32, 0.4);
+  --stage-msg-bg: #e9ecf1; --stage-msg: #3d4450;
+  --badge-rec-bg: rgba(140, 22, 30, 0.88); --badge-pause-bg: rgba(18, 52, 110, 0.88);
+}
+
+/* Glassy dark: see-through, blurred panels over a deep, softly lit background; a glowing accent */
+:root[data-look="glass"] {
+  color-scheme: dark;
+  --bg: #070912;
+  --bg-image: radial-gradient(900px 600px at 6% -8%, rgba(64, 132, 255, 0.5), transparent 62%),
+    radial-gradient(800px 560px at 100% 4%, rgba(168, 85, 247, 0.42), transparent 60%),
+    radial-gradient(900px 700px at 70% 105%, rgba(20, 200, 210, 0.3), transparent 62%),
+    radial-gradient(700px 500px at 0% 90%, rgba(236, 72, 153, 0.22), transparent 60%);
+  --surface: rgba(255, 255, 255, 0.07); --surface-2: rgba(255, 255, 255, 0.09); --surface-3: rgba(255, 255, 255, 0.15); --sunken: rgba(0, 0, 0, 0.3);
+  --border: rgba(255, 255, 255, 0.18); --border-soft: rgba(255, 255, 255, 0.1); --card-border: rgba(255, 255, 255, 0.16);
+  --text: #eef2ff; --text-dim: #b8c1da; --text-faint: #8791ab; --text-strong: #ffffff;
+  --accent: #5ee7ff; --accent-text: #86eeff; --accent-bg: rgba(94, 231, 255, 0.16); --accent-bg-hover: rgba(94, 231, 255, 0.26); --accent-fg: #e4fcff; --accent-soft: rgba(94, 231, 255, 0.1);
+  --on-bg: rgba(70, 227, 160, 0.16); --on-bg-hover: rgba(70, 227, 160, 0.26); --on-border: #46e3a0; --on-fg: #dcffef;
+  --rec-bg: rgba(255, 92, 120, 0.18); --rec-bg-hover: rgba(255, 92, 120, 0.28); --rec-border: #ff6b86; --rec-fg: #ffdbe2;
+  --danger: #ff6b86; --danger-text: #ffa3b5; --ok: #46e3a0; --warn: #ffb547; --warn-text: #ffc97a;
+  --ok-bg: rgba(70, 227, 160, 0.12); --ok-border: rgba(70, 227, 160, 0.45); --ok-fg: #dcffef;
+  --fail-bg: rgba(255, 92, 120, 0.12); --fail-border: rgba(255, 92, 120, 0.45); --fail-fg: #ffdbe2;
+  --left: #5ee7ff; --right: #ffb547; --track: rgba(255, 255, 255, 0.12); --focus: #86eeff;
+  --go-bg: rgba(70, 227, 160, 0.26); --go-fg: #e9fff5; --warn-bg: rgba(255, 181, 71, 0.16); --warn-border: #ffb547; --warn-fg: #ffe8c2;
+  --shadow: 0 18px 48px rgba(0, 0, 0, 0.5); --shadow-s: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 8px 24px rgba(0, 0, 0, 0.25);
+  --overlay: rgba(10, 12, 22, 0.55); --backdrop: rgba(4, 6, 14, 0.5);
+  --stage-msg-bg: rgba(6, 8, 16, 0.92); --stage-msg: #c9d2ec;
+  --badge-rec-bg: rgba(120, 24, 48, 0.6); --badge-pause-bg: rgba(16, 60, 90, 0.6);
+  --blur: blur(18px) saturate(160%);
+  --glow: 0 0 0 1px rgba(94, 231, 255, 0.35), 0 0 22px rgba(94, 231, 255, 0.28);
+  --glow-on: 0 0 0 1px rgba(70, 227, 160, 0.3), 0 0 18px rgba(70, 227, 160, 0.25);
+  --glow-rec: 0 0 0 1px rgba(255, 107, 134, 0.35), 0 0 20px rgba(255, 107, 134, 0.3);
+}
+
+/* Bright and colorful: light and lively, bold gradients, big round buttons */
+:root[data-look="bright"] {
+  color-scheme: light;
+  --radius-s: 12px; --radius-m: 18px; --radius-l: 22px; --pad-btn: 9px 17px;
+  --bg: #fbf7ff;
+  --bg-image: radial-gradient(1000px 520px at 0% -10%, rgba(255, 179, 222, 0.55), transparent 60%),
+    radial-gradient(900px 520px at 100% 0%, rgba(167, 199, 255, 0.6), transparent 58%),
+    radial-gradient(900px 600px at 50% 120%, rgba(160, 240, 210, 0.5), transparent 60%);
+  --surface: #ffffff; --surface-2: #f8f4ff; --surface-3: #efe6ff; --sunken: #f4effc;
+  --border: #e4d9f7; --border-soft: #efe8fb; --card-border: #ece3fb;
+  --text: #24163d; --text-dim: #5a4c74; --text-faint: #9284ab; --text-strong: #12062a;
+  --accent: #7c3aed; --accent-text: #6d28d9;
+  --accent-bg: linear-gradient(135deg, #7c3aed 0%, #db2777 100%); --accent-bg-hover: linear-gradient(135deg, #6d28d9 0%, #be185d 100%);
+  --accent-fg: #ffffff; --accent-soft: #f2e9ff;
+  --on-bg: linear-gradient(135deg, #10b981 0%, #06b6d4 100%); --on-bg-hover: linear-gradient(135deg, #059669 0%, #0891b2 100%); --on-border: transparent; --on-fg: #ffffff;
+  --rec-bg: linear-gradient(135deg, #ef4444 0%, #f97316 100%); --rec-bg-hover: linear-gradient(135deg, #dc2626 0%, #ea580c 100%); --rec-border: transparent; --rec-fg: #ffffff;
+  --danger: #e11d48; --danger-text: #be123c; --ok: #059669; --warn: #ea580c; --warn-text: #c2410c;
+  --ok-bg: #e7fbf3; --ok-border: #6ee7b7; --ok-fg: #065f46; --fail-bg: #fff1f2; --fail-border: #fda4af; --fail-fg: #be123c;
+  --left: #3b82f6; --right: #f97316; --track: #ede4fb; --focus: #a855f7;
+  --go-bg: linear-gradient(135deg, #10b981 0%, #06b6d4 100%); --go-fg: #ffffff;
+  --warn-bg: linear-gradient(135deg, #f59e0b 0%, #f97316 100%); --warn-border: transparent; --warn-fg: #ffffff;
+  --shadow: 0 16px 40px rgba(124, 58, 237, 0.16); --shadow-s: 0 2px 10px rgba(124, 58, 237, 0.08);
+  --overlay: rgba(255, 255, 255, 0.85); --backdrop: rgba(36, 22, 61, 0.35);
+  --stage-msg-bg: #f3ecff; --stage-msg: #4a3a66;
+  --badge-rec-bg: rgba(225, 29, 72, 0.9); --badge-pause-bg: rgba(109, 40, 217, 0.88);
+}
+
+/* ---------- what every page has ---------- */
+html { background: var(--bg); background-image: var(--bg-image); background-attachment: fixed; min-height: 100%; }
+body { color: var(--text); font-family: var(--font); background: transparent; -webkit-font-smoothing: antialiased; }
+::selection { background: var(--accent-soft); color: var(--text-strong); }
+a { color: var(--accent-text); }
+* { scrollbar-color: var(--border) transparent; scrollbar-width: thin; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 10px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+button, select, input[type="text"], input[type="number"], input[type="search"], input[type="url"], input[type="password"], input[type="email"], textarea {
+  border-radius: var(--radius-s); border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+  font-family: inherit; transition: background 0.15s var(--ease), border-color 0.15s var(--ease), box-shadow 0.15s var(--ease), transform 0.08s var(--ease);
+}
+button { padding: var(--pad-btn); cursor: pointer; }
+button:hover:not(:disabled) { background: var(--surface-3); }
+button:active:not(:disabled) { transform: translateY(1px); }
+button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: default; }
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible, a:focus-visible {
+  outline: 2px solid var(--focus); outline-offset: 2px;
+}
+input[type="text"]:focus, input[type="number"]:focus, input[type="search"]:focus, input[type="url"]:focus, input[type="password"]:focus, textarea:focus, select:focus {
+  border-color: var(--accent);
+}
+input[type="range"], input[type="checkbox"], input[type="radio"], progress { accent-color: var(--accent); }
+button.primary { background: var(--accent-bg); border-color: var(--accent); color: var(--accent-fg); box-shadow: var(--glow); }
+button.primary:hover:not(:disabled) { background: var(--accent-bg-hover); }
+button.active { background: var(--on-bg); border-color: var(--on-border); color: var(--on-fg); box-shadow: var(--glow-on); }
+button.active:hover:not(:disabled) { background: var(--on-bg-hover); }
+button.recording { background: var(--rec-bg); border-color: var(--rec-border); color: var(--rec-fg); box-shadow: var(--glow-rec); }
+button.recording:hover:not(:disabled) { background: var(--rec-bg-hover); }
+kbd { color: inherit; border-color: var(--border); }
+code { color: inherit; }
+hr { border: 0; border-top: 1px solid var(--border-soft); }
+
+/* Glassy dark: panels see the background through them */
+:root[data-look="glass"] .card, :root[data-look="glass"] .hand-card, :root[data-look="glass"] details.settings-box,
+:root[data-look="glass"] .modal-box, :root[data-look="glass"] #downloadList, :root[data-look="glass"] .video-bar, :root[data-look="glass"] .control-dock {
+  -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+}
+/* Glassy dark: a sheen along the top edge of each panel */
+:root[data-look="glass"] .card, :root[data-look="glass"] .hand-card, :root[data-look="glass"] details.settings-box, :root[data-look="glass"] .control-dock {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0) 40%);
+}
+/* Bright and colorful: buttons round as pills; headings in the accent's gradient */
+:root[data-look="bright"] h1 {
+  background: linear-gradient(90deg, #7c3aed, #db2777 55%, #f97316); -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+:root[data-look="bright"] .section-label, :root[data-look="bright"] .dock-label { color: #a855f7; }
+:root[data-look="bright"] button { border-radius: var(--radius-pill); font-weight: 600; }
+:root[data-look="bright"] select, :root[data-look="bright"] input[type="text"], :root[data-look="bright"] input[type="number"] { border-radius: 12px; }
+:root[data-look="bright"] button.primary, :root[data-look="bright"] button.active, :root[data-look="bright"] button.recording { border-color: transparent; }
+
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

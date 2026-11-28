@@ -9,31 +9,37 @@
      and the computer apps' "remote" builds): asks each time it opens whether this device controls
      camera rigs (remote.html) or is one (index.html?rig=1: Hand Tracker's page with only what a
      rig needs, the cameras off until a phone or browser starts them). remote-recording.js. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; connect-src https://cloudflareinsights.com" />
 <title>Remote Recording</title>
+<!-- The look (appearance.js: Appearance in the app's settings): theme.css's colors, set before the page is drawn. -->
+<link rel="stylesheet" href="theme.css" />
+<script src="appearance.js"></script>
 <style>
   * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 16px; background: #0e0f12; color: #e8e8ea;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  }
+  body { margin: 0; padding: 16px; }
   [hidden] { display: none !important; }
   main { max-width: 560px; margin: 0 auto; }
   header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-  h1 { font-size: 16px; font-weight: 600; margin: 0; flex: 1; }
-  #buildInfo { font-size: 11px; opacity: 0.45; white-space: nowrap; }
+  h1 { font-size: 19px; font-weight: 650; letter-spacing: -0.01em; margin: 0; flex: 1; color: var(--text-strong); }
+  #buildInfo { font-size: 11px; color: var(--text-faint); white-space: nowrap; }
   #chooser { display: flex; flex-direction: column; gap: 12px; }
   #chooser > p { margin: 0 0 4px; font-size: 14px; opacity: 0.7; }
+  /* The two choices: big cards, the accent along the left on hover. */
   .choice {
     display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: 100%;
-    padding: 18px 18px; border-radius: 12px; border: 1px solid #2c2e36; background: #17181c;
-    color: #e8e8ea; font-family: inherit; text-align: left; cursor: pointer;
+    padding: 18px 20px; border-radius: var(--radius-l); border: 1px solid var(--card-border); background: var(--surface);
+    color: var(--text); font-family: inherit; text-align: left; cursor: pointer; box-shadow: var(--shadow-s);
+    border-left: 4px solid var(--accent);
   }
-  .choice:active { background: #1f2026; }
+  .choice:hover:not(:disabled) { background: var(--surface-2); border-color: var(--accent); border-left-color: var(--accent); }
+  .choice:active:not(:disabled) { transform: translateY(1px); }
   .choice:disabled { opacity: 0.45; cursor: default; }
-  .choice b { font-size: 18px; font-weight: 600; }
-  .choice span { font-size: 13px; opacity: 0.6; line-height: 1.4; }
-  .note { font-size: 12px; opacity: 0.6; margin-top: 10px; line-height: 1.5; }
+  .choice b { font-size: 18px; font-weight: 650; color: var(--text-strong); }
+  .choice span { font-size: 13px; color: var(--text-dim); line-height: 1.45; }
+  :root[data-look="glass"] .choice { -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
+  :root[data-look="bright"] .choice { border-radius: var(--radius-l); border-left: 0; background-image: linear-gradient(135deg, rgba(124, 58, 237, 0.08), rgba(219, 39, 119, 0.06)); }
+  .note { font-size: 12px; color: var(--text-dim); margin-top: 10px; line-height: 1.5; }
+  .app-foot { margin: 22px 0 6px; padding-top: 12px; border-top: 1px solid var(--border-soft); font-size: 12px; color: var(--text-dim); }
 </style>
 </head>
 <body>
@@ -50,6 +56,9 @@
   <button class="choice" data-mode="rig"><b>Be a rig</b><span>Record with this device's cameras when a phone or browser starts it. The cameras stay off until then.</span></button>
   <p id="noApp" class="note" hidden>Being a rig needs the Remote Recording app (or Hand Tracker's): a website can't be reached by other devices.</p>
 </section>
+<footer class="app-foot">
+  <label title="How the app looks: Auto follows this device's light or dark setting. Remembered on this device.">Appearance <select id="appearanceSelect" data-appearance></select></label>
+</footer>
 </main>
 <script src="remote-recording.js"></script>
 </body>

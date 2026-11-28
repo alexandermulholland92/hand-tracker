@@ -93,8 +93,9 @@ KEEP_EVENTS = 60
 # The Cluster page and the files it loads (the same list as ht-cluster-root's PAGE), served from web/
 # beside this file; a copy of the code run as it is (dev, or --simulate) serves them from the folder
 # they're in, two up.
-PAGE_FILES = ("cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "favicon.png", "apple-touch-icon.png")
-PAGE_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".png": "image/png"}
+PAGE_FILES = ("cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "favicon.png", "apple-touch-icon.png",
+              "theme.css", "appearance.js")
+PAGE_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".png": "image/png", ".css": "text/css; charset=utf-8"}
 RELAY_MAX = 32 << 20  # (a piece of a file going to another Pi through this one: the jobs take up to 16 MB)
 RELAY_CONNECT_S = 6
 RELAY_S = 300  # (packing a job's results as one zip can take minutes)

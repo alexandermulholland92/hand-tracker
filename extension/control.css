@@ -6,4 +6,5 @@
 .ctl-camera { margin-top: 10px; }
 #howTo { margin-bottom: 10px; line-height: 1.45; }
 #pageNote:empty { display: none; }
-#pageNote { color: #ffa94d; }
+#pageNote { color: var(--warn-text); }
+.ctl-look { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-soft); }

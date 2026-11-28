@@ -9,19 +9,20 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="color-scheme" content="dark light" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src blob: 'self'; media-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src blob: 'self'; media-src blob:; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; form-action 'none'" />
 <title>Remote Recording</title>
+<!-- The look (appearance.js: Appearance in the app's settings): theme.css's colors, set before the page is drawn. -->
+<link rel="stylesheet" href="theme.css" />
+<script src="appearance.js"></script>
 <style>
-  :root { --bg: #111216; --card: #1b1c22; --line: #2c2e36; --text: #e9ecef; --muted: #a3a9b1; --red: #e03131; --green: #2b8a3e; --err: #ff8787; --ok: #69db7c; --accent: #74c0fc; }
-  @media (prefers-color-scheme: light) {
-    :root { --bg: #f4f5f7; --card: #ffffff; --line: #dde0e4; --text: #1d1f23; --muted: #5f6670; --err: #c92a2a; --ok: #2b8a3e; --accent: #1971c2; }
-  }
+  /* (the page's own names for the theme's colors: theme.css has the looks) */
+  :root { --card: var(--surface); --line: var(--border); --muted: var(--text-dim); --red: var(--danger); --green: var(--go-bg); --err: var(--danger-text); }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { margin: 0; font-size: 15px; line-height: 1.45; }
   main { max-width: 960px; margin: 0 auto; padding: 14px 16px 40px; }
   a { color: var(--accent); }
   #back { margin: 0 0 6px; font-size: 14px; }
-  h1 { font-size: 18px; margin: 2px 0 4px; }
+  h1 { font-size: 20px; font-weight: 650; letter-spacing: -0.01em; margin: 2px 0 4px; color: var(--text-strong); }
   #status { color: var(--muted); min-height: 1.45em; }
   #status.rec { color: var(--text); font-weight: 600; }
   #room { font-size: 14px; }
@@ -33,15 +34,17 @@
   #beacon { position: fixed; inset: 0; z-index: 1000; background: #000; display: flex; align-items: flex-end; justify-content: center; }
   #beacon[hidden] { display: none; }
   #beacon span { color: #888; mix-blend-mode: difference; padding: 16px; font-size: 14px; text-align: center; }
-  button { font: inherit; border: 0; border-radius: 12px; color: #fff; background: var(--green); cursor: pointer; }
+  button { font: inherit; border: 0; border-radius: 12px; color: var(--go-fg); background: var(--green); cursor: pointer; }
+  button:hover:not(:disabled) { background: var(--green); filter: brightness(1.08); }
   .controls button { flex: 1 1 150px; font-size: 17px; font-weight: 600; padding: 15px 16px; }
-  button.record { background: var(--red); }
-  button.stop { background: #495057; }
+  button.record { background: var(--red); color: #fff; box-shadow: var(--glow-rec); }
+  button.stop { background: var(--surface-3); color: var(--text); border: 1px solid var(--border); }
   button:disabled { opacity: 0.45; cursor: default; }
-  button.small { font-size: 13px; font-weight: 500; padding: 5px 10px; border-radius: 8px; background: #495057; }
+  button.small { font-size: 13px; font-weight: 500; padding: 5px 10px; border-radius: 8px; background: var(--surface-3); color: var(--text); }
   #message { color: var(--muted); font-size: 14px; min-height: 1.4em; margin-bottom: 8px; }
   #message.err { color: var(--err); }
-  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-top: 12px; }
+  .panel { background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius-l); padding: 10px 12px; margin-top: 12px; box-shadow: var(--shadow-s); }
+  :root[data-look="glass"] .panel, :root[data-look="glass"] .cam, :root[data-look="glass"] #take { -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
   .panel h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: var(--muted); margin: 0 0 8px; }
   .panel h2 .grow { flex: 1 1 auto; }
   .modes.spans button { flex: none; padding: 4px 9px; font-size: 13px; white-space: nowrap; }
@@ -60,7 +63,7 @@
   .modes { display: flex; gap: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   .modes button { flex: 1 1 0; padding: 10px 6px; font-size: 15px; font-weight: 600; border-radius: 0; background: transparent; color: var(--text); }
   .modes button + button { border-left: 1px solid var(--line); }
-  .modes button[aria-pressed="true"] { background: var(--green); color: #fff; }
+  .modes button[aria-pressed="true"] { background: var(--green); color: var(--go-fg); }
   #modeNote, #camNote, #detailsNote { font-size: 13px; color: var(--muted); min-height: 1.3em; margin-top: 6px; }
   #modeNote.err, #camNote.err { color: var(--err); }
   .camrow { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); }
@@ -71,7 +74,7 @@
   .camrow select, .tools select { font: inherit; font-size: 14px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 6px; }
   .camrow select { flex: none; max-width: 45%; }
   .camrow button[data-oakopen] { flex: none; }
-  .camrow button[data-oakopen][aria-expanded="true"] { background: var(--accent); color: #111; }
+  .camrow button[data-oakopen][aria-expanded="true"] { background: var(--accent-bg); color: var(--accent-fg); }
   .oakset { margin: 0 0 8px 28px; padding: 6px 0 2px 10px; border-left: 2px solid var(--line); }
   .oakset .row { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); margin: 0 0 6px; }
   .oakset .row .grow { flex: 1 1 auto; }
@@ -87,14 +90,14 @@
   #requiredRow { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin-bottom: 9px; }
   .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   @media (max-width: 340px) { .grid { grid-template-columns: 1fr; } }
-  .cam { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; container-type: inline-size; }
+  .cam { background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius-l); overflow: hidden; container-type: inline-size; box-shadow: var(--shadow-s); }
   .pic { position: relative; aspect-ratio: 16 / 9; background: #000; margin: 0 auto; }
   .pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-  .pic span { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #adb5bd; font-size: 13px; padding: 8px; text-align: center; }
+  .pic span { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--text-faint); font-size: 13px; padding: 8px; text-align: center; }
   .cap { padding: 7px 10px 9px; font-size: 13px; }
   .tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 5px; }
   .tools select { flex: 1 1 auto; min-width: 0; }
-  .tools button { flex: none; font-size: 13px; font-weight: 500; padding: 6px 10px; border-radius: 8px; background: #495057; }
+  .tools button { flex: none; font-size: 13px; font-weight: 500; padding: 6px 10px; border-radius: 8px; background: var(--surface-3); color: var(--text); }
   /* A narrow tile (four cameras on a phone): the role on a row of its own, the buttons sharing the
      one under it, rather than Restart cut off at the tile's edge. */
   @container (max-width: 300px) {
@@ -108,7 +111,7 @@
       .tools button { flex: 1 1 auto; padding: 6px 4px; }
     }
   }
-  .tools button.on, button.small.on { background: var(--green); }
+  .tools button.on, button.small.on { background: var(--green); color: var(--go-fg); }
   .cam .pic { cursor: zoom-in; }
   #full { position: fixed; inset: 0; z-index: 20; background: #000; display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
   #fullBox { position: relative; display: inline-block; line-height: 0; }
@@ -120,14 +123,14 @@
   .boxes button { min-width: 0; min-height: 0; padding: 0; border-radius: 6px; border: 1.5px solid rgba(255, 255, 255, 0.55); background: rgba(255, 146, 43, 0.08); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25); cursor: pointer; }
   .boxes button.hot { background: rgba(250, 82, 82, 0.55); border-color: #ffc9c9; }
   .boxes button.off { background: rgba(0, 0, 0, 0.5) linear-gradient(to top right, transparent calc(50% - 1px), rgba(255, 255, 255, 0.4) 50%, transparent calc(50% + 1px)); border-style: dashed; border-color: rgba(255, 255, 255, 0.3); }
-  .tools button.restart { background: #495057; }
+  .tools button.restart { background: var(--surface-3); color: var(--text); }
   .fullbar { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: linear-gradient(rgba(0, 0, 0, 0.65), transparent); color: #fff; font-size: 14px; }
   #fullName { flex: 1 1 auto; font-weight: 600; }
   #fullRate { opacity: 0.8; }
   /* Picture-in-picture on Android: the whole app small over other apps (screen-modes.js), only the camera's picture */
   html.pip .fullbar { display: none; }
   html.pip #full { cursor: default; }
-  .fullbar button { font-size: 18px; line-height: 1; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.18); }
+  .fullbar button { font-size: 18px; line-height: 1; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.18); color: #fff; }
   /* A single camera takes the whole grid. */
   .grid.one { grid-template-columns: 1fr; }
   #missing { font-size: 13px; color: var(--muted); margin-top: 6px; }
@@ -159,7 +162,7 @@
   .join { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 4px; }
   .join input { flex: 1 1 180px; min-width: 0; font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; }
   .join button { padding: 9px 14px; font-weight: 600; }
-  .join .quiet { background: #495057; }
+  .join .quiet { background: var(--surface-3); color: var(--text); }
   .muted { color: var(--muted); }
   .camlist { margin: 4px 0 0; padding-left: 1.3em; }
   #btDevices button { display: block; width: 100%; margin-top: 6px; text-align: left; }
@@ -167,30 +170,30 @@
   #videoPanel .row, #sentryPanel .row, #babyPanel .row { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); margin: 0 0 6px; }
   #videoPanel .row .grow, #sentryPanel .row .grow, #babyPanel .row .grow { flex: 1 1 auto; }
   #babyPanel .meter { position: relative; height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin: 6px 0 10px; }
-  #babyPanel .meter .fill { height: 100%; width: 0; background: #2f9e44; transition: width .1s; }
-  #babyPanel .meter .mark { position: absolute; top: 0; bottom: 0; width: 2px; background: #e03131; left: 0; }
-  #babyPanel .meter.on .fill { background: #e03131; }
-  #babyTalk.on { background: #e03131; color: #fff; border-color: #e03131; }
+  #babyPanel .meter .fill { height: 100%; width: 0; background: var(--ok); transition: width .1s; }
+  #babyPanel .meter .mark { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--danger); left: 0; }
+  #babyPanel .meter.on .fill { background: var(--danger); }
+  #babyTalk.on { background: var(--danger); color: #fff; border-color: var(--danger); }
   #videoPanel select, #sentryPanel select, #babyPanel select { font: inherit; font-size: 14px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; }
   #sentryPanel .sub { font-size: 13px; color: var(--muted); margin: 2px 0 8px; overflow-wrap: anywhere; }
   #sentryPanel hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
   #sentryNote { margin-bottom: 8px; }
   .alert { display: flex; gap: 10px; align-items: flex-start; border-top: 1px solid var(--line); padding: 7px 0; font-size: 14px; }
-  .alert img { width: 112px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; background: #0e0f12; flex: none; }
+  .alert img { width: 112px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; background: var(--sunken); flex: none; }
   .alert .meta { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
   .alert > div { flex: 1 1 auto; min-width: 0; }
   .alert .del, #sentryDelAll { flex: none; }
   .alert .acts { flex: none; display: flex; flex-direction: column; gap: 6px; }
   #sentryAlertsNote:empty { display: none; }
-  .alert .del.armed, #sentryDelAll.armed { background: var(--red, #e03131); }
+  .alert .del.armed, #sentryDelAll.armed { background: var(--red, var(--danger)); }
   #sentryDelAll { margin-top: 8px; }
-  #sentryBtn.on { background: var(--red, #e03131); }
+  #sentryBtn.on { background: var(--red, var(--danger)); }
   .err { color: var(--err); }
-  #take { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-top: 14px; font-size: 14px; word-break: break-word; }
+  #take { background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius-l); padding: 10px 12px; margin-top: 14px; font-size: 14px; word-break: break-word; }
   .settingsLink { display: block; width: 100%; margin-top: 14px; padding: 12px; background: var(--card); border: 1px solid var(--line); color: inherit; text-align: left; font-weight: 600; }
   #settingsPage h1 { margin-bottom: 2px; }
   #setMessage { min-height: 1.4em; margin-top: 8px; }
-  #setMessage.err { color: #ff8787; }
+  #setMessage.err { color: var(--danger-text); }
   #wifiSaved .row { margin-top: 6px; }
   /* A take's video (or a Sentry alert's), played over everything. */
   #player { position: fixed; inset: 0; z-index: 30; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; }
@@ -200,7 +203,7 @@
   /* What the Wi-Fi's Join, Save and Forget did, in its own panel (the page's message is at its top). */
   #wifiMsg { margin-top: 6px; }
   #wifiMsg:empty { display: none; }
-  #wifiMsg.err { color: #ff8787; }
+  #wifiMsg.err { color: var(--danger-text); }
   #playerName { flex: 1 1 auto; font-weight: 600; overflow-wrap: anywhere; }
   #playerSave, #playerShare { font-size: 14px; }
   .takerow .plays { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0 28px; }
@@ -445,6 +448,12 @@
     <div class="sub" id="haLogin"></div>
     <div class="takebtns"><button type="button" id="haCopyKey" class="small" hidden>Copy the password</button></div>
     <div class="sub">Alerts, with links to their photos and clips (Sentry's and the baby monitor's): Home Assistant's webhook, in Sentry mode's settings.</div>
+  </section>
+
+  <!-- The look of this page on this phone or computer (appearance.js), not the device's. -->
+  <section class="panel" aria-labelledby="lookTitle">
+    <h2 id="lookTitle">Appearance</h2>
+    <label class="sub">How this page looks here (Auto follows this phone or computer's light or dark setting): <select id="appearanceSelect" data-appearance></select></label>
   </section>
 </main>
 

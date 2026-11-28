@@ -42,6 +42,8 @@ copy("hand-tracker.js", "hand-tracker.js", (s) => {
   return out;
 });
 for (const f of ["gestures.js", "pc-control.js", "web-pc.js", "LICENSE", "THIRD_PARTY_NOTICES.md"]) copy(f, f);
+// (the app's looks, Appearance on the control page: 2026-11-28)
+for (const f of ["theme.css", "appearance.js"]) copy(f, f);
 const hands = "node_modules/@mediapipe/hands";
 // MediaPipe Hands' WebAssembly glue (Emscripten's embind) makes three kinds of function by
 // writing their code as text and running it (new Function), which an extension page may not do

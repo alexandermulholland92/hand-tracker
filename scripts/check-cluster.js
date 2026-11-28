@@ -690,7 +690,7 @@ app.whenReady().then(async () => {
           return m && m.status && m.status.link ? m.status.link.url : null;
         }, 20000);
         check("Use from hand-tracker.com, switched on for alpha: its HTTPS address and the link to open there", link === `https://hand-tracker.com/cluster.html#via=127.0.0.1:${webPort}`, link);
-        const FILES = ["cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "favicon.png", "apple-touch-icon.png"];
+        const FILES = ["cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "favicon.png", "apple-touch-icon.png", "theme.css", "appearance.js"];
         const site = http.createServer((req, res) => {
           const file = new URL(req.url, "http://site").pathname.slice(1) || "cluster.html";
           if (!FILES.includes(file)) {
@@ -700,7 +700,7 @@ app.whenReady().then(async () => {
           let data = fs.readFileSync(path.join(__dirname, "..", file));
           // (the page's own rule lets it reach your devices' names on Tailscale; here, alpha's stand-in address)
           if (file.endsWith(".html")) data = Buffer.from(data.toString("utf8").replace("https://*.ts.net:47835", `https://127.0.0.1:${webPort}`));
-          res.writeHead(200, { "Content-Type": file.endsWith(".html") ? "text/html" : file.endsWith(".js") ? "text/javascript" : "image/png" });
+          res.writeHead(200, { "Content-Type": file.endsWith(".html") ? "text/html" : file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "image/png" });
           res.end(data);
         });
         await new Promise((r) => site.listen(sitePort, "127.0.0.1", r));

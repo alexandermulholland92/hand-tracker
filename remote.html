@@ -10,33 +10,41 @@
 <link rel="icon" type="image/png" href="favicon.png" />
 <link rel="apple-touch-icon" href="apple-touch-icon.png" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; connect-src https://cloudflareinsights.com" />
 <title>Remote Recording</title>
+<!-- The look (appearance.js: Appearance in the app's settings): theme.css's colors, set before the page is drawn. -->
+<link rel="stylesheet" href="theme.css" />
+<script src="appearance.js"></script>
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 20px 16px 40px; background: #0e0f12; color: #e8e8ea; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  body { margin: 0; padding: 20px 16px 40px; font-size: 15px; line-height: 1.5; }
   main { max-width: 640px; margin: 0 auto; }
-  a { color: #74c0fc; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  .lead { opacity: 0.75; margin: 0 0 18px; }
-  .card { background: #17181d; border: 1px solid #2a2c33; border-radius: 12px; padding: 14px; margin-bottom: 14px; }
+  a { color: var(--accent-text); }
+  h1 { font-size: 22px; font-weight: 650; letter-spacing: -0.01em; margin: 0 0 4px; color: var(--text-strong); }
+  .lead { color: var(--text-dim); margin: 0 0 18px; }
+  .card { background: var(--surface); border: 1px solid var(--card-border); border-radius: var(--radius-l); padding: 14px; margin-bottom: 14px; box-shadow: var(--shadow-s); }
+  :root[data-look="glass"] .card { -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
   label { display: block; font-size: 13px; opacity: 0.75; margin-bottom: 4px; }
   .row { display: flex; gap: 8px; }
-  input { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 16px; color: #e8e8ea; background: #0e0f12; border: 1px solid #2a2c33; border-radius: 9px; padding: 10px 12px; }
-  input:focus { outline: 2px solid #74c0fc; outline-offset: 0; }
-  button { font: inherit; font-weight: 600; border: 0; border-radius: 9px; padding: 10px 16px; color: #fff; background: #2b8a3e; cursor: pointer; }
-  button.quiet { background: #343a40; font-weight: 500; }
-  #error { color: #ff8787; font-size: 14px; min-height: 1.4em; margin-top: 6px; }
+  input { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 16px; color: var(--text); background: var(--sunken); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; }
+  input:focus { outline: 2px solid var(--accent-text); outline-offset: 0; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 10px 16px; color: var(--go-fg); background: var(--go-bg); cursor: pointer; }
+  button:hover:not(:disabled) { background: var(--go-bg); filter: brightness(1.08); }
+  button.quiet, button.small:not(.on), li .head button:not(.on) { background: var(--surface-3); color: var(--text); font-weight: 500; border: 1px solid var(--border); }
+  button.quiet:hover:not(:disabled), button.small:not(.on):hover:not(:disabled) { background: var(--surface-3); filter: none; border-color: var(--accent); }
+  .app-foot { margin: 22px 0 6px; padding-top: 12px; border-top: 1px solid var(--border-soft); font-size: 12px; color: var(--text-dim); }
+  .app-foot label { display: inline-flex; align-items: center; gap: 8px; margin: 0; opacity: 1; }
+  #error { color: var(--danger-text); font-size: 14px; min-height: 1.4em; margin-top: 6px; }
   ul { list-style: none; margin: 0; padding: 0; }
   /* Each computer: its name on a line of its own, the ways to open it (and Forget) under it. */
-  li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 0; border-top: 1px solid #2a2c33; }
+  li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 0; border-top: 1px solid var(--border); }
   li:first-child { border-top: 0; }
   li .name { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
   /* In the apps: its name with its previews switch, then its cameras' previews (tap: open it). */
   li .head { flex: 1 0 100%; display: flex; align-items: center; gap: 8px; }
   li .head .name { flex: 1 1 auto; }
   button.small, li .head button { flex: none; font-size: 13px; padding: 6px 10px; }
-  button.on { background: #2b8a3e; }
+  button.on { background: var(--go-bg); }
   .pics { flex: 1 0 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 6px; }
   .pics figure { margin: 0; cursor: pointer; }
   .pics img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #000; border-radius: 6px; }
@@ -85,6 +93,9 @@
     <p><b>On the same Wi-Fi without Tailscale</b>: paste the address under the QR code in Hand Tracker's Remote recording (it ends in <code>#k=</code> and a code), or scan the QR code with a phone's camera.</p>
     <p id="whereNote"></p>
   </div>
+  <footer class="app-foot">
+    <label title="How the app looks: Auto follows this device's light or dark setting. Remembered on this device.">Appearance <select id="appearanceSelect" data-appearance></select></label>
+  </footer>
 </main>
 <script src="remote-launcher.js"></script>
 </body>

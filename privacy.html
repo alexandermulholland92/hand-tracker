@@ -7,29 +7,31 @@
 <title>Hand Mouse Privacy Policy</title>
 <meta name="description" content="What the Hand Mouse app does with your camera, your phone and your data: everything stays on your device." />
 <!-- The privacy policy Google Play asks for (2026-11-16): Hand Mouse, the Android app (com.handtracker.mouse). -->
+<!-- The look (appearance.js: Appearance in the app's settings): theme.css's colors, set before the page is drawn. -->
+<link rel="stylesheet" href="theme.css" />
+<script src="appearance.js"></script>
 <style>
-  :root { --bg: #0e0f12; --card: #17181c; --fg: #e8e8ea; --muted: #a3a9b1; --accent: #74c0fc; --line: #2c2e36; }
-  @media (prefers-color-scheme: light) { :root { --bg: #f4f5f7; --card: #ffffff; --fg: #1d1f23; --muted: #5f6670; --accent: #1971c2; --line: #dde0e4; } }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  body { margin: 0; font-size: 16px; line-height: 1.6; }
   main { max-width: 720px; margin: 0 auto; padding: 32px 16px 56px; }
-  h1 { font-size: 1.7rem; margin: 0 0 4px; line-height: 1.25; }
-  h2 { font-size: 1.1rem; margin: 28px 0 8px; }
-  p, li { color: var(--fg); }
-  .muted { color: var(--muted); }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; margin-top: 18px; }
-  a { color: var(--accent); }
+  h1 { font-size: 1.7rem; font-weight: 700; letter-spacing: -0.01em; margin: 0 0 4px; line-height: 1.25; color: var(--text-strong); }
+  h2 { font-size: 1.1rem; margin: 28px 0 8px; color: var(--text-strong); }
+  .muted { color: var(--text-dim); }
+  .card { background: var(--surface); border: 1px solid var(--card-border); border-radius: var(--radius-l); padding: 14px 18px; margin-top: 18px; box-shadow: var(--shadow-s); }
+  :root[data-look="glass"] .card { -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
+  a { color: var(--accent-text); }
   ul { padding-left: 22px; }
 </style>
 </head>
 <body>
 <main>
   <h1>Hand Mouse Privacy Policy</h1>
-  <p class="muted">Effective 16 November 2026 · for the Hand Mouse app for Android (com.handtracker.mouse)</p>
+  <p class="muted">Effective 28 November 2026 · for the Hand Mouse app for Android (com.handtracker.mouse) and this website</p>
 
   <div class="card">
     <strong>In short:</strong> Hand Mouse works entirely on your phone. It doesn't collect, store on a server, sell or
-    share any of your data. It has no accounts, ads, analytics or trackers.
+    share any of your data. It has no accounts, ads, analytics or trackers. This website counts its visits, without
+    cookies and without saving or using anything about you (see "This website" below).
   </div>
 
   <h2>The camera</h2>
@@ -79,6 +81,12 @@
     <li><strong>Bluetooth:</strong> to act as your computer's mouse and keyboard.</li>
     <li><strong>Network:</strong> to reach your computer over Wi-Fi, and websites you open.</li>
   </ul>
+
+  <h2>This website</h2>
+  <p>hand-tracker.com counts its visits with Cloudflare Web Analytics, to see how many people use it. It sets no
+    cookies, doesn't follow you to other websites and collects no personal information: no data about you is saved or
+    used. Cloudflare keeps only totals, such as how many visits each page had. The Hand Mouse app itself has no
+    analytics.</p>
 
   <h2>Children</h2>
   <p>Hand Mouse isn't directed at children, and it collects no personal information from anyone.</p>

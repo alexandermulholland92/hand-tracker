@@ -115,7 +115,8 @@ FIXES = ("wifi-watchdog", "tailscale-watchdog", "network-tuning", "freeze-restar
 # pi-cluster.html and pi-cluster.js before the rename, 2026-11-25: the update to the first build with the new names is
 # done by the root helper from before, which looks for the old ones and so brings the rest; the page step then fetches
 # these, as for any version whose update didn't bring its page.)
-PAGE = ("cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "favicon.png", "apple-touch-icon.png")
+PAGE = ("cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "favicon.png", "apple-touch-icon.png",
+        "theme.css", "appearance.js")
 
 
 class Failed(Exception):

@@ -5,7 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Hand mouse</title>
 <link rel="icon" href="icons/icon32.png" />
-<!-- app.css: the app's own look (index.html's styles, copied by scripts/build-extension.js). -->
+<!-- theme.css + appearance.js: the app's looks (Appearance below); app.css: the app's own styles (index.html's,
+     copied by scripts/build-extension.js). -->
+<link rel="stylesheet" href="theme.css" />
+<script src="appearance.js"></script>
 <link rel="stylesheet" href="app.css" />
 <link rel="stylesheet" href="control.css" />
 </head>
@@ -68,6 +71,9 @@
       the Web Store, or other apps. For the whole computer, use the
       <a class="header-link" href="https://github.com/alexandermulholland92/hand-tracker/releases/tag/latest-build" target="_blank" rel="noopener">Hand Tracker app</a>.
       A few sites ignore clicks that don't come from a real mouse.
+    </div>
+    <div class="toolbar ctl-look">
+      <label title="How this page looks: Auto follows this computer's light or dark setting">Appearance <select id="appearanceSelect" data-appearance></select></label>
     </div>
   </div>
 </div>

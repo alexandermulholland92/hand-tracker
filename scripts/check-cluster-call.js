@@ -397,14 +397,14 @@ app.whenReady().then(async () => {
     else {
       const site = http.createServer((req, res) => {
         const file = new URL(req.url, "http://site").pathname.slice(1) || "cluster-call.html";
-        if (!["cluster-call.html", "cluster-call-page.js", "screen-modes.js", "favicon.png"].includes(file)) {
+        if (!["cluster-call.html", "cluster-call-page.js", "screen-modes.js", "favicon.png", "theme.css", "appearance.js"].includes(file)) {
           res.writeHead(404);
           return res.end();
         }
         let data = fs.readFileSync(path.join(ROOT, file));
         // (the page's own rule lets it reach your devices' names on Tailscale; here, Desk's stand-in address)
-        if (file.endsWith(".html")) data = Buffer.from(data.toString("utf8").replace("connect-src 'self' https://*.ts.net:47865;", `connect-src 'self' https://127.0.0.1:${WEB_PORT};`));
-        res.writeHead(200, { "Content-Type": file.endsWith(".html") ? "text/html" : file.endsWith(".js") ? "text/javascript" : "image/png" });
+        if (file.endsWith(".html")) data = Buffer.from(data.toString("utf8").replace("https://*.ts.net:47865", `https://127.0.0.1:${WEB_PORT}`));
+        res.writeHead(200, { "Content-Type": file.endsWith(".html") ? "text/html" : file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "image/png" });
         res.end(data);
       });
       await new Promise((r) => site.listen(WEB_SITE, "127.0.0.1", r));

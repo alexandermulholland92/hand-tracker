@@ -111,7 +111,7 @@ public class RigServerPlugin extends Plugin {
     // A picked camera's id: "cam:" and its name here ("cam:camera 0, facing back"), any printable
     // characters but quotes and angle brackets (electron/remote-record.js's PICK_ID).
     private static final String PICK_ID = "[^\\x00-\\x1f\\x7f<>\"'`]{1,200}";
-    private static final String CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src blob:; media-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'";
+    private static final String CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src blob:; media-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'";
 
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private ScheduledExecutorService ticker;
@@ -786,9 +786,13 @@ public class RigServerPlugin extends Plugin {
             send(out, 200, "text/html; charset=utf-8", asset("remote-client.html"), CSP);
             return;
         }
-        if ("GET".equals(r.method) && ("/remote-client.js".equals(r.path) || "/screen-modes.js".equals(r.path))) {
-            // (screen-modes.js: full screen and picture-in-picture for a camera)
+        if ("GET".equals(r.method) && ("/remote-client.js".equals(r.path) || "/screen-modes.js".equals(r.path) || "/appearance.js".equals(r.path))) {
+            // (screen-modes.js: full screen and picture-in-picture for a camera; appearance.js: the page's look)
             send(out, 200, "text/javascript; charset=utf-8", asset(r.path.substring(1)), null);
+            return;
+        }
+        if ("GET".equals(r.method) && "/theme.css".equals(r.path)) {
+            send(out, 200, "text/css; charset=utf-8", asset("theme.css"), null);
             return;
         }
         if (!r.path.startsWith("/api/")) {

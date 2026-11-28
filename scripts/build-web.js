@@ -35,6 +35,7 @@ const APP_FILES = [
   "theremin.js", // (Theremin mode: 2026-11-27)
   "cluster-call.html", "cluster-call-page.js", // (Cluster Call: its own app on phones, 2026-11-27)
   "screen-modes.js", // (full screen and picture-in-picture, a call's and a camera's: 2026-11-27)
+  "theme.css", "appearance.js", // (the look every page has, Appearance in its settings: 2026-11-28)
   "sentry.js", "camera-video.js", "sentry-models.js", "models/kinds.js", "object-finder.js", "object-finder-worker.js", "second-look.js", "second-look-worker.js", "web-pc.js", "hid-core.js",
   "remote-recording.html", "remote-recording.js", "recording-converter.html", "recording-converter.js",
   "cluster.html", "cluster.js", // (Cluster's own app, on phones too)
@@ -49,11 +50,12 @@ const HAND_MOUSE = process.argv.includes("--hand-mouse");
 const HAND_MOUSE_FILES = [
   "favicon.png", "apple-touch-icon.png", "hand-mouse.js", "hand-tracker.js", "custom-gestures.js", "gestures.js", "phone-link-protocol.js", "hid-core.js", "mobile-bridge.js",
   "pc-control.js", "phone-link-ui.js", "phone-control.html", "phone-control.js", "web-pc.js", "qr-code.js",
+  "theme.css", "appearance.js", // (the look: 2026-11-28)
 ];
 // Cluster on a phone (the Android app's "cluster" flavor, the iPhone's ios-variant.js cluster): its
 // page as index.html and the few files it loads, no libraries.
 const CLUSTER = process.argv.includes("--cluster");
-const CLUSTER_FILES = ["favicon.png", "apple-touch-icon.png", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js"];
+const CLUSTER_FILES = ["favicon.png", "apple-touch-icon.png", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "theme.css", "appearance.js"];
 const HAND_MOUSE_LIBRARIES = (list) => list.filter((rel) => rel.startsWith("node_modules/@mediapipe/hands/") || rel === "node_modules/@mediapipe/drawing_utils/drawing_utils.js");
 
 const LIBRARY_FILES = [
