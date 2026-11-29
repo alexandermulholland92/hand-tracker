@@ -23,21 +23,39 @@ async function sha256(text) {
   return Array.from(d, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// STUN and TURN, the relay's credentials made for this call (port 53's addresses left out: browsers block them).
+// The relay's key as pasted into the dashboard: spaces, a line break or quotes around it left out.
+const pasted = (v) => String(v || "").trim().replace(/^["'`]+|["'`]+$/g, "").trim();
+
+// STUN and TURN, the relay's credentials made for this call (port 53's addresses left out: browsers block them), and why
+// the relay isn't among them when there's a key Cloudflare didn't make credentials for (said to your own devices only:
+// home.js), never the key itself.
 async function iceServers(env) {
-  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return STUN;
-  const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.TURN_KEY_ID)}/credentials/generate-ice-servers`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${env.TURN_KEY_API_TOKEN}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ ttl: RELAY_TTL }),
-  });
-  if (!r.ok) return STUN;
+  const id = pasted(env.TURN_KEY_ID), token = pasted(env.TURN_KEY_API_TOKEN);
+  if (!id || !token) return { servers: STUN, why: "" };
+  let r;
+  try {
+    r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(id)}/credentials/generate-ice-servers`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ ttl: RELAY_TTL }),
+    });
+  } catch (e) {
+    return { servers: STUN, why: `Cloudflare's relay didn't answer (${String((e && e.message) || e).slice(0, 120)}).` };
+  }
+  if (!r.ok) {
+    const said = (await r.text().catch(() => "")).split(token).join("…").split(id).join("…").replace(/\s+/g, " ").trim().slice(0, 160);
+    console.error(`The relay's key was turned down: HTTP ${r.status} ${said}`);
+    return { servers: STUN, why: `Cloudflare's relay turned the key down: HTTP ${r.status}${said ? ` ${said}` : ""}` };
+  }
   const j = await r.json().catch(() => null);
   const list = j && (Array.isArray(j.iceServers) ? j.iceServers : j.iceServers ? [j.iceServers] : []);
-  if (!list || !list.length) return STUN;
-  return list
-    .map((s) => ({ ...s, urls: (Array.isArray(s.urls) ? s.urls : [s.urls]).filter((u) => typeof u === "string" && !/:53(\?|$)/.test(u)) }))
-    .filter((s) => s.urls.length);
+  if (!list || !list.length) return { servers: STUN, why: "Cloudflare's relay answered without credentials." };
+  return {
+    servers: list
+      .map((s) => ({ ...s, urls: (Array.isArray(s.urls) ? s.urls : [s.urls]).filter((u) => typeof u === "string" && !/:53(\?|$)/.test(u)) }))
+      .filter((s) => s.urls.length),
+    why: "",
+  };
 }
 
 export class CallHome extends DurableObject {
@@ -104,7 +122,7 @@ export class CallHome extends DurableObject {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === "/call/hello") return json({ app: "cluster-call-meet", v: 1, relay: !!(env.TURN_KEY_ID && env.TURN_KEY_API_TOKEN) });
+    if (url.pathname === "/call/hello") return json({ app: "cluster-call-meet", v: 1, relay: !!(pasted(env.TURN_KEY_ID) && pasted(env.TURN_KEY_API_TOKEN)) });
     if (url.pathname === "/call/ws") {
       const home = url.searchParams.get("home") || "";
       if (!HOME_ID.test(home)) return json({ error: "Which home?" }, 400);

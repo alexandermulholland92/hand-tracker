@@ -365,13 +365,16 @@ export class Home {
     }
     if (++a.ic > ICE_PER_HOUR) return this.reply(ws, m, { error: "Too many calls just now." });
     io.setAtt(ws, a);
-    let servers;
+    let servers, why = "";
     try {
-      servers = await io.ice();
+      const got = await io.ice();
+      servers = Array.isArray(got) ? got : got && got.servers;
+      why = got && !Array.isArray(got) && got.why ? String(got.why).slice(0, 300) : "";
     } catch {
       servers = null;
     }
-    return this.reply(ws, m, { ok: true, servers: Array.isArray(servers) ? servers : [] });
+    // (relay: why the relay isn't among them, when Cloudflare turned its key down; for your own devices, not a guest)
+    return this.reply(ws, m, { ok: true, servers: Array.isArray(servers) ? servers : [], ...(why && a.as !== "guest" ? { relay: why } : {}) });
   }
 
   async set(ws, a, m) {
