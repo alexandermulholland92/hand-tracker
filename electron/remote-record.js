@@ -24,8 +24,8 @@
  *   const remote = new RemoteRecordServer({ keyStore, page: (name) => text, host, ask, onWantPreviews, wifi, hotspot });
  *     wifi: { available(), status() -> { connecting, last }, list() -> { current, networks },
  *             connect(ssid, password) -> { ok, message } } or null; hotspot() -> its address or null
- *     (page("html") / page("js") / page("screen") / page("theme") / page("look"): remote-client.html / remote-client.js /
- *     screen-modes.js / theme.css / appearance.js)
+ *     (page("html") / page("js") / page("screen") / page("theme") / page("look") / page("namer"): remote-client.html /
+ *     remote-client.js / screen-modes.js / theme.css / appearance.js / plant-namer-ui.js)
  *   await remote.start();   // -> status { on, port, addresses: [{ address, kind }], urls: [{ kind, url, keyed }], viewer }
  *   remote.on("status", (s) => …); remote.newKey(); remote.stop();
  *   remote.setState(state); // what the page shows, from the main window (about twice a second)
@@ -130,7 +130,7 @@ function beingUpdated() {
     return false;
   }
 }
-const ACTIONS = new Set(["cameras", "record", "stop", "close", "details", "camera", "scan", "pick", "mode", "settings", "wifi", "deleteTakes", "takeDetails", "editTake", "sentry", "baby", "oak", "kinect", "ps4", "resetCameras", "restartCamera", "reboot", "powerOff", "restartApp", "upright", "forward", "timing"]);
+const ACTIONS = new Set(["cameras", "record", "stop", "close", "details", "camera", "scan", "pick", "mode", "settings", "wifi", "deleteTakes", "takeDetails", "editTake", "sentry", "baby", "oak", "kinect", "ps4", "resetCameras", "restartCamera", "reboot", "powerOff", "restartApp", "upright", "forward", "timing", "plantName"]);
 const DETAILS = ["contributor", "location", "task"];
 const DETAIL_CHARS = 200;
 const ROLES = ["", "head", "chest", "wrist_left", "wrist_right", "north", "south", "east", "west"]; // (camera-roles.js's)
@@ -179,6 +179,16 @@ function cleanCamera(c) {
   if (ROLES.includes(c.role)) out.role = c.role;
   if ([0, 90, 180, 270].includes(c.rotation)) out.rotation = c.rotation;
   if (typeof c.mirror === "boolean") out.mirror = c.mirror;
+  return out;
+}
+
+// The plant namer's request (a beta: plant-namer.js): a running camera, and the spot to name ([x, y],
+// 0-1 of its picture as shown; none: its middle).
+function cleanPlant(p) {
+  if (!p || typeof p !== "object" || !Number.isInteger(p.index) || p.index < 0 || p.index > 3) return null;
+  const out = { index: p.index };
+  const s = p.spot;
+  if (Array.isArray(s) && s.length === 2 && s.every((v) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1)) out.spot = [s[0], s[1]];
   return out;
 }
 
@@ -1302,6 +1312,8 @@ class RemoteRecordServer extends EventEmitter {
     // (its look: theme.css and appearance.js, Appearance in the page's settings; 2026-11-28)
     if (req.method === "GET" && url.pathname === "/theme.css") return this.send(res, 200, this.page("theme"), "text/css; charset=utf-8");
     if (req.method === "GET" && url.pathname === "/appearance.js") return this.send(res, 200, this.page("look"), "text/javascript; charset=utf-8");
+    // (the plant namer's look, a beta: plant-namer-ui.js; the naming is done here, plantName below)
+    if (req.method === "GET" && url.pathname === "/plant-namer-ui.js") return this.send(res, 200, this.page("namer"), "text/javascript; charset=utf-8");
     if (!url.pathname.startsWith("/api/")) return this.send(res, 404, { error: "Not found" });
     // ---------- Home Assistant (the user, 2026-11-26: "make the video be able to be linked to home assistant") ----------
     // An alert's photo or clip by the signed link sent to Home Assistant's webhook with it (haLink): that file only.
@@ -1512,7 +1524,7 @@ class RemoteRecordServer extends EventEmitter {
         body += chunk;
         if (body.length > 8192) return this.send(res, 413, { error: "Too long" });
       }
-      let action = "", details = null, camera = null, pick = null, mode = null, settings = null, wifi = null, takes = null, take = null, sentry = null, oak = null, kinect = null, ps4 = null, baby = null;
+      let action = "", details = null, camera = null, pick = null, mode = null, settings = null, wifi = null, takes = null, take = null, sentry = null, oak = null, kinect = null, ps4 = null, baby = null, plant = null;
       try {
         const msg = JSON.parse(body);
         action = String(msg.action || "");
@@ -1529,6 +1541,7 @@ class RemoteRecordServer extends EventEmitter {
         oak = cleanOak(msg.oak);
         kinect = cleanKinect(msg.kinect);
         ps4 = cleanPs4(msg.ps4);
+        plant = cleanPlant(msg.plant);
       } catch {
         return this.send(res, 400, { error: "Not JSON" });
       }
@@ -1543,6 +1556,7 @@ class RemoteRecordServer extends EventEmitter {
       if (action === "oak" && !oak) return this.send(res, 400, { error: "Which OAK camera setting?" });
       if (action === "kinect" && !kinect) return this.send(res, 400, { error: "Which Kinect setting?" });
       if (action === "ps4" && !ps4) return this.send(res, 400, { error: "Which PS4 camera setting?" });
+      if (action === "plantName" && !plant) return this.send(res, 400, { error: "Which camera?" });
       // Takes this page has safely: deleted here (checked file by file).
       if (action === "deleteTakes") {
         if (!this.takes) return this.send(res, 404, { error: "No takes here." });
@@ -1578,6 +1592,7 @@ class RemoteRecordServer extends EventEmitter {
       if (oak) extra.oak = oak;
       if (kinect) extra.kinect = kinect;
       if (ps4) extra.ps4 = ps4;
+      if (plant) extra.plant = plant;
       const result = await this.ask(action, extra);
       return this.send(res, 200, result || { ok: true });
     }
@@ -1585,4 +1600,4 @@ class RemoteRecordServer extends EventEmitter {
   }
 }
 
-module.exports = { RemoteRecordServer, videoRecords, addresses, tailnetPeer, hotspotAddress, HOTSPOT_ADDR, BLUETOOTH_ADDR, cleanDetails, cleanCamera, cleanPick, cleanWifi, cleanSentry, cleanOak, crc32, RIG_HOST, RIG_PATH, PICK_ID };
+module.exports = { RemoteRecordServer, videoRecords, addresses, tailnetPeer, hotspotAddress, HOTSPOT_ADDR, BLUETOOTH_ADDR, cleanDetails, cleanCamera, cleanPick, cleanWifi, cleanSentry, cleanOak, cleanPlant, crc32, RIG_HOST, RIG_PATH, PICK_ID };

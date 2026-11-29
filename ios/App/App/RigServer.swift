@@ -59,7 +59,7 @@ public class RigServerPlugin: CAPPlugin, CAPBridgedPlugin {
     static let nextWait: TimeInterval = 0.4 // a preview request waits this long for that camera's next picture
     static let viewerGone: TimeInterval = 10, answerTime: TimeInterval = 30
     static let headBytes = 16 * 1024, bodyBytes = 8192
-    static let actions: Set<String> = ["cameras", "record", "stop", "close", "details", "camera", "scan", "pick", "mode", "settings", "sentry", "baby", "timing", "restartApp", "upright", "forward"]
+    static let actions: Set<String> = ["cameras", "record", "stop", "close", "details", "camera", "scan", "pick", "mode", "settings", "sentry", "baby", "timing", "restartApp", "upright", "forward", "plantName"]
     // The baby monitor's sound, live (baby-monitor.js): the last listenKeep tenths of a second kept; wanted while a
     // page asked in the last listenWantedFor; a request waits this long for more.
     static let listenKeep = 30
@@ -902,7 +902,8 @@ public class RigServerPlugin: CAPPlugin, CAPBridgedPlugin {
             guard let page = asset("remote-client.html") else { return Self.error(404, "Not found") }
             return Response(code: 200, type: "text/html; charset=utf-8", body: page, csp: Self.csp)
         }
-        if r.method == "GET" && (r.path == "/remote-client.js" || r.path == "/bt-link-client.js" || r.path == "/screen-modes.js" || r.path == "/appearance.js") {
+        // (plant-namer-ui.js: the plant namer's look, a beta)
+        if r.method == "GET" && (r.path == "/remote-client.js" || r.path == "/bt-link-client.js" || r.path == "/screen-modes.js" || r.path == "/appearance.js" || r.path == "/plant-namer-ui.js") {
             guard let js = asset(String(r.path.dropFirst())) else { return Self.error(404, "Not found") }
             return Response(code: 200, type: "text/javascript; charset=utf-8", body: js)
         }
@@ -1104,7 +1105,18 @@ public class RigServerPlugin: CAPPlugin, CAPBridgedPlugin {
             if let m = Self.bool(cm["mirror"]) { camera["mirror"] = m }
             cmd["camera"] = camera
         }
+        // The plant namer's request (a beta: plant-namer.js): a running camera and the spot to name, 0-1 of its
+        // picture as shown (none: its middle), checked as the computer checks it (cleanPlant).
+        if let pl = msg["plant"] as? [String: Any], let index = Self.int(pl["index"]), index >= 0, index <= 3 {
+            var plant: [String: Any] = ["index": index]
+            if let sp = pl["spot"] as? [Any], sp.count == 2, let nx = sp[0] as? NSNumber, let ny = sp[1] as? NSNumber, !Self.isBool(nx), !Self.isBool(ny) {
+                let x = nx.doubleValue, y = ny.doubleValue
+                if x >= 0 && x <= 1 && y >= 0 && y <= 1 { plant["spot"] = [x, y] }
+            }
+            cmd["plant"] = plant
+        }
         let missingPart: String? = action == "pick" && cmd["pick"] == nil ? "Which camera?"
+            : action == "plantName" && cmd["plant"] == nil ? "Which camera?"
             : action == "camera" && cmd["camera"] == nil ? "Which camera?"
             : action == "mode" && cmd["mode"] == nil ? "Which mode?"
             : action == "settings" && cmd["settings"] == nil ? "Which setting?"
@@ -1131,6 +1143,8 @@ public class RigServerPlugin: CAPPlugin, CAPBridgedPlugin {
             o["missing"] = missing.compactMap { $0 as? String }.filter { ["contributor", "location", "task"].contains($0) }
         }
         if Self.bool(a["locked"]) == true { o["locked"] = true }
+        // (the plant namer's answer, as words: JSON the page reads, and shows escaped)
+        if let plant = a["plant"] as? String, plant.count <= 20000 { o["plant"] = plant }
         return Self.json(200, o)
     }
 

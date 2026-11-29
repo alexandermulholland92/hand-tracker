@@ -8,6 +8,9 @@
  *   npm run build:web
  *   node scripts/build-web.js --cluster --out <dir>      # Cluster on a phone: cluster.html as
  *                                                       # index.html, and only the files it loads
+ *   node scripts/build-web.js --website <dir>           # the website's: with its own copies of the models a
+ *                                                       # page can't download from GitHub (the plant namer's),
+ *                                                       # kept in <dir> (fetched from their release once)
  *   node scripts/build-web.js --hand-mouse --out <dir>   # Hand Mouse (the app with only the hand
  *                                                       # mouse): its page as index.html, and only
  *                                                       # its files
@@ -37,6 +40,7 @@ const APP_FILES = [
   "screen-modes.js", // (full screen and picture-in-picture, a call's and a camera's: 2026-11-27)
   "theme.css", "appearance.js", // (the look every page has, Appearance in its settings: 2026-11-28)
   "sentry.js", "camera-video.js", "sentry-models.js", "models/kinds.js", "object-finder.js", "object-finder-worker.js", "second-look.js", "second-look-worker.js", "web-pc.js", "hid-core.js",
+  "plant-namer.js", "plant-namer-worker.js", "plant-namer-ui.js", // (the plant namer, a beta: 2026-11-29; its model's downloaded, or the website's own copy)
   "remote-recording.html", "remote-recording.js", "recording-converter.html", "recording-converter.js",
   "cluster.html", "cluster.js", // (Cluster's own app, on phones too)
   // (camera-tile.html loads them; a Kinect only runs in the computer apps)
@@ -156,6 +160,33 @@ if (HAND_MOUSE || CLUSTER) {
   console.log(`${path.relative(ROOT, OUT)}/ ready (${HAND_MOUSE ? "Hand Mouse" : "Cluster"}): ${count} files, ${(bytes / 1024 / 1024).toFixed(1)} MB`);
   process.exit(0);
 }
+// The website's own copies of the models a page can't download from GitHub (sentry-models.js's with a site: the plant
+// namer's, a beta), from --website's folder (fetched there from their release the first time), each checked against
+// its checksum, the big one in its parts (sentry-models.js's: under Cloudflare Pages' 25 MiB). Only for the website: the
+// phone apps download it themselves.
+async function websiteModels(dir) {
+  const { MODELS } = require("../sentry-models.js");
+  const sha256 = (b) => require("crypto").createHash("sha256").update(b).digest("hex");
+  for (const m of Object.values(MODELS).filter((x) => x.site)) {
+    const file = path.join(dir, m.name);
+    if (!fs.existsSync(file)) {
+      const res = await fetch(m.url);
+      if (!res.ok) throw new Error(`${m.name}: its download failed (${res.status})`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+    }
+    const data = fs.readFileSync(file);
+    if (data.length !== m.size || sha256(data) !== m.sha256) throw new Error(`${m.name} isn't the one sentry-models.js names (its size or checksum)`);
+    if (!m.parts) {
+      write(m.site, data);
+      continue;
+    }
+    // (its parts as sentry-models.js names them, partBytes each: the release's too)
+    if (Math.ceil(data.length / m.partBytes) !== m.parts.length) throw new Error(`${m.name}: ${m.parts.length} parts of ${m.partBytes} bytes don't hold it`);
+    m.parts.forEach((name, i) => write(path.join(path.dirname(m.site), name), data.subarray(i * m.partBytes, (i + 1) * m.partBytes)));
+  }
+}
+
 for (const rel of GUNZIP_FILES) write(vendorPath(rel).replace(/\.gz$/, ""), zlib.gunzipSync(read(rel)));
 for (const rel of SPLIT_FILES) {
   const data = read(rel);
@@ -168,4 +199,9 @@ for (const rel of SPLIT_FILES) {
   write(`${vendorPath(rel)}.json`, Buffer.from(JSON.stringify({ size: data.length, parts })));
 }
 
-console.log(`${path.relative(ROOT, OUT)}/ ready: ${count} files, ${(bytes / 1024 / 1024).toFixed(1)} MB`);
+(arg("--website") ? websiteModels(path.resolve(arg("--website"))) : Promise.resolve())
+  .then(() => console.log(`${path.relative(ROOT, OUT)}/ ready${arg("--website") ? " (the website's, with its own models)" : ""}: ${count} files, ${(bytes / 1024 / 1024).toFixed(1)} MB`))
+  .catch((err) => {
+    console.error(`The website's models: ${err.message}`);
+    process.exit(1);
+  });

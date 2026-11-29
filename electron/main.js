@@ -1531,7 +1531,7 @@ function registerRemoteIpc() {
   rigBluetooth = new RigBluetooth({ dataDir: app.getPath("userData"), name: os.hostname(), relay: (r) => remoteRecord.relay(r) });
   remoteRecord = new RemoteRecordServer({
     keyStore,
-    page: (name) => fs.readFileSync(path.join(APP_ROOT, name === "js" ? "remote-client.js" : name === "bt" ? "bt-link-client.js" : name === "screen" ? "screen-modes.js" : name === "theme" ? "theme.css" : name === "look" ? "appearance.js" : "remote-client.html"), "utf8"),
+    page: (name) => fs.readFileSync(path.join(APP_ROOT, name === "js" ? "remote-client.js" : name === "bt" ? "bt-link-client.js" : name === "screen" ? "screen-modes.js" : name === "theme" ? "theme.css" : name === "look" ? "appearance.js" : name === "namer" ? "plant-namer-ui.js" : "remote-client.html"), "utf8"),
     ask,
     onWantPreviews: (on) => {
       toWindow("remote:want-previews", on);
@@ -1735,6 +1735,8 @@ function registerRemoteIpc() {
     // Which take details recording needs first, and whether they're locked (a take has them).
     if (Array.isArray(result.missing)) out.missing = result.missing.filter((k) => ["contributor", "location", "task"].includes(k));
     if (result.locked) out.locked = true;
+    // (the plant namer's answer, a beta: as words, JSON the page reads and shows escaped)
+    if (typeof result.plant === "string" && result.plant.length <= 20000) out.plant = result.plant;
     done(out);
   });
 }
@@ -2059,10 +2061,11 @@ function registerIpc() {
     const res = await net.fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
     return { ok: res.ok, status: res.status };
   });
-  // Sentry's models (electron/sentry-models.js: "finder" or "second"): its bytes, downloaded the first time.
+  // Sentry's models (electron/sentry-models.js: "finder" or "second"), and the plant namer's ("plants" and
+  // "plantNames", a beta: plant-namer.js): its bytes, downloaded the first time.
   handle("sentry:model", async (event, which) => {
     const { sentryModel } = require("./sentry-models");
-    if (which !== "finder" && which !== "second") throw new Error("Which model?");
+    if (!["finder", "second", "plants", "plantNames"].includes(which)) throw new Error("Which model?");
     return new Uint8Array(await sentryModel(app.getPath("userData"), (url) => net.fetch(url), which));
   });
   handle("remote:choose-folder", async (event) => {

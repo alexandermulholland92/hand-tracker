@@ -274,12 +274,13 @@
       const el = document.createElement("div");
       el.className = "multi-cam-tile";
       el.innerHTML =
-        `<iframe title="${esc(name)}" allow="camera"></iframe><div class="multi-cam-caption"><b>${esc(name)}</b> ` +
+        `<div class="multi-cam-pic"><iframe title="${esc(name)}" allow="camera"></iframe></div><div class="multi-cam-caption"><b>${esc(name)}</b> ` +
         `<select class="role" data-i="${i}" title="Where this camera is worn: its hands are named after it, and its picture goes in that block">${CameraRoles.options(roles[i])}</select> ` +
         `<button type="button" class="rot" data-i="${i}" title="Turn this camera's picture (and its tracking) 90° clockwise"></button> ` +
         `<button type="button" class="flip" data-i="${i}" aria-pressed="false" title="Show this camera's picture mirrored (only the look: the left hand stays the left)">Flip</button> ` +
         `<button type="button" class="gear" data-i="${i}" aria-expanded="false" title="This camera's own settings">⚙</button> ` +
         `<button type="button" class="restart" data-i="${i}" title="Stop this camera and start it again (if it doesn't come back, its USB is turned off and on, where this computer can, and it's started once more)">Restart</button> ` +
+        `<button type="button" class="plant" data-i="${i}" hidden title="Name the plant or fungus in this camera's picture: its middle, or anywhere you click or tap (Plant namer (beta), in More settings)">🌿</button> ` +
         `<span class="lbl">${esc(labelOf(id))}</span> <span class="st"></span> <button type="button" class="retry" data-i="${i}" hidden>Try again</button></div>` +
         '<div class="multi-cam-set" hidden></div>';
       const frame = el.querySelector("iframe");
@@ -297,6 +298,7 @@
     });
     tiles.forEach(showView);
     tiles.forEach(applyOptions);
+    showPlantButtons();
     layout();
     showPictures();
     if (tiles.some((t) => t.oak)) startOakTiles(tiles.filter((t) => t.oak));
@@ -1437,6 +1439,7 @@
     if (recording) stopRecording(false);
     clearInterval(statusTimer);
     const hadOak = tiles.some((t) => t.oak);
+    for (const t of tiles) if (t.plantView) t.plantView.close(); // (its plant namer's looks stop)
     for (const t of tiles) t.el.remove(); // a tile's page going away releases its camera
     for (const t of tiles) clearTimeout(t.kinectTimer);
     kinectTakes = [];
@@ -1719,6 +1722,51 @@
     }));
   }
 
+  // ---------- The plant namer (a beta: plant-namer.js), over a tile's picture ----------
+  // Its 🌿 while More settings' Plant namer (beta) is on; a camera's picture named as it's shown
+  // (turned, and mirrored if its Flip is on), from its tracker's own (clean) picture.
+  const plantOn = () => !!(global.PlantNamer && global.PlantNamerUI && PlantNamer.enabled());
+  function showPlantButtons() {
+    for (const t of tiles) {
+      t.el.querySelector("button.plant").hidden = !plantOn();
+      if (!plantOn() && t.plantView) t.plantView.close();
+    }
+  }
+  function tileFrame(t) {
+    try {
+      return t.frame.contentWindow.HandTracker.getFrameImage();
+    } catch {
+      return null;
+    }
+  }
+  // Where the tile shows its picture, in this page (its canvas in its frame).
+  function tilePicture(t) {
+    const f = t.frame.getBoundingClientRect();
+    try {
+      const c = t.frame.contentDocument && t.frame.contentDocument.getElementById("stage");
+      const r = c && PlantNamerUI.shownRect(c);
+      if (r && r.width) return { left: f.left + r.left, top: f.top + r.top, width: r.width, height: r.height };
+    } catch {}
+    return { left: f.left, top: f.top, width: f.width, height: f.height };
+  }
+  function openPlantNamer(t) {
+    if (t.plantView && t.plantView.isOpen()) return t.plantView.close();
+    t.plantView = PlantNamerUI.open(t.el.querySelector(".multi-cam-pic"), {
+      target: () => tilePicture(t),
+      name: (spot) => PlantNamer.name(tileFrame(t), { spot, mirrored: !!t.view.mirror }),
+      live: true,
+      onClose: () => (t.plantView = null),
+    });
+  }
+  // For remote recording's page (its 🌿 on a camera): camera i's picture named at spot ([x, y], 0-1 of it
+  // as shown, or null: the middle).
+  async function plantName(i, spot) {
+    const t = tiles[i];
+    if (!t) return { error: "That camera isn't running." };
+    if (!global.PlantNamer) return { error: "This Hand Tracker hasn't the plant namer." };
+    return PlantNamer.name(tileFrame(t), { spot, mirrored: !!t.view.mirror });
+  }
+
   // Each tile's picture, with its hands drawn (its tracker's canvas).
   function previewSources() {
     return tiles.map((t, i) => {
@@ -1821,6 +1869,7 @@
       const i = Number(b.dataset.i);
       if (b.matches("button.retry")) (tiles[i] && tiles[i].kinect ? retryKinect(tiles[i]) : tiles[i] && tiles[i].ps4 ? restartPs4(tiles[i], "Starting the PS4 camera again…") : retryOak(tiles[i]));
       else if (b.matches("button.restart") && tiles[i]) restartCamera(i).then((r) => (els.note.textContent = r.message));
+      else if (b.matches("button.plant") && tiles[i] && plantOn()) openPlantNamer(tiles[i]);
       else if (b.matches("button.rot") && tiles[i]) setView(i, { rotation: tiles[i].view.rotation + 90 });
       else if (b.matches("button.flip") && tiles[i]) setView(i, { mirror: !tiles[i].view.mirror });
       else if (b.matches("button.gear") && tiles[i]) {
@@ -1830,12 +1879,13 @@
     });
     els.closeBtn.addEventListener("click", () => close());
     if (els.screenBtn) els.screenBtn.addEventListener("click", () => setScreenPictures(!screenPictures()));
+    if (global.PlantNamer) PlantNamer.onEnabled(showPlantButtons);
   }
 
   global.MultiCamera = {
     init, openPicker, start, close, keyOf, setOptions, options: () => ({ ...tileOptions }), startRecording, stopRecording, remoteState, setUpright, setForward, tracking: ownTracking, setTracking, timingCheck, timingState, previewSources, sentryViews, setRole, setView, setScreenPictures, screenPictures, setPreviewWant,
     cameraVideo: ownVideo, setCameraVideo, setVideoWant,
-    oakSettings, setOakSettings, kinectSettings, setKinectSettings, saveKinect, kinectAvailable, ps4Settings, setPs4Settings, restartCamera,
+    oakSettings, setOakSettings, kinectSettings, setKinectSettings, saveKinect, kinectAvailable, ps4Settings, setPs4Settings, restartCamera, plantName,
     _restart: RESTART, // (the checks shorten its wait)
     isActive: () => tiles.length > 0, runningIds: () => tiles.map((t) => t.deviceId), isRecording: () => recording, isTracking: () => tiles.some((t) => tracking(t)),
     secondLook: ownSecondLook, setSecondLook,

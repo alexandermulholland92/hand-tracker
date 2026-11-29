@@ -31,7 +31,9 @@
  *             USB off and on if that didn't bring it back: MultiCamera.restartCamera);
  *   sentry  — Sentry mode (sentry.js, hidden on the page until its title is tapped five times):
  *             its settings, each camera's boxes, on and off (on, it starts the cameras if
- *             they're off: it watches them, with hand tracking off unless it's asked to track).
+ *             they're off: it watches them, with hand tracking off unless it's asked to track);
+ *   plantName — the plant namer (a beta, plant-namer.js): a running camera's picture named, at a
+ *             spot (0-1 of it as shown) or its middle (the page's 🌿, behind its own switch).
  * With each take, each camera's video is recorded too (with sound from this computer's
  * microphone), saved beside the take's motion capture as <take>-video-<role>.mp4 (.webm where
  * the browser can't make MP4): the phone's Takes list has them too.
@@ -191,6 +193,8 @@
       sentry: global.Sentry ? global.Sentry.remoteState() : null,
       baby: global.BabyMonitor ? global.BabyMonitor.remoteState() : null, // (the baby monitor: baby-monitor.js)
       timing: cams().timingState ? cams().timingState() : undefined,
+      // (it can name plants and fungi in its cameras' pictures, when asked: the page's 🌿, with its own switch)
+      plantNamer: !!(global.PlantNamer && cams().plantName),
       // (Pictures on its own screen: OAK cameras only, which a phone doesn't have.)
       mode: modeNow(), requirement: requirement(), screenPictures: onPhone ? undefined : cams().screenPictures(),
       available: { at: scanned.at, scanning: scanned.scanning, note: scanned.note, cameras: available() },
@@ -1250,6 +1254,19 @@
       if (c.rotation !== undefined || c.mirror !== undefined) cams().setView(c.index, { rotation: c.rotation, mirror: c.mirror });
       return { ok: true, message: "" };
     }
+    if (action === "plantName") {
+      // The plant namer (a beta: plant-namer.js), from the page's 🌿 on a camera: its picture named here,
+      // full size, at the spot tapped (0-1 of it as shown) or its middle. The answer goes as words (plant:
+      // JSON), which a phone's rig server passes on as they are.
+      const p = data.plant || {};
+      if (!cams().remoteState().cameras.some((x) => x.index === p.index)) return { ok: false, message: "That camera isn't running." };
+      try {
+        const r = await cams().plantName(p.index, Array.isArray(p.spot) ? p.spot : null);
+        return { ok: true, message: "", plant: JSON.stringify(r) };
+      } catch (err) {
+        return { ok: true, message: "", plant: JSON.stringify({ error: errText(err) }) };
+      }
+    }
     const recording = cams().isRecording();
     if (action === "scan") {
       if (!cams().isActive()) scan();
@@ -1682,10 +1699,10 @@
     remote.onWantPreviews(setPreviews);
     // (The cameras whose video a page is playing full screen: a webcam's is made only then.)
     if (remote.onVideoWant) remote.onVideoWant((ids) => cams() && cams().setVideoWant && cams().setVideoWant(ids));
-    remote.onCommand(async ({ id, action, details: d, camera, pick: p, mode, settings: st, sentry, baby, oak, kinect, ps4 }) => {
+    remote.onCommand(async ({ id, action, details: d, camera, pick: p, mode, settings: st, sentry, baby, oak, kinect, ps4, plant }) => {
       let result;
       try {
-        result = await carryOut(action, { details: d, camera, pick: p, mode, settings: st, sentry, baby, oak, kinect, ps4 });
+        result = await carryOut(action, { details: d, camera, pick: p, mode, settings: st, sentry, baby, oak, kinect, ps4, plant });
       } catch (err) {
         result = { ok: false, message: errText(err) };
       }

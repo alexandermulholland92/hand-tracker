@@ -32,7 +32,9 @@ jobs:
       # (Electron's and ffmpeg's desktop downloads) aren't needed.
       - run: npm ci --ignore-scripts
 
-      - run: node scripts/build-web.js
+      # (--website: the plant namer's model and names beside the page, fetched from their release and checked: a
+      # web page can't download GitHub's release files; the phone apps download them themselves)
+      - run: node scripts/build-web.js --website "$RUNNER_TEMP/website-models"
 
       - name: Publish to Cloudflare Pages
         if: env.HAS_TOKEN == 'true'

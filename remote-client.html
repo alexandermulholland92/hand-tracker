@@ -389,6 +389,12 @@
     <div id="videoNote" class="muted"></div>
   </section>
 
+  <!-- The plant namer, a beta (plant-namer-ui.js): 🌿 on each camera, named on the device the cameras are on. -->
+  <section class="panel" id="plantPanel" aria-labelledby="plantTitle" hidden>
+    <h2><span id="plantTitle" class="grow">Plant namer (beta)</span><button type="button" id="plantBtn" class="small" aria-pressed="false">Off</button></h2>
+    <div id="plantNote" class="muted"></div>
+  </section>
+
   <section class="panel" id="screenPanel" aria-labelledby="screenTitle" hidden>
     <h2><span id="screenTitle" class="grow">Pictures on its screen</span><button type="button" id="screenBtn" class="small on" aria-pressed="true">On</button></h2>
     <div id="screenNote" class="muted"></div>
@@ -465,6 +471,7 @@
 </div>
 <script src="bt-link-client.js"></script>
 <script src="screen-modes.js"></script>
+<script src="plant-namer-ui.js"></script>
 <script src="remote-client.js"></script>
 </body>
 </html>

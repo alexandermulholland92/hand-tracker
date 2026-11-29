@@ -170,6 +170,7 @@ const STEPS = [
   ["sentry-animals", ["sentry-math"], () => checkSentryAnimals()],
   ["sentry-second-look", ["sentry-math"], () => checkSentrySecondLook()],
   ["sentry-models", [], ({ js }) => checkSentryModels(js)],
+  ["plant-namer", [], ({ js }) => checkPlantNamer(js)],
   ["ntfy", [], () => checkNtfy()],
   ["sentry", [], ({ js }) => checkSentry(js)],
   ["web-link", [], () => checkWebLink()],
@@ -1296,7 +1297,7 @@ async function checkSentryModels(js) {
     out.which = await sentryModel(dir, fake, "other").catch((err) => err.message);
     // The real ones.
     const cache = path.join(os.tmpdir(), "hand-tracker-check-cache");
-    for (const m of Object.values(MODELS)) {
+    for (const m of [MODELS.finder, MODELS.second]) { // (Sentry's: the plant namer's are checked in plant-namer)
       const file = path.join(cache, m.name);
       const have = fs.existsSync(file) ? fs.readFileSync(file) : null;
       if (have && sha(have) === m.sha256) continue;
@@ -1338,7 +1339,7 @@ async function checkSentryModels(js) {
         const inside = close.every((o) => o.box.every((v) => v >= 0 && v <= 1) && (o.label === "person" || o.label === "animal"));
         return { second: s.state, finder: f.state, readyMs, found: Array.isArray(found), findMs, close: Array.isArray(close), inside, closeMs: Math.round(performance.now() - t2) };
       })()`);
-      out.keptByApp = Object.values(MODELS).every((m) => fs.existsSync(path.join(models, m.name)));
+      out.keptByApp = [MODELS.finder, MODELS.second].every((m) => fs.existsSync(path.join(models, m.name)));
       out.oldGone = OLD.every((old) => !fs.existsSync(path.join(models, old)));
     }
   } catch (err) {
@@ -1353,6 +1354,219 @@ async function checkSentryModels(js) {
     !out.error && /didn't download whole/.test(out.short) && /didn't download whole/.test(out.changed) && out.notKept && out.first === "kept" && out.again && out.spoilt && /download failed \(404\)/.test(out.failed) && /no such model/.test(out.which) &&
       !out.download && p.second === "ready" && p.finder === "ready" && p.found && p.close && p.inside && out.keptByApp && out.oldGone,
     JSON.stringify(out));
+}
+
+// The plant namer, a beta (plant-namer.js; the user, 2026-11-29: "put it into the app for testing purposes", "Call it beta"):
+// off until More settings' Plant namer (beta) is turned on, then its card; its model and names (sentry-models.js's
+// plants and plantNames, the plant-models-1 release's: downloaded once into the checks' cache, checked, then served
+// from here as HAND_TRACKER_SENTRY_MODELS_URL) made ready on the page; a photo it was never trained on (CC0, from
+// iNaturalist: Pacific poison oak, fixtures/poison-oak-cc0.jpg, https://www.inaturalist.org/observations/411656777, photo
+// 757334649, no rights reserved) named, its middle and a spot (mirrored); Name it over the camera's picture, a spot
+// clicked; a photo opened in the card; Sentry's cameras: 🌿 on a tile, and remote recording's page asking the
+// computer (its own switch, in Device settings), the request checked.
+async function checkPlantNamer(js) {
+  const crypto = require("crypto");
+  const http = require("http");
+  const { MODELS } = require("../sentry-models.js");
+  const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const cache = path.join(os.tmpdir(), "hand-tracker-check-cache");
+  const out = {};
+  let server = null, win = null, base = "", key = "", wasOn = true, siteServer = null, siteWin = null;
+  const siteAsked = [];
+  const post = (body) => fetch(base + "/api/command", { method: "POST", headers: { "X-Key": key, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    for (const m of [MODELS.plants, MODELS.plantNames]) {
+      const file = path.join(cache, m.name);
+      const have = fs.existsSync(file) ? fs.readFileSync(file) : null;
+      if (have && sha(have) === m.sha256) continue;
+      const res = await require("electron").net.fetch(m.url);
+      const got = res.ok ? Buffer.from(await res.arrayBuffer()) : null;
+      if (!got || sha(got) !== m.sha256) throw new Error(`${m.name}: ${res.ok ? "not whole" : res.status}`);
+      fs.mkdirSync(cache, { recursive: true });
+      fs.writeFileSync(file, got);
+    }
+    server = http.createServer((req, res) => {
+      const file = path.join(cache, path.basename(decodeURIComponent(req.url)));
+      if (!fs.existsSync(file)) return res.writeHead(404).end();
+      res.writeHead(200, { "Content-Type": "application/octet-stream" }).end(fs.readFileSync(file));
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    process.env.HAND_TRACKER_SENTRY_MODELS_URL = `http://127.0.0.1:${server.address().port}/`;
+    const photo = fs.readFileSync(path.join(__dirname, "fixtures", "poison-oak-cc0.jpg")).toString("base64");
+    Object.assign(out, await js(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const $ = (id) => document.getElementById(id);
+      const until = async (fn, ms = 20000) => { for (let t = 0; t < ms; t += 100) { const v = fn(); if (v) return v; await sleep(100); } return null; };
+      const out = {};
+      out.offAtFirst = $("plantCard").hidden && /: OFF/.test($("plantNamerToggle").textContent) && !PlantNamer.enabled();
+      $("plantNamerToggle").click();
+      out.onShows = !$("plantCard").hidden && /: ON/.test($("plantNamerToggle").textContent) && PlantNamer.enabled();
+      const t0 = performance.now();
+      await PlantNamer.prepare(true);
+      await until(() => PlantNamer.state().state !== "loading", 60000);
+      out.state = PlantNamer.state();
+      out.readyMs = Math.round(performance.now() - t0);
+      const img = new Image();
+      img.src = "data:image/jpeg;base64,${photo}";
+      await img.decode();
+      const t1 = performance.now();
+      const r = await PlantNamer.name(img);
+      out.nameMs = Math.round(performance.now() - t1);
+      out.middle = { answer: r.answer, top: r.guesses && r.guesses[0], n: r.guesses && r.guesses.length, region: r.region, fungus: r.fungus };
+      const s = await PlantNamer.name(img, { spot: [0.9, 0.1], mirrored: true });
+      const side = Math.min(img.naturalWidth, img.naturalHeight) / 2;
+      out.spot = { region: s.region, n: s.guesses.length, rightEdge: s.region[2] === 1 && s.region[1] === 0 && Math.abs((s.region[3] - s.region[1]) * img.naturalHeight - side) < 1 && Math.abs((s.region[2] - s.region[0]) * img.naturalWidth - side) < 1 };
+      out.html = PlantNamerUI.html(r);
+      // Name it, over the camera's picture: named at once, then a spot clicked (Live off then); closed.
+      $("plantNameIt").click();
+      const ov = await until(() => document.querySelector("#wrap .pn-overlay"));
+      out.overlay = !!ov;
+      out.first = await until(() => /%/.test(ov.querySelector(".pn-result").textContent) && ov.querySelector(".pn-result").textContent);
+      out.liveAtFirst = ov.querySelector(".pn-live").getAttribute("aria-pressed") === "true";
+      const rect = PlantNamerUI.shownRect($("stage"));
+      const host = $("wrap").getBoundingClientRect();
+      ov.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: rect.left + rect.width * 0.25, clientY: rect.top + rect.height * 0.5 }));
+      const sq = ov.querySelector(".pn-square");
+      out.square = await until(() => {
+        const w = parseFloat(sq.style.width), left = parseFloat(sq.style.left) + host.left - rect.left;
+        return !sq.hidden && Math.abs(w - Math.min(rect.width, rect.height) / 2) < 2 && left < rect.width * 0.25 ? { w, left } : null;
+      }, 10000);
+      out.liveOffAfterSpot = ov.querySelector(".pn-live").getAttribute("aria-pressed") === "false";
+      ov.querySelector(".pn-close").click();
+      out.closed = !document.querySelector("#wrap .pn-overlay");
+      // A photo opened: shown in the card, its middle named.
+      const dt = new DataTransfer();
+      dt.items.add(new File([await (await fetch(img.src)).blob()], "poison-oak.jpg", { type: "image/jpeg" }));
+      $("plantPhotoInput").files = dt.files;
+      $("plantPhotoInput").dispatchEvent(new Event("change"));
+      out.photo = await until(() => {
+        const t = document.querySelector("#plantPhotoBox .pn-answer");
+        return t && /%/.test(t.textContent) && !$("plantPhotoBox").hidden && t.textContent;
+      }, 15000);
+      document.querySelector("#plantPhotoBox .pn-close").click();
+      out.photoClosed = $("plantPhotoBox").hidden;
+      return out;
+    })()`));
+    // Sentry's cameras (Several cameras, with remote recording on): 🌿 on a tile; the page's own 🌿, the computer naming.
+    const setup = await js(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      if (MultiCamera.isActive()) MultiCamera.close();
+      await sleep(500);
+      let s = await desktop.remote.status();
+      const wasOn = s.on;
+      if (!s.on) document.getElementById("remoteToggle").click();
+      for (let i = 0; i < 50 && !s.on; i++) { await sleep(100); s = await desktop.remote.status(); }
+      await MultiCamera.start(["oak:SIMULATED-OAK-B"]);
+      return { status: s, wasOn };
+    })()`);
+    wasOn = setup.wasOn;
+    const keyed = (setup.status.urls || []).find((u) => u.keyed);
+    key = keyed ? new URL(keyed.url).hash.replace("#k=", "") : "";
+    base = `http://127.0.0.1:${setup.status.port}`;
+    let st = null;
+    for (let i = 0; i < 100 && !(st && st.cameras && st.cameras.length === 1 && st.cameras[0].fps > 0); i++) {
+      await sleep(200);
+      st = await (await fetch(base + "/api/state", { headers: { "X-Key": key } })).json();
+    }
+    out.canName = st && st.plantNamer;
+    out.tile = await js(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const until = async (fn, ms = 20000) => { for (let t = 0; t < ms; t += 100) { const v = fn(); if (v) return v; await sleep(100); } return null; };
+      const b = document.querySelector("#multiCamGrid button.plant");
+      const shown = !!b && !b.hidden;
+      b.click();
+      const ov = await until(() => document.querySelector("#multiCamGrid .multi-cam-pic .pn-overlay"));
+      const said = ov && (await until(() => /%|Not sure/.test(ov.querySelector(".pn-result").textContent) && ov.querySelector(".pn-result").textContent));
+      if (ov) ov.querySelector(".pn-close").click();
+      return { shown, said, closed: !document.querySelector("#multiCamGrid .pn-overlay") };
+    })()`);
+    const asked = await (await post({ action: "plantName", plant: { index: 0, spot: [0.5, 0.5] } })).json();
+    out.asked = { ok: asked.ok, plant: typeof asked.plant === "string" ? JSON.parse(asked.plant) : asked };
+    out.notRunning = await (await post({ action: "plantName", plant: { index: 3 } })).json();
+    const which = await post({ action: "plantName" });
+    out.which = { status: which.status, body: await which.json() };
+    win = new BrowserWindow({ show: false, width: 420, height: 900, webPreferences: { partition: "check-plant-namer", backgroundThrottling: false } });
+    await win.loadURL(`${base}/#k=${key}`);
+    const pjs = (code) => withLimit(win.webContents.executeJavaScript(code), "the remote page, the plant namer");
+    out.page = await pjs(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const $ = (id) => document.getElementById(id);
+      const until = async (fn, ms = 20000) => { for (let t = 0; t < ms; t += 100) { const v = fn(); if (v) return v; await sleep(100); } return null; };
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+      await until(() => document.querySelectorAll("#grid .cam").length === 1 && !document.querySelector("#cam0 img").hidden);
+      const out = { hiddenAtFirst: document.querySelector("#cam0 button.plant").hidden, panel: !$("plantPanel").hidden };
+      $("plantBtn").click();
+      out.switched = $("plantBtn").textContent === "On" && !document.querySelector("#cam0 button.plant").hidden;
+      document.querySelector("#cam0 button.plant").click();
+      const ov = await until(() => document.querySelector("#cam0 .pic .pn-overlay"));
+      out.said = ov && (await until(() => /%|Not sure/.test(ov.querySelector(".pn-result").textContent) && ov.querySelector(".pn-result").textContent));
+      out.fullStayedShut = $("full").hidden;
+      if (ov) ov.querySelector(".pn-close").click();
+      out.closed = !document.querySelector("#cam0 .pn-overlay");
+      return out;
+    })()`);
+    // The website (the user: "Website too"): built with its own copy of the model beside the page (build-web.js --website,
+    // in parts), served from here, the page without the app's bridge: the switch there, the model from the site, the photo named.
+    const site = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-check-site-"));
+    const built = spawnSync(process.execPath, [path.join(__dirname, "build-web.js"), "--out", site, "--website", cache], { encoding: "utf8", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } });
+    if (built.status !== 0) throw new Error(`the website's build: ${(built.stderr || built.stdout || "").slice(-400)}`);
+    const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css", ".json": "application/json", ".wasm": "application/wasm" };
+    siteServer = http.createServer((req, res) => {
+      const rel = decodeURIComponent(new URL(req.url, "http://site").pathname);
+      const file = path.normalize(path.join(site, rel === "/" ? "index.html" : rel));
+      if (!file.startsWith(site + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return res.writeHead(404).end();
+      if (rel.startsWith("/plant-models/")) siteAsked.push(rel);
+      res.writeHead(200, { "Content-Type": types[path.extname(file)] || "application/octet-stream" }).end(fs.readFileSync(file));
+    });
+    await new Promise((r) => siteServer.listen(0, "127.0.0.1", r));
+    siteWin = new BrowserWindow({ show: false, width: 1100, height: 800, webPreferences: { partition: "check-plant-site", backgroundThrottling: false } });
+    await siteWin.loadURL(`http://127.0.0.1:${siteServer.address().port}/index.html`);
+    out.site = await withLimit(siteWin.webContents.executeJavaScript(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const $ = (id) => document.getElementById(id);
+      const until = async (fn, ms = 20000) => { for (let t = 0; t < ms; t += 100) { const v = fn(); if (v) return v; await sleep(100); } return null; };
+      const out = { website: !window.desktop && !window.mobile, toggle: !$("plantNamerToggle").hidden, offAtFirst: $("plantCard").hidden };
+      $("plantNamerToggle").click();
+      out.card = !$("plantCard").hidden;
+      await PlantNamer.prepare(true);
+      await until(() => PlantNamer.state().state !== "loading", 60000);
+      out.state = PlantNamer.state();
+      const img = new Image();
+      img.src = "data:image/jpeg;base64,${photo}";
+      await img.decode();
+      const r = await PlantNamer.name(img);
+      out.answer = r.answer;
+      return out;
+    })()`), "the website, the plant namer");
+    out.site.asked = siteAsked.slice();
+  } catch (err) {
+    out.error = String((err && err.stack) || err);
+  } finally {
+    if (win) win.destroy();
+    if (siteWin) siteWin.destroy();
+    if (siteServer) siteServer.close();
+    if (base) await post({ action: "close" }).catch(() => {});
+    if (server) server.close();
+    delete process.env.HAND_TRACKER_SENTRY_MODELS_URL;
+    await js(`(async () => {
+      if (PlantNamer.enabled()) document.getElementById("plantNamerToggle").click();
+      if (!${wasOn} && (await desktop.remote.status()).on) document.getElementById("remoteToggle").click();
+      return true;
+    })()`).catch(() => {});
+  }
+  const m = out.middle || {}, a = m.answer || {}, t = out.tile || {}, p = out.page || {}, q = (out.asked || {}).plant || {}, w = out.site || {};
+  check("The plant namer (a beta): off until More settings' Plant namer (beta) is on, then its card; its model and names made ready on the page; a held-back photo of Pacific poison oak named so (the species, sure), its five guesses; a spot named in a square half the picture's side (mirrored: at its right edge); Name it over the camera's picture (live, then a spot clicked); a photo opened and named; Sentry's cameras: 🌿 on a tile names its picture; remote recording's page has its own switch, its 🌿 asking the computer, which names that camera's picture (a camera not running, or none said, refused); the website has it too, its model from its own copy beside the page, in parts",
+    !out.error && out.offAtFirst && out.onShows && out.state && out.state.state === "ready" && a.level === "species" && a.name === "Toxicodendron diversilobum" && a.share > 0.8 && m.n === 5 && m.fungus === false &&
+      m.region && m.region.length === 4 && out.spot && out.spot.rightEdge && out.spot.n === 5 && /Pacific poison oak/.test(out.html || "") && /safe to eat/.test(out.html || "") &&
+      out.overlay && /%/.test(out.first || "") && out.liveAtFirst && !!out.square && out.liveOffAfterSpot && out.closed && /poison oak/i.test(out.photo || "") && out.photoClosed &&
+      out.canName === true && t.shown && /%|Not sure/.test(t.said || "") && t.closed &&
+      out.asked.ok === true && Array.isArray(q.guesses) && q.guesses.length === 5 && Array.isArray(q.region) &&
+      out.notRunning.ok === false && /isn't running/.test(out.notRunning.message) && out.which.status === 400 && /Which camera/.test(out.which.body.error) &&
+      p.hiddenAtFirst && p.panel && p.switched && /%|Not sure/.test(p.said || "") && p.fullStayedShut && p.closed &&
+      w.website && w.toggle && w.offAtFirst && w.card && w.state && w.state.state === "ready" && (w.answer || {}).name === "Toxicodendron diversilobum" &&
+      ["/plant-models/plants1.onnx.part1", "/plant-models/plants1.onnx.part2", "/plant-models/plants1.onnx.part3", "/plant-models/plants1.onnx.part4", "/plant-models/plants1-names.json"].every((u) => (w.asked || []).includes(u)),
+    JSON.stringify({ ...out, html: undefined }));
 }
 
 // Sentry mode's alerts through ntfy (electron/ntfy.js), to a stand-in server: what the page asks

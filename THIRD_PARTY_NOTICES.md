@@ -66,6 +66,18 @@ MobileNetV3-Large backbone, from its COCO weights, trained further for this app 
 and animals in black-and-white pictures. torchvision is by the PyTorch team under the BSD 3-Clause
 licence (<https://github.com/pytorch/vision/blob/main/LICENSE>). ONNX Runtime Web runs it (below).
 
+## YOLO11 and iNaturalist's photos (the plant namer, a beta)
+
+The plant namer (`plants1.onnx` and its names, `plants1-names.json`, on this project's
+plant-models-1 release, downloaded with a checksum the first time it's wanted) is YOLO11 nano's
+classifier by Ultralytics (`yolo11n-cls.pt`, from its ImageNet weights), under the GNU Affero
+General Public License v3.0 (<https://github.com/ultralytics/ultralytics/blob/main/LICENSE>),
+trained for this app on photos of 4,537 California plants and fungi shared on iNaturalist
+(<https://www.inaturalist.org>) by their photographers under CC0, CC BY or CC BY-NC: each photo's
+photographer, licence and sighting are listed in `plants1-credits.csv.gz` on the same release. The
+species' scientific and common names, genera and families are iNaturalist's. Neither the photos
+nor the model are part of the apps. ONNX Runtime Web runs it (below).
+
 ## MediaPipe
 
 MediaPipe Hands and MediaPipe Pose (`@mediapipe/hands`, `@mediapipe/pose`, installed from npm),

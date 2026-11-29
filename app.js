@@ -753,6 +753,21 @@
   // volume; its sound goes into recordings started while it's on (camera-video.js's clips, the Record card's video).
   if (window.Theremin) Theremin.init({ wrap, stage, toggle: $("thereminToggle"), prefs, setPref });
 
+  // The plant and fungus namer, a beta (plant-namer.js): its switch in More settings (off unless turned on),
+  // its card under the picture (Name it over this picture; Open Photo…) and, on a phone, Name it full screen
+  // with the back camera (the camera before comes back as it closes, not remembered as the one chosen).
+  if (window.PlantNamer && window.PlantNamerUI) {
+    PlantNamer.initPage({
+      toggle: $("plantNamerToggle"), card: $("plantCard"), wrap, stage, prefs, setPref, phone: onPhone,
+      frame: () => HandTracker.getFrameImage(), mirrored: () => mirrorOn,
+      cameras: {
+        list: () => HandTracker.listCameras(),
+        current: () => HandTracker.getCamera(),
+        use: (deviceId) => switchCamera({ deviceId: deviceId || prefs.cameraId || null, desktopSourceId: null, desktopName: "", stream: null, streamName: "", crop: null }).then(populateCameras),
+      },
+    });
+  }
+
   function setMirror(on) {
     mirrorOn = on;
     HandTracker.setMirror(on);

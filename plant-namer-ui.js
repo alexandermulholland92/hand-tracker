@@ -1,0 +1,181 @@
+/**
+ * plant-namer-ui.js — the plant and fungus namer's look (a beta, behind a "Plant namer (beta)"
+ * switch, off unless turned on): over a picture, a square where it looks (the middle, or a spot
+ * clicked or tapped), what it says it is, and its other guesses. The naming itself is elsewhere:
+ * plant-namer.js on this device (the app's own pictures: its camera or video, a photo opened, each
+ * of Sentry's cameras), or the computer the cameras are on (remote recording's page, remote-client.js,
+ * asks it). Every page that has it loads this (index.html, remote-client.html, served by the rig too).
+ *
+ *   const v = PlantNamerUI.open(host, {      // over host (positioned: its picture is in it)
+ *     target: () => element | { left, top, width, height },  // the picture as shown (a canvas, video or img
+ *                                            //   drawn "contain" is measured inside its box; a rect is the picture's)
+ *     name: async (spot) => result,          // spot: [x, y] (0-1 of the picture as shown) or null (the middle)
+ *     live: true,                            // the middle named again every second or so until a spot is tapped
+ *     buttons: [{ label, title, onClick }],  // more buttons in its bar (a phone's Back camera)
+ *     onClose })
+ *   v.close(); v.nameNow(spot); v.isOpen()
+ *   PlantNamerUI.html(result)                // a result as HTML (escaped)
+ *
+ * A result: { answer: { level: "species" | "genus" | "family" | null (unsure), name, common, share },
+ *   guesses: [{ name, common, share, fungus }], fungus (the answer's a fungus), region: [x0, y0, x1, y1]
+ *   (0-1 of the picture as shown), model } or { error } / { busy: "words" } (getting ready).
+ */
+
+(function (global) {
+  const LIVE_MS = 1000; // (another look this long after the last one finished)
+  const ABOUT = "A beta, still being tested (plant run 1): 4,537 California plants and fungi; it can be wrong. On photos it hadn't seen, each as common as it is in the Bay Area, its first guess was right about 3 times in 4. It never says whether anything is safe to eat.";
+
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const pct = (share) => `${Math.round(Math.max(0, Math.min(1, Number(share) || 0)) * 100)}%`;
+
+  // A name as its common name with its scientific one beside it, or the scientific one alone.
+  function named(common, name, rank) {
+    const sci = `<i>${esc(name)}</i>`;
+    if (rank === "genus") return common ? `<b>${esc(common)}</b> (genus ${sci})` : `genus <b>${sci}</b>`;
+    if (rank === "family") return common ? `<b>${esc(common)}</b> (${sci})` : `family <b>${sci}</b>`;
+    return common ? `<b>${esc(common)}</b> ${sci}` : `<b>${sci}</b>`;
+  }
+
+  function html(r) {
+    if (!r) return "";
+    if (r.error) return `<div class="pn-answer pn-err">${esc(r.error)}</div>`;
+    if (r.busy) return `<div class="pn-answer">${esc(r.busy)}</div>`;
+    const a = r.answer || {};
+    const guesses = Array.isArray(r.guesses) ? r.guesses.slice(0, 5) : [];
+    const head = a.level === "species" ? `${named(a.common, a.name)} <span class="pn-share">${pct(a.share)}</span>`
+      : a.level === "genus" ? `${named(a.common, a.name, "genus")} <span class="pn-share">${pct(a.share)}</span> <span class="pn-dim">· not sure which species</span>`
+        : a.level === "family" ? `${named(a.common, a.name, "family")} <span class="pn-share">${pct(a.share)}</span> <span class="pn-dim">· not sure of the genus</span>`
+          : `<span class="pn-dim">Not sure what this is. Its best guesses:</span>`;
+    const list = guesses.map((g) => `<li>${named(g.common, g.name)} <span class="pn-share">${pct(g.share)}</span></li>`).join("");
+    const mushroom = r.fungus ? " Never eat a wild mushroom because an app named it." : "";
+    return `<div class="pn-answer">${head}</div>${list ? `<ol class="pn-guesses">${list}</ol>` : ""}<div class="pn-note">${esc(ABOUT + mushroom)}</div>`;
+  }
+
+  // Where a picture element shows its picture, in the page: a canvas, video or img drawn "contain"
+  // (object-fit) is letterboxed inside its box.
+  function shownRect(el) {
+    if (!el) return null;
+    if (!el.getBoundingClientRect) return el; // (a rect already)
+    const r = el.getBoundingClientRect();
+    const view = el.ownerDocument && el.ownerDocument.defaultView;
+    const fit = view && view.getComputedStyle ? view.getComputedStyle(el).objectFit : "";
+    const w = el.videoWidth || el.naturalWidth || el.width || 0, h = el.videoHeight || el.naturalHeight || el.height || 0;
+    if (fit !== "contain" || !w || !h || !r.width || !r.height) return { left: r.left, top: r.top, width: r.width, height: r.height };
+    const k = Math.min(r.width / w, r.height / h);
+    const cw = w * k, ch = h * k;
+    return { left: r.left + (r.width - cw) / 2, top: r.top + (r.height - ch) / 2, width: cw, height: ch };
+  }
+
+  function open(host, opts = {}) {
+    const doc = host.ownerDocument;
+    const el = doc.createElement("div");
+    el.className = "pn-overlay";
+    el.innerHTML =
+      '<div class="pn-square" hidden></div>' +
+      '<div class="pn-bar"><button type="button" class="pn-middle" title="Name what\'s in the middle of the picture">Name the middle</button>' +
+      '<button type="button" class="pn-live" aria-pressed="false" title="Name the middle again every second or so, as the picture changes">Live</button>' +
+      '<button type="button" class="pn-close" aria-label="Close the plant namer" title="Close">✕</button></div>' +
+      '<div class="pn-result" aria-live="polite"><div class="pn-answer pn-dim">Click or tap the picture to name what\'s there.</div></div>';
+    const bar = el.querySelector(".pn-bar"), square = el.querySelector(".pn-square"), out = el.querySelector(".pn-result");
+    for (const b of opts.buttons || []) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.textContent = b.label;
+      if (b.title) btn.title = b.title;
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        b.onClick(btn);
+      });
+      bar.insertBefore(btn, bar.querySelector(".pn-close"));
+    }
+    host.appendChild(el);
+
+    let live = !!opts.live, busy = false, closed = false, timer = null, region = null, asked = 0;
+    const liveBtn = el.querySelector(".pn-live");
+    const showLive = () => {
+      liveBtn.classList.toggle("active", live);
+      liveBtn.setAttribute("aria-pressed", String(live));
+    };
+    // The square it looked at, over the picture as it's shown now.
+    function place() {
+      const t = shownRect(typeof opts.target === "function" ? opts.target() : opts.target);
+      const h = host.getBoundingClientRect();
+      if (!region || !t || !t.width) return (square.hidden = true);
+      const [x0, y0, x1, y1] = region;
+      square.hidden = false;
+      square.style.left = `${t.left - h.left + x0 * t.width}px`;
+      square.style.top = `${t.top - h.top + y0 * t.height}px`;
+      square.style.width = `${(x1 - x0) * t.width}px`;
+      square.style.height = `${(y1 - y0) * t.height}px`;
+    }
+    async function nameNow(spot) {
+      if (closed || busy) return;
+      busy = true;
+      const mine = ++asked;
+      el.classList.add("pn-busy");
+      let r;
+      try {
+        r = await opts.name(spot || null);
+      } catch (err) {
+        r = { error: String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, "") };
+      }
+      busy = false;
+      el.classList.remove("pn-busy");
+      if (closed || mine !== asked) return;
+      if (r && Array.isArray(r.region)) region = r.region;
+      out.innerHTML = html(r);
+      place();
+      if (live) schedule(r && (r.error || r.busy) ? 3000 : LIVE_MS);
+    }
+    function schedule(ms) {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!el.isConnected) return close(); // (its picture went away: a camera closed)
+        if (closed || !live) return;
+        if (doc.hidden) return schedule(LIVE_MS);
+        nameNow(null);
+      }, ms);
+    }
+    el.addEventListener("click", (e) => {
+      if (e.target.closest(".pn-bar") || e.target.closest(".pn-result")) return;
+      const t = shownRect(typeof opts.target === "function" ? opts.target() : opts.target);
+      if (!t || !t.width || !t.height) return;
+      const x = (e.clientX - t.left) / t.width, y = (e.clientY - t.top) / t.height;
+      if (x < 0 || x > 1 || y < 0 || y > 1) return;
+      live = false; // (a spot of its own: kept till the middle or Live is asked for)
+      showLive();
+      clearTimeout(timer);
+      nameNow([x, y]);
+    });
+    el.querySelector(".pn-middle").addEventListener("click", () => nameNow(null));
+    liveBtn.addEventListener("click", () => {
+      live = !live;
+      showLive();
+      if (live) nameNow(null);
+      else clearTimeout(timer);
+    });
+    el.querySelector(".pn-close").addEventListener("click", () => close());
+    const resized = () => place();
+    const view = doc.defaultView;
+    view.addEventListener("resize", resized);
+    const watch = typeof ResizeObserver === "function" ? new ResizeObserver(resized) : null;
+    if (watch) watch.observe(host);
+
+    function close() {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      view.removeEventListener("resize", resized);
+      if (watch) watch.disconnect();
+      el.remove();
+      if (opts.onClose) opts.onClose();
+    }
+    showLive();
+    nameNow(null);
+    return { close, nameNow, isOpen: () => !closed, element: el };
+  }
+
+  const api = { open, html, shownRect };
+  if (typeof module === "object" && module.exports) module.exports = api;
+  global.PlantNamerUI = api;
+})(typeof window !== "undefined" ? window : globalThis);

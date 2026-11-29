@@ -10,9 +10,12 @@
  *     models/kinds.js.
  *   second: the second look (second-look.js): a model of another kind (SSDLite, MobileNetV3) that
  *     finds people and animals in a black-and-white close-up (nightlook8).
+ * And the plant namer's (a beta, plant-namer.js), the same way, from the plant-models-1 release, or on the
+ * website from its own copy beside the page (site):
+ *   plants: the model (plants1, YOLO11n-cls), plantNames: its names (JSON).
  *
- *   await SentryModels.bytes("finder" | "second")   // its bytes (a Uint8Array), downloaded once
- *   SentryModels.MODELS                             // { finder, second: { name, url, size, sha256 } }
+ *   await SentryModels.bytes("finder" | "second" | "plants" | "plantNames")   // its bytes (a Uint8Array), downloaded once
+ *   SentryModels.MODELS                             // { finder, second, plants, plantNames: { name, url, size, sha256 } }
  *   SentryModels.OLD                                // the ones before, deleted where they're kept
  */
 
@@ -22,6 +25,16 @@
     finder: { name: "animals10.onnx", url: BASE + "animals10.onnx", size: 12932491, sha256: "9a7dcbfbf85c22166a6cac45a578ee261584b4c224f44df10d6f5b36f4f3cc0c" },
     second: { name: "nightlook8.onnx", url: BASE + "nightlook8.onnx", size: 8982877, sha256: "684c1fd20f33c5e542c85e93130b956f4e2d9a0d893d3130fc00218365b3e566" },
   };
+  // The plant namer's (a beta: plant-namer.js), from the plant-models-1 release: plant run 1 (YOLO11n-cls trained for
+  // this app on iNaturalist's open photos of 4,537 California plants and fungi, 2026-11-29) and its names (each
+  // kind's, its genus's and family's, how much Bay Area sightings count, and when it answers with each).
+  const PLANT_BASE = "https://github.com/alexandermulholland92/hand-tracker/releases/download/plant-models-1/";
+  // site: the website's own copy, beside its page (scripts/build-web.js --website puts it there). parts: the big one in
+  // pieces of partBytes, beside it on the release and the website, which a phone and the website download (a phone's
+  // app hands a download to the page as text: 30 MB at once crashed the page; the whole is checked once joined).
+  const PLANT_PARTS = ["plants1.onnx.part1", "plants1.onnx.part2", "plants1.onnx.part3", "plants1.onnx.part4"];
+  MODELS.plants = { name: "plants1.onnx", url: PLANT_BASE + "plants1.onnx", size: 29474090, sha256: "b2200a35ec5501daa47a460a07ce941ca068f91f5f4422adffd939a37af9c9e8", site: "plant-models/plants1.onnx", parts: PLANT_PARTS, partBytes: 8388608 };
+  MODELS.plantNames = { name: "plants1-names.json", url: PLANT_BASE + "plants1-names.json", size: 352340, sha256: "55146b5b3c13448cc8f6175598b31d62d4364659082f8a84c566c7b15b151cd9", site: "plant-models/plants1-names.json" };
   const OLD = ["yolov8n_coco.onnx", "animals7.onnx", "nightlook5.onnx", "animals8.onnx", "nightlook6.onnx"]; // (sentry-models-1's second look, run 7's: sentry-models-2, run 8's: sentry-models-3)
   const DB = "hand-tracker-models"; // (a phone's IndexedDB: each model, by its name)
 
@@ -59,18 +72,43 @@
   let tidied = false;
   const tidy = () => (tidied ? Promise.resolve() : stored((s) => OLD.forEach((n) => s.delete(n)), "readwrite").then(() => (tidied = true)));
 
+  // A model in pieces (its parts, beside where it is), each got by get(address), joined.
+  async function joined(model, base, get) {
+    const out = new Uint8Array(model.size);
+    let n = 0;
+    for (const part of model.parts) {
+      const b = await get(new URL(part, base).href);
+      if (n + b.length > out.length) throw new Error("its model didn't download whole (its parts are too long)");
+      out.set(b, n);
+      n += b.length;
+    }
+    return out.subarray(0, n);
+  }
+  // The website's own copy (a model with a site: a page can't fetch GitHub's release files), in its parts where it
+  // has them (Cloudflare Pages takes files up to 25 MiB).
+  async function fromSite(model) {
+    const at = new URL(model.site, global.location.href);
+    const get = async (url) => {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`its download failed (${res.status})`);
+      return new Uint8Array(await res.arrayBuffer());
+    };
+    return model.parts ? joined(model, at, get) : get(at.href);
+  }
+
   const fetching = {}; // (one download of each at a time)
   async function bytes(which) {
     const model = MODELS[which];
     if (!model) throw new Error(`no such model (${which})`);
     if (global.desktop && desktop.sentry && desktop.sentry.model) return desktop.sentry.model(which);
-    if (!(global.mobile && mobile.fetchBytes)) throw new Error("it needs the Hand Tracker app");
+    const app = !!(global.mobile && mobile.fetchBytes);
+    if (!app && !model.site) throw new Error("it needs the Hand Tracker app");
     if (!fetching[which]) {
       fetching[which] = (async () => {
         tidy().catch(() => {});
         const here = await kept(model.name).catch(() => null);
         if (await whole(here, model)) return here;
-        const got = await mobile.fetchBytes(model.url);
+        const got = !app ? await fromSite(model) : model.parts ? await joined(model, model.url, (u) => mobile.fetchBytes(u)) : await mobile.fetchBytes(model.url);
         if (!(await whole(got, model))) throw new Error("its model didn't download whole (it didn't match its checksum)");
         await keep(model.name, got).catch(() => {}); // (used this time either way)
         return got;

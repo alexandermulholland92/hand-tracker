@@ -158,4 +158,25 @@ hr { border: 0; border-top: 1px solid var(--border-soft); }
 :root[data-look="bright"] select, :root[data-look="bright"] input[type="text"], :root[data-look="bright"] input[type="number"] { border-radius: 12px; }
 :root[data-look="bright"] button.primary, :root[data-look="bright"] button.active, :root[data-look="bright"] button.recording { border-color: transparent; }
 
+/* The plant and fungus namer over a picture (plant-namer-ui.js): the square it looks at, its bar, what it says */
+.pn-overlay { position: absolute; inset: 0; z-index: 6; cursor: crosshair; touch-action: manipulation; font-family: var(--font); }
+.pn-square { position: absolute; border: 2px solid #8ce99a; border-radius: 6px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(0, 0, 0, 0.35); pointer-events: none; transition: left 0.2s var(--ease), top 0.2s var(--ease), width 0.2s var(--ease), height 0.2s var(--ease); }
+.pn-square[hidden] { display: none; }
+.pn-busy .pn-square { border-style: dashed; }
+.pn-bar { position: absolute; top: 8px; right: 8px; display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: calc(100% - 16px); cursor: default; }
+.pn-bar button { padding: 5px 10px; font-size: 12.5px; background: var(--overlay); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.pn-result { position: absolute; left: 8px; right: 8px; bottom: 8px; max-height: 45%; overflow: auto; padding: 8px 11px; border-radius: var(--radius-m);
+  background: var(--overlay); color: var(--text); font-size: 13px; line-height: 1.4; cursor: default; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); box-shadow: var(--shadow-s); }
+.pn-answer { font-size: 14.5px; }
+.pn-answer.pn-err { color: var(--danger-text); font-size: 13px; }
+.pn-guesses { margin: 4px 0 0; padding-left: 20px; color: var(--text-dim); font-size: 12.5px; }
+.pn-share { color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.pn-dim { color: var(--text-dim); }
+.pn-note { margin-top: 4px; color: var(--text-faint); font-size: 11.5px; }
+@media (pointer: coarse) {
+  .pn-bar button { padding: 9px 14px; font-size: 15px; }
+  .pn-answer { font-size: 17px; }
+  .pn-guesses { font-size: 14px; }
+}
+
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

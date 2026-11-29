@@ -96,6 +96,11 @@
   }
   .rec-clock { color: var(--rec-fg); background: var(--rec-bg); border-color: var(--rec-border); -webkit-backdrop-filter: none; backdrop-filter: none; }
   #recBadge { position: absolute; top: 12px; left: 12px; }
+  /* (the plant namer full screen on a phone: plant-namer.js) */
+  html.plant-full, html.plant-full body { overflow: hidden; }
+  html.plant-full #wrap { position: fixed; inset: 0; z-index: 46; aspect-ratio: auto !important; width: auto !important; height: auto !important; max-width: none !important; border-radius: 0; border: 0; } /* (its camera's shape is set on it: not while full screen) */
+  .plant-photo { position: relative; margin-top: 10px; border-radius: var(--radius-m); overflow: hidden; background: var(--stage-bg); }
+  .plant-photo img { display: block; width: 100%; max-height: 70vh; object-fit: contain; }
   #thereminLayer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   #thereminLayer[hidden] { display: none; }
   .theremin-note { font-variant-numeric: tabular-nums; min-width: 13em; }
@@ -243,6 +248,7 @@
   .multi-cam-grid { display: grid; gap: 10px; grid-template-columns: 1fr 1fr; }
   @media (max-width: 440px) { .multi-cam-grid { grid-template-columns: 1fr; } }
   .multi-cam-tile iframe { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 8px; background: var(--sunken); display: block; }
+  .multi-cam-pic { position: relative; } /* (the plant namer goes over it: plant-namer-ui.js) */
   .multi-cam-grid.one { grid-template-columns: 1fr; }
   .multi-cam-tile iframe { margin: 0 auto; }
   #multiCamMissing { font-size: 12px; opacity: 0.7; margin-top: 6px; }
@@ -464,6 +470,18 @@
       <span id="vidName" class="status video-name"></span>
     </div>
     <div id="sourceNote" class="note" hidden></div>
+    <!-- The plant and fungus namer, a beta (plant-namer.js): while More settings' Plant namer (beta) is on. -->
+    <div id="plantCard" class="card" hidden>
+      <div class="section-label">Plant &amp; fungus namer (beta)</div>
+      <div class="toolbar">
+        <button id="plantNameIt" class="primary" title="Name the plant or fungus in the picture: its middle, again every second or so, or anywhere you click or tap. On a phone it fills the screen, with the back camera.">Name it</button>
+        <button id="plantPhotoBtn" title="Open a photo and name the plant or fungus in it (its middle, then anywhere you click or tap)">Open Photo…</button>
+        <input type="file" id="plantPhotoInput" accept="image/*" hidden />
+      </div>
+      <div id="plantMsg" class="note" role="status"></div>
+      <div id="plantPhotoBox" class="plant-photo" hidden><img id="plantPhoto" alt="The photo being named" /></div>
+      <div id="plantNote" class="note">A beta, still being tested: it can be wrong. It names 4,537 California plants and fungi (plant run 1), Bay Area sightings counting for more. On photos it hadn't seen, each as common as it is in the Bay Area, its first guess was right about 3 times in 4 and its five guesses held the right one 9 in 10. Its model (30 MB) is downloaded the first time.</div>
+    </div>
     <div id="opsRunBar" class="toolbar video-bar" hidden><span id="opsRunText" class="status"></span><span class="spacer"></span><button id="opsRunStop" hidden>Stop</button></div>
 
     <!-- Every camera found here and its own settings (camera-settings.js), as remote recording's
@@ -573,6 +591,7 @@
     </div>
     <div class="toolbar">
       <button id="readableToggle" aria-pressed="false" title="Optional, off by default. In mirrored view, find text in the camera picture (signs, screens, printing) and show it the right way round. Times (a clock) are kept the right way round either way. Your choice is remembered.">Readable text: OFF</button>
+      <button id="plantNamerToggle" aria-pressed="false" title="A beta, still being tested, off by default: name plants and fungi in the picture, in a photo you open, or in each of Sentry's cameras (🌿 on each). Its model (30 MB) is downloaded the first time. Your choice is remembered on this device.">Plant namer (beta): OFF</button>
       <button id="legendToggle">What is Yaw / Pitch / Roll?</button>
       <button id="motiveToggle" hidden aria-pressed="false" title="OptiTrack Motive's live markers, rigid bodies and skeletons: the panel for connecting to Motive, shown below the 3D view. Your choice is remembered. It stays on while Motive is connected.">OptiTrack Motive: OFF</button>
     </div>
@@ -1062,6 +1081,8 @@
 <script src="sentry-models.js"></script>
 <script src="object-finder.js"></script>
 <script src="second-look.js"></script>
+<script src="plant-namer-ui.js"></script>
+<script src="plant-namer.js"></script>
 <script src="sentry.js"></script>
 <script src="sound-classifier.js"></script>
 <script src="baby-monitor.js"></script>

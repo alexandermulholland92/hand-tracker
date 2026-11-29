@@ -243,6 +243,16 @@ async function run() {
   execSync("node scripts/build-web.js", { cwd: ROOT, stdio: "inherit" });
   // Hand Mouse's files (its own app), served as app://hand-mouse/.
   execSync(`node scripts/build-web.js --hand-mouse --out "${MOUSE_WWW}"`, { cwd: ROOT, stdio: "inherit" });
+  // Capacitor's web requests (fake-capacitor.js's CapacitorHttp): a file from the checks' model cache by its name, as
+  // base64 (a model's part cut from the whole one kept, sentry-models.js saying where); null: not found.
+  ipcMain.handle("fake-http:get", (_event, name) => {
+    const model = Object.values(require("../sentry-models.js").MODELS).find((m) => m.parts && m.parts.includes(name));
+    const file = path.join(os.tmpdir(), "hand-tracker-check-cache", model ? model.name : path.basename(String(name)));
+    if (!fs.existsSync(file)) return null;
+    const data = fs.readFileSync(file);
+    const i = model ? model.parts.indexOf(name) : -1;
+    return (i >= 0 ? data.subarray(i * model.partBytes, (i + 1) * model.partBytes) : data).toString("base64");
+  });
   // The phone's /__fleet/<rig>/<camera> (RemotePlugin.java serveFleet): the fake Remote
   // plugin (fake-capacitor.js) says which dashboard and which cookie, as the WebView's would be.
   const fleet = { site: null, cookie: "" };
@@ -284,9 +294,12 @@ async function run() {
   });
   const wc = win.webContents;
   const js = (code) => wc.executeJavaScript(code, true);
+  // (a page that went away never answers: said, so a check waiting on it is seen for what it is)
+  wc.on("render-process-gone", (_event, d) => console.log(`NOTE  The page's process ended (${d.reason}, ${d.exitCode}) at ${new Date().toLocaleTimeString()}.`));
   const errors = [];
   wc.on("console-message", (...args) => {
     const d = args[0] && typeof args[0].message === "string" ? args[0] : { level: args[1], message: args[2] };
+    if (/^PLANT-STEP /.test(d.message)) console.log(`NOTE  ${d.message} at ${new Date().toLocaleTimeString()}`);
     if (d.level === "error" || d.level === 3) errors.push(d.message);
   });
   await win.loadURL(`app://${HOST}/index.html`);
@@ -305,6 +318,9 @@ async function run() {
     await checkRemoteFromPhone(win, js);
     return checkRemoteBluetoothNetwork(win, js);
   }
+  // npm run check:android -- --only plant: just the plant namer on a phone (once the app's up).
+  if (/plant/i.test(only)) return checkPlantNamerPhone(js);
+  await checkPlantNamerPhone(js);
   check("Converter link opens in place and buttons say Save",
     await js("!document.querySelector('a[href=\"viewer.html\"]').hasAttribute('target') && exportBtn.textContent.startsWith('Save') && motionExportBtn.textContent.startsWith('Save')"));
   const build = await js("document.getElementById('buildInfo').textContent");
@@ -860,6 +876,97 @@ async function run() {
   await checkIphoneApp();
   await checkIphoneRemote();
   await checkOwnApps();
+}
+
+// The plant namer (a beta: plant-namer.js) on a phone: its model and names downloaded by the app's own request (Capacitor's
+// CapacitorHttp, stood in for by fake-capacitor.js from the checks' cache, which this fills from the plant-models-1
+// release once, checked) and kept in the app's storage; it runs from the APK's bundle (its worker's ONNX Runtime from
+// vendor/); a photo it never trained on (CC0, iNaturalist: Pacific poison oak) named; Name it fills the screen with
+// Back camera in its bar (the fake camera isn't a back one: it says so), names the picture, and closes back to the page.
+async function checkPlantNamerPhone(js) {
+  const crypto = require("crypto");
+  const { MODELS } = require("../sentry-models.js");
+  const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
+  const cache = path.join(os.tmpdir(), "hand-tracker-check-cache");
+  let out = {};
+  const limit = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`${what} didn't answer in ${ms / 1000} s`)), ms))]);
+  try {
+    for (const m of [MODELS.plants, MODELS.plantNames]) {
+      const file = path.join(cache, m.name);
+      const have = fs.existsSync(file) ? fs.readFileSync(file) : null;
+      if (have && sha(have) === m.sha256) continue;
+      const res = await fetch(m.url);
+      const got = res.ok ? Buffer.from(await res.arrayBuffer()) : null;
+      if (!got || sha(got) !== m.sha256) throw new Error(`${m.name}: ${res.ok ? "not whole" : res.status}`);
+      fs.mkdirSync(cache, { recursive: true });
+      fs.writeFileSync(file, got);
+    }
+    const photo = fs.readFileSync(path.join(__dirname, "fixtures", "poison-oak-cc0.jpg")).toString("base64");
+    out = await limit(js(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const $ = (id) => document.getElementById(id);
+      const until = async (fn, ms = 20000) => { for (let t = 0; t < ms; t += 100) { const v = fn(); if (v) return v; await sleep(100); } return null; };
+      const step = (s) => (window.__plantStep = s, console.log("PLANT-STEP " + s));
+      step("start");
+      const appFetch = mobile.fetchBytes;
+      mobile.fetchBytes = async (url) => {
+        step("fetch " + url.split("/").pop());
+        const b = await appFetch(url);
+        step("fetched " + b.length);
+        return b;
+      };
+      // (a copy kept from a run before is let go: this one downloads it)
+      await new Promise((resolve) => {
+        const req = indexedDB.open("hand-tracker-models", 1);
+        req.onupgradeneeded = () => req.result.createObjectStore("files");
+        req.onsuccess = () => {
+          const tx = req.result.transaction("files", "readwrite");
+          tx.objectStore("files").delete("plants1.onnx");
+          tx.objectStore("files").delete("plants1-names.json");
+          tx.oncomplete = tx.onerror = () => (req.result.close(), resolve());
+        };
+        req.onerror = () => resolve();
+      });
+      const out = { offAtFirst: !PlantNamer.enabled() && $("plantCard").hidden };
+      $("plantNamerToggle").click();
+      out.on = PlantNamer.enabled() && !$("plantCard").hidden;
+      step("prepare");
+      await PlantNamer.prepare(true);
+      await until(() => PlantNamer.state().state !== "loading", 90000);
+      out.state = PlantNamer.state();
+      out.asked = __fakeCapacitor.calls.filter((c) => c[0] === "http.request").map((c) => c[2].split("/").pop());
+      const img = new Image();
+      img.src = "data:image/jpeg;base64,${photo}";
+      await img.decode();
+      step("name");
+      const r = await PlantNamer.name(img);
+      out.answer = r.answer;
+      step("Name it");
+      $("plantNameIt").click();
+      out.full = !!(await until(() => document.documentElement.classList.contains("plant-full") && document.querySelector("#wrap .pn-overlay")));
+      const w = $("wrap").getBoundingClientRect();
+      out.fullScreen = Math.round(w.width) === innerWidth && Math.round(w.height) === innerHeight;
+      out.wrapRect = [w.left, w.top, w.width, w.height, innerWidth, innerHeight, getComputedStyle($("wrap")).position, getComputedStyle($("wrap")).maxWidth, getComputedStyle($("wrap")).aspectRatio];
+      out.buttons = [...document.querySelectorAll("#wrap .pn-bar button")].map((b) => b.textContent);
+      out.said = await until(() => { const t = document.querySelector("#wrap .pn-result"); return t && /%|Not sure/.test(t.textContent) && t.textContent; }, 20000);
+      out.note = $("plantMsg").textContent;
+      document.querySelector("#wrap .pn-close").click();
+      out.closed = !document.documentElement.classList.contains("plant-full") && !document.querySelector("#wrap .pn-overlay");
+      $("plantNamerToggle").click();
+      out.off = !PlantNamer.enabled() && $("plantCard").hidden;
+      step("done");
+      return out;
+    })()`), 240000, "the phone's page");
+  } catch (err) {
+    out.error = String((err && err.stack) || err);
+    out.step = await limit(js("window.__plantStep"), 5000, "the phone's page").catch(() => "(no answer)");
+  }
+  const a = out.answer || {};
+  check("The plant namer (a beta) on a phone: off at first; its model (in its four parts) and names downloaded by the app's own request and kept; run from the APK's bundle, it names a photo it never trained on (Pacific poison oak); Name it fills the screen with Back camera in its bar, names the picture and closes back to the page",
+    !out.error && out.offAtFirst && out.on && out.state && out.state.state === "ready" && ["plants1-names.json", "plants1.onnx.part1", "plants1.onnx.part2", "plants1.onnx.part3", "plants1.onnx.part4"].every((n) => (out.asked || []).includes(n)) &&
+      a.level === "species" && a.name === "Toxicodendron diversilobum" && out.full && out.fullScreen && (out.buttons || []).some((b) => /(Back|Front) camera/.test(b)) &&
+      /%|Not sure/.test(out.said || "") && out.closed && out.off,
+    JSON.stringify(out));
 }
 
 // Hand Mouse, Remote Recording and Recording Converter, the apps of their own, as the phone apps

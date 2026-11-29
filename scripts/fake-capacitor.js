@@ -704,6 +704,16 @@
   // Recording Converter neither. (Kept for later pages too.)
   const fakeApp = (/[?&]fakeapp=(mouse|remote|converter)\b/.exec(location.search) || [])[1] || sessionStorage.getItem("__fakeApp") || "full";
   sessionStorage.setItem("__fakeApp", fakeApp);
+  // Capacitor's own web requests (both apps have it): here a file from the checks' model cache (check-android.js puts the
+  // plant namer's there, and hands it over as base64, as the app's bridge does: a big file read here, in the page's
+  // own process, crashed it), by its name; anything else isn't found. (mobile.fetchBytes: models a page can't fetch.)
+  const CapacitorHttp = {
+    async request({ url, method, responseType }) {
+      calls.push(["http.request", method, url, responseType]);
+      const data = method === "GET" ? await require("electron").ipcRenderer.invoke("fake-http:get", new URL(url).pathname.split("/").pop()) : null;
+      return data === null ? { status: 404, data: "" } : { status: 200, data };
+    },
+  };
   const androidPlugins = { Filesystem, Share, NatNet, Remote, Udp, PhoneControl, RigServer, SentryWatch, BtHid, BtLink };
   if (fakeApp === "mouse" || fakeApp === "converter") for (const k of ["NatNet", "RigServer", "SentryWatch", "BtLink"]) delete androidPlugins[k];
   if (fakeApp === "remote" || fakeApp === "converter") for (const k of ["Udp", "PhoneControl", "BtHid"]) delete androidPlugins[k];
@@ -719,5 +729,7 @@
     getPlatform: () => (ios ? "ios" : "android"),
     Plugins: ios ? { Filesystem, Share, HandBrowser, RigLink, BtLink, RigServer } : androidPlugins,
   };
+  // (Capacitor's own, in every app: there to use, but not among each app's own plugins, which the checks list)
+  Object.defineProperty(window.Capacitor.Plugins, "CapacitorHttp", { value: CapacitorHttp, enumerable: false });
   window.__fakeCapacitor = { files, calls, shared, btHidReports: BtHid._reports, stopPhoneControl: () => PhoneControl._stoppedOutside(), setAccessibility: (on) => PhoneControl._setAccessibility(on) };
 })();

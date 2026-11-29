@@ -105,7 +105,7 @@ public class RigServerPlugin extends Plugin {
     private static final int TALK_MAX_CHARS = 10700;
     private static final Pattern TALK_BASE64 = Pattern.compile("^[A-Za-z0-9+/]+={0,2}$");
     private static final Set<String> ACTIONS = new HashSet<>(java.util.Arrays.asList(
-            "cameras", "record", "stop", "close", "details", "camera", "scan", "pick", "mode", "settings", "sentry", "baby", "timing", "restartApp", "upright", "forward"));
+            "cameras", "record", "stop", "close", "details", "camera", "scan", "pick", "mode", "settings", "sentry", "baby", "timing", "restartApp", "upright", "forward", "plantName"));
     private static final Set<String> ROLES = new HashSet<>(java.util.Arrays.asList("", "head", "chest", "wrist_left", "wrist_right", "north", "south", "east", "west"));
     private static final Set<String> MODES = new HashSet<>(java.util.Arrays.asList("ego", "stereo", "freeform"));
     // A picked camera's id: "cam:" and its name here ("cam:camera 0, facing back"), any printable
@@ -786,8 +786,9 @@ public class RigServerPlugin extends Plugin {
             send(out, 200, "text/html; charset=utf-8", asset("remote-client.html"), CSP);
             return;
         }
-        if ("GET".equals(r.method) && ("/remote-client.js".equals(r.path) || "/screen-modes.js".equals(r.path) || "/appearance.js".equals(r.path))) {
-            // (screen-modes.js: full screen and picture-in-picture for a camera; appearance.js: the page's look)
+        if ("GET".equals(r.method) && ("/remote-client.js".equals(r.path) || "/screen-modes.js".equals(r.path) || "/appearance.js".equals(r.path) || "/plant-namer-ui.js".equals(r.path))) {
+            // (screen-modes.js: full screen and picture-in-picture for a camera; appearance.js: the page's look;
+            // plant-namer-ui.js: the plant namer's look, a beta)
             send(out, 200, "text/javascript; charset=utf-8", asset(r.path.substring(1)), null);
             return;
         }
@@ -1077,7 +1078,26 @@ public class RigServerPlugin extends Plugin {
                 if (cm.opt("mirror") instanceof Boolean) camera.put("mirror", cm.optBoolean("mirror"));
                 cmd.put("camera", camera);
             }
+            // The plant namer's request (a beta: plant-namer.js): a running camera and the spot to name, 0-1 of
+            // its picture as shown (none: its middle), checked as the computer checks it (cleanPlant).
+            JSONObject pl = msg.optJSONObject("plant");
+            if (pl != null && pl.opt("index") instanceof Integer && pl.optInt("index") >= 0 && pl.optInt("index") <= 3) {
+                JSObject plant = new JSObject();
+                plant.put("index", pl.optInt("index"));
+                JSONArray sp = pl.optJSONArray("spot");
+                if (sp != null && sp.length() == 2 && sp.opt(0) instanceof Number && sp.opt(1) instanceof Number) {
+                    double x = sp.optDouble(0), y = sp.optDouble(1);
+                    if (x >= 0 && x <= 1 && y >= 0 && y <= 1) {
+                        JSONArray spot = new JSONArray();
+                        spot.put(x);
+                        spot.put(y);
+                        plant.put("spot", spot);
+                    }
+                }
+                cmd.put("plant", plant);
+            }
             String missingPart = action.equals("pick") && !cmd.has("pick") ? "Which camera?"
+                    : action.equals("plantName") && !cmd.has("plant") ? "Which camera?"
                     : action.equals("camera") && !cmd.has("camera") ? "Which camera?"
                     : action.equals("mode") && !cmd.has("mode") ? "Which mode?"
                     : action.equals("settings") && !cmd.has("settings") ? "Which setting?"
@@ -1112,6 +1132,8 @@ public class RigServerPlugin extends Plugin {
                 o.put("missing", m);
             }
             if (in.optBoolean("locked", false)) o.put("locked", true);
+            // (the plant namer's answer, as words: JSON the page reads, and shows escaped)
+            if (in.opt("plant") instanceof String && in.optString("plant").length() <= 20000) o.put("plant", in.optString("plant"));
             json(out, 200, o);
             return;
         }

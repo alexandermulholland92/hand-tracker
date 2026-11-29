@@ -670,6 +670,59 @@
   let screenOn = true;
   $("screenBtn").addEventListener("click", () => command("settings", { settings: { screenPictures: !screenOn } }));
 
+  // The plant namer (a beta: plant-namer-ui.js), behind its own switch here (off unless turned on,
+  // remembered on this phone or browser): 🌿 on each camera names the plant or fungus in its picture,
+  // its middle (again every second or so) or where it's tapped, worked out on the device the cameras
+  // are on, from its full-size picture (an app that can says so: plantNamer in its state).
+  let plantOn = (() => {
+    try {
+      return localStorage.getItem("ht.plantNamer") === "1";
+    } catch {
+      return false;
+    }
+  })();
+  let plantView = null;
+  const canName = () => !!(state && state.plantNamer && window.PlantNamerUI);
+  function showPlant() {
+    $("plantPanel").hidden = !canName();
+    $("plantBtn").textContent = plantOn ? "On" : "Off";
+    $("plantBtn").classList.toggle("on", plantOn);
+    $("plantBtn").setAttribute("aria-pressed", String(plantOn));
+    $("plantNote").textContent = `A beta, still being tested: 🌿 on each camera names the plant or fungus in its picture (its middle, or where you tap it), worked out on ${(state && state.host) || "the computer"}, which downloads its model (30 MB) the first time. Remembered on this ${window.Capacitor ? "phone" : "browser"}.`;
+    document.querySelectorAll("#grid .cam button.plant").forEach((b) => (b.hidden = !(plantOn && canName())));
+    if (plantView && !(plantOn && canName())) plantView.close();
+  }
+  $("plantBtn").addEventListener("click", () => {
+    plantOn = !plantOn;
+    try {
+      localStorage.setItem("ht.plantNamer", plantOn ? "1" : "0");
+    } catch {
+      // (not remembered here)
+    }
+    showPlant();
+  });
+  function openPlantNamer(i) {
+    const c = state && (state.cameras || [])[i];
+    const pic = document.querySelector(`#cam${i} .pic`);
+    if (!c || !pic) return;
+    if (plantView) {
+      const same = plantView.element.parentElement === pic;
+      plantView.close();
+      if (same) return;
+    }
+    const index = c.index;
+    plantView = PlantNamerUI.open(pic, {
+      target: () => pic.querySelector("img"),
+      name: async (spot) => {
+        const res = await post({ action: "plantName", plant: spot ? { index, spot } : { index } });
+        if (typeof res.plant !== "string") return { error: res.message || res.error || "It didn't answer." };
+        return JSON.parse(res.plant);
+      },
+      live: !bt, // (over Bluetooth, only when asked: each look is a request on a slow link)
+      onClose: () => (plantView = null),
+    });
+  }
+
   // Each camera's video saved with the take (beside its motion capture), with sound or not.
   let videoOn = true, soundOn = true;
   $("videoBtn").addEventListener("click", () => command("settings", { settings: { video: !videoOn } }));
@@ -2894,6 +2947,7 @@
     });
     $("grid").classList.toggle("one", cams.length === 1);
     $("missing").textContent = cams.length && emptyLabels.length ? `Not connected: ${emptyLabels.join(", ")}` : "";
+    showPlant();
 
     required = s.detailsRequired === true;
     $("requiredBtn").textContent = required ? "On" : "Off";
@@ -2937,7 +2991,8 @@
       `<div class="cap"><div class="tools"><select data-i="${i}" aria-label="Role">${roleOptions("")}</select>` +
       `<button type="button" class="rot" data-i="${i}" aria-label="Turn 90 degrees clockwise"></button>` +
       `<button type="button" class="flip" data-i="${i}" aria-pressed="false">Flip</button>` +
-      `<button type="button" class="restart" data-i="${i}" hidden>Restart</button></div><div class="what"></div></div></div>`);
+      `<button type="button" class="restart" data-i="${i}" hidden>Restart</button>` +
+      `<button type="button" class="plant" data-i="${i}" hidden aria-label="Name the plant or fungus in this camera's picture" title="Name the plant or fungus in this camera's picture (Plant namer (beta), in Device settings)">🌿</button></div><div class="what"></div></div></div>`);
     $("grid").innerHTML = cams.join("");
     for (let i = 0; i < n; i++) {
       const loop = { stop: false };
@@ -2950,6 +3005,9 @@
     if (e.target.matches("select")) command("camera", { camera: { index: Number(e.target.dataset.i), role: e.target.value } });
   });
   $("grid").addEventListener("click", (e) => {
+    if (e.target.closest(".pn-overlay")) return; // (the plant namer's, over a picture: its own)
+    const plant = e.target.closest("button.plant");
+    if (plant) return openPlantNamer(Number(plant.dataset.i));
     const box = e.target.closest(".boxes button");
     if (box) return tapBox(box);
     const pic = e.target.closest(".cam .pic");
