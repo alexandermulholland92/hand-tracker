@@ -296,6 +296,14 @@ for that Pi.
     its own files: the biggest first, each to the one with the least so far), or **by pieces** for
     one big file (pieces.py with libtorrent on each computer, as Transmission can't choose pieces).
     A magnet link's file list is fetched first, on one computer. Up to 4 computers.
+  - **A torrent the home's Transmission has begun** can be split too: **Split between computers** on
+    its card in the Transmission list. The home's Transmission pauses it and keeps what it has; only
+    the pieces it's still missing (of the files it wants) are shared out, about as many to each
+    computer free with libtorrent that takes a list of pieces (its part's `want.txt`: pieces.py, and
+    the phones' Cluster apps as updated), at least two of them. Each part is copied into the
+    Transmission's own files on the home, then its Transmission checks them and goes on, seeding it
+    once it has all of it. **Stop splitting** deletes the parts; the Transmission checks what it has
+    (the pieces copied so far too) and goes on by itself.
   - **Once it's copied to the home**, chosen each time too: the home **takes it over** (its
     Transmission checks its copy and seeds it; once it has all of it, the computers' copies are
     deleted), or the computers **keep seeding it** (the home has its copy, which it doesn't seed);
@@ -383,8 +391,9 @@ python3 cluster/test_downloads.py
 
 This checks downloads on other computers with three simulated (the home and two others): the most
 free network chosen, a download copied to the home and taken over there, splitting by files and by
-pieces (and a magnet link's file list first), keeping on seeding then handing over, pausing,
-recording, removing, and what's refused. Its stand-in Transmissions and pieces.py "download" from
+pieces (and a magnet link's file list first), a torrent the home's Transmission began split by the
+pieces it's missing, keeping on seeding then handing over, pausing, recording, removing, and what's
+refused. Its stand-in Transmissions and pieces.py "download" from
 a folder at a steady pace.
 
 ```bash

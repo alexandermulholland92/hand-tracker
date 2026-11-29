@@ -1144,7 +1144,8 @@ def act_turtle(node, args):
 def act_torrents(node, args):
     try:
         t = ask_tr(node, "torrent-get", {"fields": ["id", "name", "percentDone", "status", "rateDownload", "rateUpload", "downloadDir", "errorString", "eta", "totalSize",
-                                                    "hashString", "downloadedEver", "uploadedEver", "queuePosition", "peersConnected", "addedDate"]})
+                                                    "hashString", "downloadedEver", "uploadedEver", "queuePosition", "peersConnected", "addedDate",
+                                                    "metadataPercentComplete"]})
     except (RuntimeError, OSError) as e:
         return {"ok": False, "error": str(e)}
     return {"ok": True, "torrents": t.get("torrents", [])}

@@ -4,7 +4,9 @@ pieces.py - one computer's part of a big torrent, by pieces, for Cluster's downl
 user, 2026-11-24: "can you split up single torrents between multiple devices?" -> "By files and pieces").
 Transmission can't download chosen pieces, so this does it with libtorrent (Debian's python3-libtorrent): only the
 pieces from FIRST up to (not including) END, into FOLDER (each file where the torrent puts it), seeding them while
-it runs. It says how it's going in STATE/status.json every 2 s, and does what STATE/control.json says:
+it runs. Where STATE/want.txt lists runs of pieces ("first end" a line: the pieces a torrent pi's Transmission began
+is missing, 2026-11-28), only those of them. It says how it's going in STATE/status.json every 2 s, and does what
+STATE/control.json says:
 {"paused": true} pauses it, {"stop": true} ends it (its progress kept in STATE/resume.dat, so it goes on from there
 next time). Its peers are kept few (40), with uTP, DHT and local peer discovery off, as on the cluster's Transmission.
 
@@ -53,6 +55,22 @@ def save_resume(ses, h, path, wait=10):
                 return
 
 
+def read_want(path, first, end):
+    """STATE/want.txt's runs of pieces ("first end" a line), within FIRST to END -> the pieces in them; None if it
+    has none (then every piece from FIRST to END)."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        return None
+    out = set()
+    for line in lines:
+        bits = line.split()
+        if len(bits) == 2 and all(b.isdigit() for b in bits):
+            out.update(range(max(first, int(bits[0])), min(end, int(bits[1]))))
+    return out if out else None
+
+
 def main():
     args = sys.argv[1:]
     port = 51416
@@ -82,7 +100,9 @@ def main():
             atp = lt.add_torrent_params()
     atp.ti = ti
     atp.save_path = folder
-    mine = [4 if first <= i < end else 0 for i in range(n)]
+    want = read_want(os.path.join(state, "want.txt"), first, end)
+    mine = [4 if first <= i < end and (want is None or i in want) else 0 for i in range(n)]
+    chosen = [i for i in range(n) if mine[i]]
     atp.piece_priorities = mine
     atp.flags &= ~lt.torrent_flags.auto_managed
     atp.flags &= ~lt.torrent_flags.paused
@@ -99,9 +119,9 @@ def main():
                 paused = bool(ctl.get("paused"))
                 h.pause() if paused else h.resume()
             s = h.status()
-            have = sum(1 for i in range(first, end) if s.pieces and s.pieces[i]) if s.has_metadata else 0
+            have = sum(1 for i in chosen if s.pieces and s.pieces[i]) if s.has_metadata else 0
             error = s.errc.message() if s.errc and s.errc.value() else ""
-            write_json(status_file, {"have": have, "of": end - first, "done": end > first and have == end - first, "down": s.download_rate,
+            write_json(status_file, {"have": have, "of": len(chosen), "done": bool(chosen) and have == len(chosen), "down": s.download_rate,
                                      "up": s.upload_rate, "peers": s.num_peers, "state": str(s.state).split(".")[-1], "paused": paused,
                                      "error": error, "upEver": s.all_time_upload, "downEver": s.all_time_download, "at": time.time()})
             for a in ses.pop_alerts():  # (a file it couldn't write, say: said in its status)

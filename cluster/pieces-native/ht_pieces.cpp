@@ -2,7 +2,9 @@
 // by splitting up the work between devices and each getting pieces to send back to the device that's chosen to be the
 // download location"): what cluster/node/pieces.py does on a Pi with Debian's python3-libtorrent, here in the Cluster
 // app with its own libtorrent (2.0.16, built without OpenSSL: no HTTPS trackers), as the service (downloads.py) asks
-// for it through the app (PhoneNative's / ClusterMember.swift's "pieces-start"): only the pieces from first up to end,
+// for it through the app (PhoneNative's / ClusterMember.swift's "pieces-start"): only the pieces from first up to end
+// (where state/want.txt lists runs of pieces, "first end" a line, only those of them: the pieces a torrent pi's
+// Transmission began is missing, 2026-11-28; "pieces-available" says "sets" for it),
 // into the folder, seeding them while it runs, its status in state/status.json every 2 s, state/control.json obeyed
 // ({"paused": true} pauses it, {"stop": true} ends it), its progress in state/resume.dat (every 5 minutes and as it
 // ends, so it goes on from there). Peers kept few (40), uTP, DHT and local peer discovery off, as pieces.py. Each part
@@ -179,6 +181,27 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
         for (int i = first; i < end; ++i) {
             mine[static_cast<size_t>(i)] = lt::default_priority;
         }
+        // (state/want.txt: runs of pieces, "first end" a line; only those of them, where it lists any)
+        std::istringstream runs(read_file(state + "/want.txt"));
+        std::vector<lt::download_priority_t> only(static_cast<size_t>(n), lt::dont_download);
+        bool listed = false;
+        long long from = 0, to = 0;
+        while (runs >> from >> to) {
+            for (long long i = std::max<long long>(from, first); i < std::min<long long>(to, end); ++i) {
+                only[static_cast<size_t>(i)] = lt::default_priority;
+                listed = true;
+            }
+        }
+        if (listed) {
+            mine = only;
+        }
+        std::vector<int> chosen;
+        for (int i = 0; i < n; ++i) {
+            if (mine[static_cast<size_t>(i)] != lt::dont_download) {
+                chosen.push_back(i);
+            }
+        }
+        int const of = static_cast<int>(chosen.size());
         lt::add_torrent_params atp;
         std::string const resume = read_file(resume_file);
         if (!resume.empty()) {
@@ -196,7 +219,7 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
         lt::error_code aec;
         lt::torrent_handle h = ses.add_torrent(std::move(atp), aec);
         if (aec) {
-            write_file(status_file, "{\"have\": 0, \"of\": " + std::to_string(end - first) + ", \"done\": false, \"error\": " + quoted(aec.message()) + "}");
+            write_file(status_file, "{\"have\": 0, \"of\": " + std::to_string(of) + ", \"done\": false, \"error\": " + quoted(aec.message()) + "}");
             part->running = false;
             return;
         }
@@ -221,7 +244,7 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
             lt::torrent_status const s = h.status();
             int have = 0;
             if (s.has_metadata && !s.pieces.empty()) {
-                for (int i = first; i < end; ++i) {
+                for (int i : chosen) {
                     if (s.pieces.get_bit(lt::piece_index_t(i))) {
                         ++have;
                     }
@@ -236,7 +259,7 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
             }
             std::string const error = s.errc ? s.errc.message() : problem;
             std::ostringstream js;
-            js << "{\"have\": " << have << ", \"of\": " << (end - first) << ", \"done\": " << ((end > first && have == end - first) ? "true" : "false")
+            js << "{\"have\": " << have << ", \"of\": " << of << ", \"done\": " << ((of > 0 && have == of) ? "true" : "false")
                << ", \"down\": " << s.download_rate << ", \"up\": " << s.upload_rate << ", \"peers\": " << s.num_peers
                << ", \"state\": " << quoted(state_name(s.state)) << ", \"paused\": " << (paused ? "true" : "false") << ", \"error\": " << quoted(error)
                << ", \"upEver\": " << s.all_time_upload << ", \"downEver\": " << s.all_time_download << ", \"at\": " << std::time(nullptr) << "}";

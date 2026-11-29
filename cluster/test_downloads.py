@@ -14,6 +14,9 @@ stand-in pieces.py does a part by pieces the same way. Checked:
   computers keeping on seeding it; then handed to pi;
 - a magnet link split by files (its file list fetched first, on one computer);
 - a big file split by pieces (pieces.py on each), its parts written into one file on pi;
+- a torrent the cluster's Transmission has begun, split between computers by the pieces it's missing (each part a list
+  of pieces: those pi has, and those only in a file it doesn't want, left out), copied into its own files on pi, then
+  its Transmission checks them and goes on;
 - pausing and going on; a computer that's recording waits; a download removed (the copies deleted);
 - what's refused (the same torrent twice, a folder outside the home, a name pi already has, a piece out of turn);
 - pi itself chosen when its own network's the least busy (straight into its Transmission).
@@ -163,6 +166,34 @@ def write(t, i, at, n):
         f.seek(at); f.write(data)
 def complete(t):
     return all(t["done"][i] >= ln for i, (_, ln) in enumerate(t["files"]) if t["wanted"][i])
+def bitfield(t):
+    """Its pieces (as Transmission's "pieces": base64, the first piece the top bit): those within what it has of each file."""
+    pl = t.get("pl") or 0
+    if not t["meta"] or not pl:
+        return 0, ""
+    starts, pos = [], 0
+    for _, ln in t["files"]:
+        starts.append(pos); pos += ln
+    n = (pos + pl - 1) // pl
+    bits = bytearray((n + 7) // 8)
+    for k in range(n):
+        b0, b1 = k * pl, min((k + 1) * pl, pos)
+        if all(not (max(b0, starts[i]) < min(b1, starts[i] + ln)) or min(b1, starts[i] + ln) - starts[i] <= t["done"][i] for i, (_, ln) in enumerate(t["files"])):
+            bits[k >> 3] |= 0x80 >> (k & 7)
+    return n, base64.b64encode(bytes(bits)).decode()
+def verified(t, rel, ln):
+    """How much of a file from its start is right, as its check finds it: <name>, else <name>.part (what's after the
+    first wrong byte downloaded again)."""
+    for p in (local(t, rel), local(t, rel) + ".part"):
+        if os.path.exists(p):
+            have, want = open(p, "rb").read(), open(src(t["hash"], rel), "rb").read()
+            k = 0
+            while k < ln and have[k:k + 65536] == want[k:k + 65536]:
+                k += 65536
+            while k < ln and k < len(have) and have[k] == want[k]:
+                k += 1
+            return min(k, ln)
+    return 0
 def advance(s):
     now = time.time()
     for h, t in s["torrents"].items():
@@ -178,7 +209,7 @@ def advance(s):
                 raw = open(tf, "rb").read()
                 _, name, files, pl = parse(raw)
                 open(os.path.join(config, "torrents", h + ".torrent"), "wb").write(raw)
-                t.update(meta=True, name=name, files=files, wanted=[True] * len(files), done=[0] * len(files), status=4)
+                t.update(meta=True, name=name, files=files, wanted=[True] * len(files), done=[0] * len(files), status=4, pl=pl)
             continue
         if t["status"] != 4:
             continue
@@ -205,7 +236,9 @@ def view(t):
     want = [ln for i, (_, ln) in enumerate(t["files"]) if t["wanted"][i]]
     have = sum(min(t["done"][i], ln) for i, (_, ln) in enumerate(t["files"]) if t["wanted"][i])
     size = sum(want)
+    n, bits = bitfield(t)
     return {"id": t["id"], "hashString": t["hash"], "name": t["name"], "status": t["status"], "downloadDir": t["dir"],
+            "pieceCount": n, "pieceSize": t.get("pl") or 0, "pieces": bits,
             "percentDone": (have / size) if size else (1.0 if t["meta"] else 0.0), "sizeWhenDone": size, "leftUntilDone": size - have,
             "rateDownload": RATE if t["status"] == 4 and t["meta"] else 0, "rateUpload": 1000 if t["status"] == 6 else 0, "eta": -1,
             "peersConnected": 3, "errorString": "", "metadataPercentComplete": 1 if t["meta"] else 0,
@@ -262,7 +295,8 @@ class H(http.server.BaseHTTPRequestHandler):
                         open(os.path.join(config, "torrents", h + ".torrent"), "wb").write(raw)
                     paused = bool(a.get("paused"))
                     t = {"id": s["next"], "hash": h, "name": name, "files": files, "meta": meta, "wanted": [True] * len(files), "done": [0] * len(files),
-                         "dir": a.get("download-dir") or config, "paused": paused, "status": 0 if paused else 4, "added": time.time(), "at": time.time()}
+                         "dir": a.get("download-dir") or config, "paused": paused, "status": 0 if paused else 4, "added": time.time(), "at": time.time(),
+                         "pl": pl if meta else 0}
                     files_set(t, a)
                     s["next"] += 1
                     s["torrents"][h] = t
@@ -279,10 +313,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 for t in pick(s, a.get("ids")):
                     for i, (rel, ln) in enumerate(t["files"]):
                         try:
-                            same = open(local(t, rel), "rb").read() == open(src(t["hash"], rel), "rb").read()
+                            t["done"][i] = verified(t, rel, ln)
                         except OSError:
-                            same = False
-                        t["done"][i] = ln if same else 0
+                            t["done"][i] = 0
                     t["status"] = 2
                     t["checkUntil"] = time.time() + 1
             elif m == "torrent-remove":
@@ -299,8 +332,9 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
 '''
 
-# The stand-in pieces.py: the pieces from FIRST up to END "downloaded" from the swarm, in four steps, into the files
-# where the torrent puts them; then it seeds them until it's stopped.
+# The stand-in pieces.py: the pieces from FIRST up to END (only those STATE/want.txt lists, where it lists any)
+# "downloaded" from the swarm, in four steps, into the files where the torrent puts them; then it seeds them until it's
+# stopped.
 FAKE_PIECES = BDECODE + r'''
 import json, os, sys, time
 args = sys.argv[1:]
@@ -311,14 +345,21 @@ raw = open(tfile, "rb").read()
 h, name, files, pl = parse(raw)
 swarm = os.environ["HT_TEST_SWARM"]
 total = sum(ln for _, ln in files)
-b0, b1 = first * pl, min(end * pl, total)
+chosen = list(range(first, end))
+try:
+    runs = [l.split() for l in open(os.path.join(state, "want.txt")).read().split("\n") if len(l.split()) == 2]
+    listed = sorted({k for a, b in runs for k in range(max(int(a), first), min(int(b), end))})
+    if listed:
+        chosen = listed
+except OSError:
+    pass
 def control():
     try:
         return json.load(open(os.path.join(state, "control.json")))
     except Exception:
         return {}
 def status(**k):
-    json.dump(dict(k, of=end - first, down=500000, up=0, peers=2, error=""), open(os.path.join(state, "status.json.new"), "w"))
+    json.dump(dict(k, of=len(chosen), down=500000, up=0, peers=2, error=""), open(os.path.join(state, "status.json.new"), "w"))
     os.replace(os.path.join(state, "status.json.new"), os.path.join(state, "status.json"))
 def put(lo, hi):
     pos = 0
@@ -332,18 +373,20 @@ def put(lo, hi):
             with open(path, "r+b" if os.path.exists(path) else "wb") as f:
                 f.seek(s - pos); f.write(data)
         pos += ln
-steps, k = 4, 0
+steps, k, got = 4, 0, 0
 while k < steps:
     c = control()
     if c.get("stop"):
         sys.exit(0)
     if not c.get("paused"):
-        put(b0 + (b1 - b0) * k // steps, b0 + (b1 - b0) * (k + 1) // steps)
+        for p in chosen[len(chosen) * k // steps:len(chosen) * (k + 1) // steps]:
+            put(p * pl, min((p + 1) * pl, total))
+            got += 1
         k += 1
-    status(have=(end - first) * k // steps, done=False)
+    status(have=got, done=False)
     time.sleep(0.6)
 while not control().get("stop"):
-    status(have=end - first, done=True)
+    status(have=len(chosen), done=True)
     time.sleep(1)
 '''
 
@@ -639,6 +682,32 @@ def main():
         code5, a5 = ask(pi, "PUT", "/api/downloads/piece?id=%s&part=0&r=0&at=0" % a.get("id"), data=b"x" * 10)
         check("...and a piece sent out of its computer's turn", code5 == 409 and a5.get("stop") is True, a5)
         dl(pi, "remove", {"id": a.get("id")})
+
+        # 8. A torrent the cluster's Transmission has begun, split between computers by the pieces it's missing (the
+        # user, 2026-11-28: "is there a way to set already downloading torrents to be split by pieces between computers?")
+        raw8, h8, files8 = make_torrent(swarm, "Begun", [("a.mkv", 1400000), ("b.mkv", 500000), ("c.mkv", 1800000)], pl=65536)
+        tr_ask(pi_tr, "torrent-add", {"metainfo": b64(raw8), "download-dir": movies, "files-unwanted": [1]})
+        begun = wait_for(lambda: 0.1 < ((cluster_has(h8) or {}).get("percentDone") or 0) < 0.35, 30, 0.05)
+        code, a = dl(pi, "split", {"hash": h8})
+        e8 = entry(a.get("id")) if code == 200 else None
+        t8 = cluster_has(h8) or {}
+        parts8 = (e8 or {}).get("parts", [])
+        # (57 pieces; 22 to 27 only in b.mkv, which isn't wanted: never asked for; nor the pieces pi has)
+        check("A torrent pi's Transmission began, split between computers: paused there, only the pieces it's missing shared out between rhubarb and pie",
+              bool(begun) and code == 200 and e8 and e8.get("fromTr") and t8.get("status") == 0 and sorted(p["device"] for p in parts8) == ["pie", "rhubarb"]
+              and 0 < (e8.get("had") or 0) < 0.5 and 20 < sum(p["count"] or 0 for p in parts8) <= 51, (a, e8, t8))
+        check("...each part a list of pieces: those pi has, and those only in the file it doesn't want, left out",
+              any(p["count"] < p["pieces"][1] - p["pieces"][0] for p in parts8), parts8)
+        done8 = wait_for(lambda: entry(e8["id"]) is None and (cluster_has(h8) or {}).get("percentDone") == 1, 120) if e8 else None
+        check("...their pieces copied into its own files on pi, then its Transmission checks them and goes on: every file it wants, byte for byte",
+              bool(done8) and all(same(os.path.join(movies, "Begun", f), os.path.join(swarm, h8, "Begun", f)) for f in ("a.mkv", "c.mkv")),
+              (e8 and entry(e8["id"]), cluster_has(h8)))
+        gone8 = wait_for(lambda: not os.path.exists(os.path.join(tmp, "pie-downloads", e8["id"] + ".p")) and
+                         not os.path.exists(os.path.join(tmp, "rhubarb-downloads", e8["id"] + ".p")), 30) if e8 else None
+        code9, a9 = dl(pi, "split", {"hash": h8})
+        code10, a10 = dl(pi, "split", {"hash": "0" * 40})
+        check("...the computers' parts deleted then; and refused: one pi has all of, one its Transmission hasn't got",
+              bool(gone8) and code9 != 200 and "already" in a9.get("error", "") and code10 != 200 and "hasn't got" in a10.get("error", ""), (a9, a10))
 
         # 7. pi itself, when its own network's the least busy: straight into its Transmission
         procs["pi"].terminate()

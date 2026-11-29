@@ -75,8 +75,8 @@ enum ClusterNative {
             case "transmission-running":
                 answer = ["ok": true, "running": ClusterTransmission.shared.running]
             // a part of a big torrent by pieces, with its own libtorrent (ClusterPieces), as on Android
-            case "pieces-available":
-                answer = ["ok": true, "available": ClusterPieces.shared.available]
+            case "pieces-available":  // (sets: a part can be a list of pieces, its state/want.txt)
+                answer = ["ok": true, "available": ClusterPieces.shared.available, "sets": ClusterPieces.shared.available]
             case "pieces-start":
                 try ClusterPieces.shared.start(torrent: a["torrent"] as? String ?? "", folder: a["folder"] as? String ?? "",
                                                first: (a["first"] as? NSNumber)?.intValue ?? 0, end: (a["end"] as? NSNumber)?.intValue ?? 0,

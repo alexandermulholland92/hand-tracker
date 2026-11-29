@@ -149,7 +149,7 @@ def _bencode(x):
 def pieces(work):
     """The app's own libtorrent (phonesys "pieces-start", as downloads.py starts a part by pieces): a file made here and
     its torrent; the part given all its pieces, already in its folder, which libtorrent checks and then has (done);
-    then stopped, its progress kept (resume.dat)."""
+    then stopped, its progress kept (resume.dat); then a part that's a list of pieces (want.txt): only those."""
     import phonesys
 
     folder, state = os.path.join(work, "pieces-data"), os.path.join(work, "pieces-state")
@@ -181,7 +181,28 @@ def pieces(work):
     phonesys.call("pieces-stop", {"state": state})
     out["stopped"] = not phonesys.call("pieces-running", {"state": state}).get("running")
     out["resume"] = os.path.exists(os.path.join(state, "resume.dat"))
-    out["ok"] = bool(out["start"].get("ok") and status and status.get("done") and status.get("have") == n and out["running"] and out["stopped"])
+    # A list of pieces (state/want.txt, as splitting a torrent pi's Transmission began asks for, 2026-11-28): only those
+    # (pieces 1, 2, 7 and 8), counted as its part
+    state2 = os.path.join(work, "pieces-state-2")
+    os.makedirs(state2, exist_ok=True)
+    with open(os.path.join(state2, "want.txt"), "w", encoding="utf-8") as f:
+        f.write("1 3\n7 9\n")
+    out["sets"] = bool(phonesys.call("pieces-available").get("sets"))
+    out["listed"] = phonesys.call("pieces-start", {"torrent": torrent, "folder": folder, "first": 1, "end": 9, "state": state2, "port": 51498})
+    listed = None
+    for _ in range(60):
+        try:
+            with open(os.path.join(state2, "status.json"), encoding="utf-8") as f:
+                listed = json.load(f)
+            if listed.get("done"):
+                break
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.5)
+    out["listedStatus"] = listed
+    phonesys.call("pieces-stop", {"state": state2})
+    out["ok"] = bool(out["start"].get("ok") and status and status.get("done") and status.get("have") == n and out["running"] and out["stopped"] and
+                     out["sets"] and out["listed"].get("ok") and listed and listed.get("done") and listed.get("of") == 4 and listed.get("have") == 4)
     return out
 
 

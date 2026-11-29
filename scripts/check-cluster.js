@@ -467,6 +467,20 @@ app.whenReady().then(async () => {
     const farGone = await until(async () => (await js("document.getElementById('dlBox').hidden")) && ((await farBeat()).drop || []).some((d) => d.hash === "c".repeat(40) && d.deleteData), 30000);
     check("Removed from its card: off the list, and that computer told to delete its copy", !!farGone, await js("document.getElementById('dlList').innerText"));
     await js("(() => { const s = document.getElementById('trOn'); s.value = 'home'; s.dispatchEvent(new Event('change')); })(); null");
+    // A torrent the cluster's Transmission has begun, split between computers by the pieces it's missing (the user,
+    // 2026-11-28: "is there a way to set already downloading torrents to be split by pieces between computers?"): a
+    // button on each it hasn't finished, none on one it has all of; and the home's answer said (here why not: the
+    // stand-in Transmission doesn't say which files and pieces it has). cluster/test_downloads.py checks the split itself.
+    const hasSplit = (name) => `((c) => c ? [...c.querySelectorAll('button')].some((b) => b.textContent === 'Split between computers') : null)(${card(name)})`;
+    const splitShown = await until(async () => {
+      await farBeat();
+      return js(`${hasSplit("t1")} === true && ${hasSplit("t2")} === true && ${hasSplit("t0")} === false`);
+    }, 30000);
+    check("Split between computers: offered on each torrent the cluster's Transmission hasn't finished, not on one it has all of", !!splitShown, await trList());
+    await js("document.getElementById('message').textContent = ''; null");
+    await js(`[...${card("t1")}.querySelectorAll('button')].find((b) => b.textContent === 'Split between computers').click(); null`);
+    const splitSaid = await until(() => js("document.getElementById('message').textContent"));
+    check("...asks the home to split it, and says its answer", /list of files|torrent file|computers/.test(splitSaid || ""), splitSaid);
 
     // On a phone: the same page through the app's Cluster plugin (here fake-cluster-plugin.js): the
     // Pi found by its Tailscale name, a command job over a file picked on the phone, its results as one zip

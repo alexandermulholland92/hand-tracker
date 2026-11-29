@@ -1117,9 +1117,15 @@
       const bits = [STATUS[t.status] || "", torrentLeft(t), homeRel(t.downloadDir, add.browsing && add.browsing.home)];
       const key = /^[0-9a-f]{40}$/i.test(t.hashString || "") ? t.hashString.toLowerCase() : null;
       const [done, pct] = percent(t);
+      // (split between computers just now: it waits here meanwhile, its Resume with it; else, one begun can be)
+      const splitting = key && spread.list.find((d) => d.fromTr && d.hash === key);
+      if (splitting) Object.assign(b, { disabled: true, title: "Split between computers just now (Downloads on other computers, above)" });
+      const split = key && !splitting && hasDownloads(home) && spread.has && (t.percentDone || 0) < 1 && t.metadataPercentComplete !== 0 ? splitButton(home, t, key) : null;
       return el("div", { className: "card" }, el("div", { className: "top" }, el("span", { className: "summary", style: "flex:1;word-break:break-word" }, t.name), el("span", { className: "tr-pct" }, pct), b),
         percentBar(t, done, pct),
         el("div", { className: "cams" }, bits.filter(Boolean).join(" · ")), t.errorString ? el("div", { className: "warn-line" }, "⚠ " + t.errorString) : "",
+        splitting ? el("div", { className: "cams" }, `Split between ${[...new Set(splitting.parts.map((p) => p.device))].join(", ")} just now: ${home.name}'s Transmission goes on once their pieces are here`) : "",
+        split ? el("div", { className: "buttons" }, split) : "",
         key ? trafficBox(home, t, key, waiting) : el("div", { className: "cams" }, `↓ ${rate(t.rateDownload)}  ↑ ${rate(t.rateUpload)}`));
     }));
     // (the keyboard's place kept, on a list drawn again)
@@ -1229,7 +1235,8 @@
     }
     else if (p.state === "copied") words = `copied to ${home.name}`;
     else words = `downloaded: waiting its turn to copy to ${home.name}${p.free === false ? ` (${p.why || "busy"})` : ""}`;
-    const what = p.files != null ? ` (${p.files} file${p.files === 1 ? "" : "s"})` : p.pieces ? ` (pieces ${p.pieces[0] + 1} to ${p.pieces[1]})` : "";
+    const what = p.files != null ? ` (${p.files} file${p.files === 1 ? "" : "s"})` : p.count != null ? ` (${p.count} piece${p.count === 1 ? "" : "s"})` :
+      p.pieces ? ` (pieces ${p.pieces[0] + 1} to ${p.pieces[1]})` : "";
     return el("div", { className: "cams" }, `${p.device}${what}: ${words}${p.error ? " · ⚠ " + p.error : ""}`);
   }
 
@@ -1250,21 +1257,27 @@
     if (d.state === "seeding") {
       buttons.push(el("button", { textContent: `Let ${home.name} take it over`,
         onclick: () => send("after", { after: "home" }, `${home.name}'s Transmission checks its copy of ${d.name} and seeds it; then the copies on ${who} are deleted. Go on?`) }));
-    } else if (going) {
+    } else if (going && !d.fromTr) {
       buttons.push(el("button", { textContent: d.after === "home" ? `Keep seeding it on ${who} instead` : `Let ${home.name} take it over instead`,
         onclick: () => send("after", { after: d.after === "home" ? "keep" : "home" }) }));
     }
-    buttons.push(el("button", { textContent: "Remove",
-      onclick: () => send("remove", {}, `Remove ${d.name} from ${who}? Their copies are deleted${d.state === "seeding" ? `; ${home.name} keeps its own` : ""}.`) }));
+    // (a torrent the cluster's Transmission began: its own files stay, and it goes on by itself)
+    buttons.push(d.fromTr && d.state !== "checking" ? el("button", { textContent: "Stop splitting",
+      onclick: () => send("remove", {}, `Stop splitting ${d.name}? The parts on ${who} are deleted; ${home.name}'s Transmission checks what it has (the pieces copied so far too) and goes on by itself.`) }) :
+      el("button", { textContent: "Remove",
+        onclick: () => send("remove", {}, `Remove ${d.name} from ${who}? Their copies are deleted${d.state === "seeding" ? `; ${home.name} keeps its own` : ""}.`) }));
     const allCopied = d.parts.length && d.parts.every((p) => p.state === "copied");
+    const checks = d.check && d.check.status === 2 ? ` (${pct1(d.check.recheck)})` : "";
     const where = {
       metadata: `getting its list of files on ${who}`,
-      downloading: allCopied ? `all copied: ${home.name} puts it together` : d.split ? `split between ${who} (${d.split === "files" ? "by files" : "by pieces"})` : `on ${who}`,
-      checking: `on ${home.name}: its Transmission checks it${d.check && d.check.status === 2 ? ` (${pct1(d.check.recheck)})` : ""}, then seeds it`,
+      downloading: allCopied ? `all copied: ${home.name} puts it together` : d.fromTr ? `split between ${who}: the pieces ${home.name}'s Transmission was missing (it had ${pct1(d.had)})` :
+        d.split ? `split between ${who} (${d.split === "files" ? "by files" : "by pieces"})` : `on ${who}`,
+      checking: d.fromTr ? `on ${home.name}: its Transmission checks the pieces${checks}, then goes on` : `on ${home.name}: its Transmission checks it${checks}, then seeds it`,
       seeding: `on ${home.name}, not seeded there; ${who} ${keep} seeding it`,
       failed: "stopped",
     }[d.state] || d.state;
-    const then = d.state === "checking" || d.state === "seeding" || d.state === "failed" ? "" : d.after === "home" ? ` · then ${home.name} takes it over` : ` · then ${who} ${keep} seeding it`;
+    const then = d.state === "checking" || d.state === "seeding" || d.state === "failed" ? "" : d.fromTr ? ` · then copied into ${home.name}'s files, where its Transmission goes on` :
+      d.after === "home" ? ` · then ${home.name} takes it over` : ` · then ${who} ${keep} seeding it`;
     return el("div", { className: "card" },
       el("div", { className: "top" }, el("span", { className: "summary", style: "flex:1;word-break:break-word" }, d.name), el("span", { className: "tr-pct" }, pct)),
       percentBar({ name: d.name, status: d.paused ? 0 : 4 }, done, pct),
@@ -1273,6 +1286,26 @@
       d.error ? el("div", { className: "warn-line" }, "⚠ " + d.error) : "",
       ...(going ? d.parts.map((p) => partLine(home, p)) : []),
       el("div", { className: "buttons" }, buttons));
+  }
+
+  // A torrent the cluster's Transmission has begun, split between computers by the pieces it's still missing (the
+  // user, 2026-11-28: "is there a way to set already downloading torrents to be split by pieces between computers?"
+  // -> "yes build it"): the home says why not, where it can't be (two computers free with libtorrent that takes a list
+  // of pieces are needed).
+  function splitButton(home, t, key) {
+    const able = spread.computers.filter((c) => !c.home && c.heard && c.ready && c.free && c.pieces && c.sets).map((c) => c.name);
+    return el("button", {
+      textContent: "Split between computers",
+      title: able.length >= 2 ? `Its missing pieces shared out between ${able.slice(0, 4).join(", ")}` : "Needs two computers free with libtorrent that takes a list of pieces",
+      onclick: async () => {
+        if (!confirm(`Split ${t.name} between computers${able.length ? ` (${able.slice(0, 4).join(", ")})` : ""}? ${home.name}'s Transmission pauses it and keeps what it has; ` +
+          `the pieces it's still missing are shared out, copied here, then its Transmission checks them and goes on.`)) return;
+        const a = await api.action({ target: home.target, module: "downloads", action: "split", args: { hash: key } }).catch((e) => ({ error: e.message }));
+        say(a.message || a.error || "Done.", !a.ok);
+        loadSpread(true);
+        loadTorrents(true);
+      },
+    });
   }
 
   function renderSpread(home) {

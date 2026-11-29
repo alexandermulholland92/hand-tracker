@@ -43,7 +43,7 @@ import java.util.concurrent.TimeUnit;
  *   "transmission-stop", "transmission-running" -> { running }
  *   "pieces-start" { torrent, folder, first, end, state, port }: a part of a big torrent by pieces (PiecesNative: its
  *               own libtorrent, as pieces.py on a Pi); "pieces-stop" { state }, "pieces-running" { state } -> { running },
- *               "pieces-available" -> { available }
+ *               "pieces-available" -> { available, sets } (sets: a part can be a list of pieces, its state/want.txt)
  *   "net": what this phone's network has received and sent since it started (bytes), and its Wi-Fi's speed (Mbit/s)
  * (cluster/node/phonetools.py: a job's ffmpeg on a phone.) Only the Cluster app has it (the "cluster" flavor).
  */
@@ -78,7 +78,10 @@ public final class PhoneNative {
                 return new JSONObject().put("ok", true).put("running", TransmissionNative.load() && TransmissionNative.running()).toString();
             }
             // (a part of a big torrent by pieces: PiecesNative, this app's own libtorrent)
-            if ("pieces-available".equals(name)) return new JSONObject().put("ok", true).put("available", PiecesNative.load()).toString();
+            if ("pieces-available".equals(name)) {
+                boolean has = PiecesNative.load();
+                return new JSONObject().put("ok", true).put("available", has).put("sets", has).toString();
+            }
             if ("pieces-start".equals(name)) {
                 if (!PiecesNative.load()) return error("This app has no libtorrent of its own.");
                 String why = PiecesNative.start(args.optString("torrent", ""), args.optString("folder", ""), args.optInt("first", 0),
