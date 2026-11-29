@@ -13,8 +13,8 @@
  * With no hand for the note it's silent; with no hand for the volume it plays at full volume, as a real
  * theremin does with no hand near its loop. The note slides freely, as on a real theremin, or with Snap to
  * notes lands on a key's scale. Its Sound (the user, 2026-11-27: "more ethereal rather than monotonal", "A choice of
- * sounds"): Classic, a theremin's own (nearly a pure sine with a little vibrato, dry, as it first was); Ethereal hall
- * (the default: a breathy voice, less a tone than air blown across a bottle, tuned to the note, over a faint tone of
+ * sounds"): Classic, the default (the user, 2026-11-28: "have the theremin default to classic"; it was Ethereal hall for
+ * a day), a theremin's own (nearly a pure sine with a little vibrato, dry, as it first was); Ethereal hall (a breathy voice, less a tone than air blown across a bottle, tuned to the note, over a faint tone of
  * the note itself (the user, again: "less tonal and more ethereal"), in a long, airy hall with a soft echo, gliding
  * more slowly between notes, its vibrato swelling as a note is held; the hall rings on a moment after the hand
  * goes); Choir (four voices a few cents apart,
@@ -49,7 +49,9 @@
   // The notes played, as MIDI numbers (60 = middle C): three octaves up from the lowest.
   const RANGES = { low: { from: 36, octaves: 3 }, mid: { from: 48, octaves: 3 }, high: { from: 60, octaves: 3 } };
   const NAMES = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
-  const DEFAULTS = { style: "theremin", snap: false, key: 0, scale: "major", range: "mid", volume: 0.6, sound: "ethereal" };
+  // (A device that saved its choices keeps the sound saved with them: every choice saves them all, so one saved while
+  // Ethereal hall was the default keeps it. The user, 2026-11-28: only devices with none saved start on Classic.)
+  const DEFAULTS = { style: "theremin", snap: false, key: 0, scale: "major", range: "mid", volume: 0.6, sound: "classic" };
   // Its sounds: each voice's offset (cents), how loud its tone is (tone: 1 unless said), the octave-above voice's level,
   // its breath (air tuned to the note: its level, how narrowly it's tuned there and an octave up, and how much of the
   // octave up), the glide between notes (s), the vibrato (its rate, and its depth in cents while the note moves and once

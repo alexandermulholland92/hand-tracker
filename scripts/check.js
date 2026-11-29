@@ -716,11 +716,11 @@ async function checkTheremin(js, win) {
   const on = await js(`({ text: document.getElementById("thereminToggle").textContent, bar: document.getElementById("thereminOptions").hidden, layer: document.getElementById("thereminLayer").hidden, playing: Theremin.playing(), state: Theremin._test.state(), error: Theremin._test.error() })`);
   check("Theremin mode: on with its switch, its sound running, its options and guides shown", on.playing && on.state === "running" && !on.bar && !on.layer && on.text === "Theremin: ON", JSON.stringify(on));
 
-  // Its sound: Ethereal hall unless chosen otherwise (the user, 2026-11-27: "more ethereal rather than monotonal"); the
-  // checks below on Classic (no hall ringing on), the other two after.
+  // Its sound: Classic unless chosen otherwise (the user, 2026-11-28: "have the theremin default to classic"; Ethereal
+  // hall was the default from 2026-11-27); the checks below on Classic (no hall ringing on), the other two after.
   const soundStart = await js(`({ chosen: Theremin._test.settings().sound, menu: [...document.getElementById("thereminSound").options].map((o) => o.value) })`);
-  check("Theremin: its Sound is Ethereal hall unless chosen otherwise, with Classic and Choir to choose",
-    soundStart.chosen === "ethereal" && soundStart.menu.join() === "classic,ethereal,choir", JSON.stringify(soundStart));
+  check("Theremin: its Sound is Classic unless chosen otherwise, with Ethereal hall and Choir to choose",
+    soundStart.chosen === "classic" && soundStart.menu.join() === "classic,ethereal,choir", JSON.stringify(soundStart));
   await choose("thereminSound", "classic");
 
   // Like a real theremin: the right hand nearer the pitch line (the player's right: the picture's x 0) plays higher;
