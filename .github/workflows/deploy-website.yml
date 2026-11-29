@@ -1,7 +1,8 @@
 # Publishes the website (https://hand-tracker.pages.dev) whenever main changes.
 # Needs one repository secret, CLOUDFLARE_API_TOKEN: a Cloudflare API token with the
 # "Cloudflare Pages: Edit" permission. Until it's added, the site is built but not published.
-# With "Workers Scripts: Edit" on it too, Cluster Call's meeting point (cloudflare/call, a Worker) is published first
+# With Workers' "Admin" role for all Workers on it too (the older name: "Workers Scripts: Edit"; "Editor" can't create a
+# Worker, and the first publish creates it), Cluster Call's meeting point (cloudflare/call, a Worker) is published first
 # and the site's Pages Function (cloudflare/site/functions) passes hand-tracker.com/call/... on to it; without that
 # permission the site is published as before, without the meeting point.
 name: Deploy website
@@ -67,7 +68,7 @@ jobs:
             npx --yes wrangler@4 pages deploy --project-name hand-tracker --branch "hand tracker" --commit-hash "$GITHUB_SHA"
             npx --yes wrangler@4 pages deploy --project-name hand-tracker --branch main --commit-hash "$GITHUB_SHA"
           else
-            echo "::warning::Cluster Call's meeting point wasn't published (the CLOUDFLARE_API_TOKEN secret needs the Workers Scripts: Edit permission too): the site is published without it."
+            echo "::warning::Cluster Call's meeting point wasn't published (the CLOUDFLARE_API_TOKEN secret needs Workers' Admin role for all Workers too, or the older Workers Scripts: Edit): the site is published without it."
             npx --yes wrangler@4 pages deploy www --project-name hand-tracker --branch "hand tracker" --commit-hash "$GITHUB_SHA"
             npx --yes wrangler@4 pages deploy www --project-name hand-tracker --branch main --commit-hash "$GITHUB_SHA"
           fi
