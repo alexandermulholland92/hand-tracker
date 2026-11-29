@@ -387,19 +387,41 @@
     try {
       return await navigator.mediaDevices.getUserMedia(want);
     } catch (first) {
-      // (a camera just let go of may need a moment: once more, then the call goes on with sound only)
+      // (a camera just let go of may need a moment: once more, then the call goes on with sound only; or, the
+      // microphone not allowed here, with the picture only)
       await new Promise((r) => setTimeout(r, 600));
       try {
         return await navigator.mediaDevices.getUserMedia(want);
       } catch (e) {
         if (want.video && want.audio) {
-          note(`The camera couldn't be opened (${e.message}): sound only.`, true);
-          return navigator.mediaDevices.getUserMedia({ audio: want.audio });
+          try {
+            const s = await navigator.mediaDevices.getUserMedia({ audio: want.audio });
+            note(`The camera couldn't be opened (${e.message}): sound only.`, true);
+            return s;
+          } catch (noSound) {
+            const s = await navigator.mediaDevices.getUserMedia({ video: want.video });
+            note(`The microphone couldn't be opened (${noSound.message}): the call goes on without your sound.`, true);
+            return s;
+          }
         }
         throw e;
       }
     }
   }
+
+  // Safari (on a Mac, and every browser on an iPhone, the iPhone's app too) asks the person for the camera and
+  // microphone only while a button's being pressed: asked a moment later, after the call's other waits, it turns the
+  // request down ("not allowed by the user agent or the platform in the current context": a guest's call from an
+  // iPhone, 2026-11-29). There they're asked for at once, as the button's pressed; the preview's camera let go of after.
+  const ASK_AT_ONCE = /AppleWebKit/.test(navigator.userAgent) && !/(Chrome|Chromium|Edg|OPR)\//.test(navigator.userAgent);
+  function mediaAtOnce() {
+    if (!ASK_AT_ONCE) return null;
+    const p = openMedia();
+    p.catch(() => {});
+    return p;
+  }
+  // (a call given up before its camera and microphone came: let go of once they do)
+  const letGo = (early) => early && early.then(stopMedia, () => {});
 
   function stopMedia(stream) {
     if (stream) for (const t of stream.getTracks()) t.stop();
@@ -842,15 +864,17 @@
 
   async function startCall(d) {
     if (state.mode !== "idle" || !host) return;
+    const early = mediaAtOnce();
     const c = { id: newId(), peer: { address: d.address, name: d.name, ...(d.to ? { to: d.to } : {}), ...(d.outside ? { outside: d.outside } : {}), ...(d.pull ? { pull: true } : {}) }, outgoing: true };
     call = c;
     $("callee").textContent = d.name;
     setMode("calling");
     note("");
     try {
+      if (early) local = await early;
       await dropPreview();
       await fillDevices(); // (the cameras and microphones there now)
-      local = await openMedia();
+      if (!early) local = await openMedia();
       if (call !== c) return stopMedia(local);
       const sdp = await makeOffer(c);
       if (!sdp) return;
@@ -872,15 +896,17 @@
   // A guest calling the home that invited it: its knock rings their devices; the one that answers sends the call.
   async function knockCall(g) {
     if (state.mode !== "idle" || !outside) return;
+    const early = mediaAtOnce();
     const c = { id: newId(), peer: { address: `o:${g.key}:`, name: g.from || "them", outside: "home" }, outgoing: true, knock: true };
     call = c;
     $("callee").textContent = c.peer.name;
     setMode("calling");
     note("");
     try {
+      if (early) local = await early;
       await dropPreview();
       await fillDevices();
-      local = await openMedia();
+      if (!early) local = await openMedia();
       if (call !== c) return stopMedia(local);
       const r = await sendOut(c.peer.address, { kind: "knock", call: c.id, video: local.getVideoTracks().length > 0 });
       if (call !== c) return;
@@ -929,15 +955,17 @@
   async function answer() {
     const c = call;
     if (!c || state.mode !== "ringing") return;
+    const early = mediaAtOnce();
     stopTone();
     clearTimeout(c.timer);
-    if (c.knocked) return answerKnock(c);
+    if (c.knocked) return answerKnock(c, early);
     // (outside Tailscale: answered, said at once; its description takes a few seconds more)
     if (isOutside(c.peer.address)) tell(c.peer, { kind: "accept", call: c.id });
     try {
+      if (early) local = await early;
       await dropPreview();
       await fillDevices(); // (the cameras and microphones there now)
-      local = await openMedia();
+      if (!early) local = await openMedia();
       if (call !== c) return stopMedia(local);
       const servers = await iceFor(c.peer, c.id);
       if (call !== c) return stopMedia(local);
@@ -959,19 +987,23 @@
   }
 
   // Answering a guest's call: this device sends it the call (its offer), the guest's page answers it.
-  async function answerKnock(c) {
+  async function answerKnock(c, early = null) {
     c.answeringKnock = true;
     $("callee").textContent = c.peer.name;
     setMode("calling");
     $("callingWhat").textContent = "Connecting to";
     // (this device has it: said at once, so the guest stops ringing and the others stop too)
     const took = await tell(c.peer, { kind: "accept", call: c.id });
-    if (call !== c) return;
-    if (!took || !took.ok) return end(took && took.error === "taken" ? "Answered on another of your devices." : `${c.peer.name} couldn't be reached: ${(took && took.error) || "no answer"}`, !(took && took.error === "taken"));
+    if (call !== c) return letGo(early);
+    if (!took || !took.ok) {
+      letGo(early);
+      return end(took && took.error === "taken" ? "Answered on another of your devices." : `${c.peer.name} couldn't be reached: ${(took && took.error) || "no answer"}`, !(took && took.error === "taken"));
+    }
     try {
+      if (early) local = await early;
       await dropPreview();
       await fillDevices();
-      local = await openMedia();
+      if (!early) local = await openMedia();
       if (call !== c) return stopMedia(local);
       const sdp = await makeOffer(c);
       if (!sdp) return;
