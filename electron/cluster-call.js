@@ -27,10 +27,27 @@
  * Your other devices list it (in /vc/hello's "web", passed on to the phones as computers do) and call it here, the
  * offer naming it ("to"); everything after that about the call comes to it by the call's id. Only that site's pages
  * (CORS, each request asked first by the browser), and the same Tailscale account's devices.
+ *
+ * Outside Tailscale (the user, 2026-11-29: "Can you make cluster call work with a device outside the tailscale
+ * network?"; outside: { store, url }): this device's connections to the meeting point on hand-tracker.com
+ * (cluster-call-outside.js's Manager: its home, as one of your devices, and any invites it holds as someone's guest).
+ * Its signals come to onSignal as the others do (from.address "o:..."), and send() takes such an address. Your home
+ * (its id and key) is passed between your own devices over Tailscale: GET /vc/home (yours, if any), POST /vc/home
+ * (one made on a phone), and to your phones with your device list (/vc/announce). Made here only if none of your
+ * devices has one (setup), never twice.
+ *   await vc.outsideDo(action, args)   // "status", "setup", "ice" ({ address, call }), or cluster-call-outside.js's
+ *   onOutside(status)                  // as it changes
+ *
+ * People with Tailscale of their own (the user: "Anyone I share a device with"): a call from any device Tailscale lets
+ * reach this one rings here, named as Tailscale says whose it is. Such a device often can't be called back (sharing
+ * goes one way), so its offer says "pull": what's said back about that call is kept here and picked up by it (GET
+ * /vc/pull, a request left waiting until something comes). Devices of other people that Tailscale lets this one reach
+ * (shared with you) are listed too (owner), each called the same way (pull()).
  */
 const fs = require("fs");
 const http = require("http");
 const https = require("https");
+const os = require("os");
 const path = require("path");
 const { execFile } = require("child_process");
 
@@ -46,6 +63,8 @@ const CLIENT_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const CLIENT_MS = 90 * 1000; // (a page that hasn't asked for its signals this long has closed)
 const INBOX_MS = 25 * 1000; // (how long a page's request for its signals waits for one)
 const CERT_MS = 24 * 3600 * 1000; // (Tailscale's certificate asked for again once a day: it renews it itself)
+const PULL_MS = 25 * 1000; // (how long a call's picking up of what's said back waits for something)
+const PULL_KEEP_MS = 6 * 3600 * 1000; // (a call picked up from: forgotten after this)
 
 const clean = (a) => String(a || "").replace(/^::ffff:/, "");
 const isTailnet = (ip) => /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(ip) || /^fd7a:115c:a1e0:/i.test(ip);
@@ -104,11 +123,36 @@ function request(url, { method = "GET", body = null, timeout = SEND_MS } = {}) {
   });
 }
 
-function createClusterCall({ name = "", version = "", port = PORT, sim = null, web: webOpts = null, onSignal = () => ({ ok: true }) } = {}) {
+function createClusterCall({ name = "", version = "", port = PORT, sim = null, web: webOpts = null, outside: outOpts = null, onSignal = () => ({ ok: true }), onOutside = () => {} } = {}) {
   let server = null;
   let meCache = null, meAt = 0;
   const whois = new Map(); // address -> { user, host, at }
   const listenPort = sim ? sim.port : port;
+
+  // ---------- Outside Tailscale: the meeting point on hand-tracker.com ----------
+  let mgr = null;
+  if (outOpts) {
+    const { Manager } = require("../cluster-call-outside.js");
+    mgr = new Manager({
+      url: outOpts.url,
+      store: outOpts.store,
+      me: () => ({ name: name || (meCache && meCache.name) || os.hostname(), os: process.platform }),
+      onSignal: (s) => {
+        try {
+          Promise.resolve(onSignal(s)).catch(() => {});
+        } catch {}
+      },
+      onChange: (st) => {
+        try {
+          onOutside(st);
+        } catch {}
+      },
+    });
+  }
+  const savedHome = () => {
+    const h = mgr && mgr.saved().home;
+    return h && h.id && h.key ? { id: h.id, key: h.key } : null;
+  };
 
   async function me() {
     if (sim) return { name: sim.name, user: "sim", ips: ["127.0.0.1"] };
@@ -133,6 +177,7 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
     const node = (w && w.Node) || {};
     const info = {
       user: (w && w.UserProfile && w.UserProfile.ID) || null,
+      person: String((w && w.UserProfile && (w.UserProfile.DisplayName || w.UserProfile.LoginName)) || "").slice(0, 60),
       host: String(node.ComputedName || (node.Hostinfo && node.Hostinfo.Hostname) || String(node.Name || "").split(".")[0] || "").slice(0, 60),
       at: Date.now(),
     };
@@ -142,11 +187,24 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
   const userOf = async (addr) => (await whoisOf(addr)).user;
 
   // A request this service takes: from a device of this one's own Tailscale account (the checks: this computer).
-  async function trusted(addr) {
-    if (sim) return isLocal(addr);
+  async function trusted(addr, askPort = null) {
+    if (sim) return isLocal(addr) && !(sim.owners || {})[Number(askPort)];
     if (!isTailnet(addr)) return false;
     const [mine, theirs] = await Promise.all([me(), userOf(addr)]);
     return !!(mine && mine.user && theirs && String(theirs) === String(mine.user));
+  }
+  // Someone else's device that Tailscale lets reach this one (a device of yours shared with them): its calls ring here,
+  // named as Tailscale says whose it is. (When simulated: a sender the checks say is someone else's, sim.owners, by the
+  // port it says it listens on.)
+  async function someoneElse(addr, askPort = null) {
+    if (sim) {
+      const person = isLocal(addr) && (sim.owners || {})[Number(askPort)];
+      return person ? { person, host: "" } : null;
+    }
+    if (!isTailnet(addr)) return null;
+    const [mine, w] = await Promise.all([me(), whoisOf(addr)]);
+    if (!w.user || (mine && mine.user && String(w.user) === String(mine.user))) return null;
+    return { person: w.person || "Someone", host: w.host };
   }
 
   function reply(res, code, body, extra = {}) {
@@ -197,11 +255,52 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
   async function handle(req, res) {
     const from = clean(req.socket.remoteAddress);
     if (req.headers.origin) return reply(res, 403, { error: "Not from a web page." });
-    if (!(await trusted(from))) return reply(res, 403, { error: "Only your own devices." });
     const url = new URL(req.url, "http://localhost");
+    const askPort = sim ? Number(url.searchParams.get("port")) || null : null;
+    const mine = await trusted(from, askPort);
+    const other = mine ? null : await someoneElse(from, askPort);
+    // (someone else's device: a call to this one, and what's said back about it; nothing else)
+    if (!mine && !(other && ["/vc/hello", "/vc/signal", "/vc/pull"].includes(url.pathname))) return reply(res, 403, { error: "Only your own devices." });
     if (req.method === "GET" && url.pathname === "/vc/hello") {
       const m = await me();
-      return reply(res, 200, { app: "cluster-call", name: name || (m && m.name) || "", version, os: process.platform, ...(clients.size ? { web: webList() } : {}) });
+      return reply(res, 200, { app: "cluster-call", name: name || (m && m.name) || "", version, os: process.platform, ...(mine && clients.size ? { web: webList() } : {}), ...(mine && savedHome() ? { home: true } : {}) });
+    }
+    if (url.pathname === "/vc/home") {
+      // (your home on hand-tracker.com, between your own devices: yours, or one a phone of yours made)
+      if (req.method === "GET") return reply(res, 200, { home: savedHome() });
+      if (req.method === "POST" && mgr) {
+        let b;
+        try {
+          b = await readJson(req);
+        } catch (e) {
+          return reply(res, 400, { error: e.message });
+        }
+        const h = b && b.home;
+        if (!savedHome() && h && /^[A-Za-z0-9_-]{16,43}$/.test(String(h.id || "")) && /^[A-Za-z0-9_-]{16,128}$/.test(String(h.key || ""))) await mgr.do("home", { id: h.id, key: h.key });
+        return reply(res, 200, { ok: true, home: savedHome() });
+      }
+      return reply(res, 404, { error: "Nothing here." });
+    }
+    if (req.method === "GET" && url.pathname === "/vc/pull") {
+      const p = pulls.get(String(url.searchParams.get("call") || ""));
+      const back = sim ? `${from}:${askPort || PORT}` : from;
+      if (!p || p.address !== back) return reply(res, 404, { error: "No such call here." });
+      const after = Number(url.searchParams.get("after")) || 0;
+      const ready = () => p.queue.filter((q) => q.seq > after);
+      if (!ready().length) {
+        await new Promise((resolve) => {
+          const done = () => {
+            clearTimeout(timer);
+            p.waiting.delete(done);
+            resolve();
+          };
+          const timer = setTimeout(done, PULL_MS);
+          p.waiting.add(done);
+          req.on("close", done);
+        });
+      }
+      const got = ready();
+      return reply(res, 200, { seq: got.length ? got[got.length - 1].seq : Math.max(after, p.seq), signals: got.map((q) => q.signal) });
     }
     if (req.method === "POST" && url.pathname === "/vc/signal") {
       if (!/^application\/json\b/i.test(String(req.headers["content-type"] || ""))) return reply(res, 415, { error: "JSON only." });
@@ -224,10 +323,16 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
       if (s.sdp !== undefined && (typeof s.sdp !== "string" || s.sdp.length > 200000)) return reply(res, 400, { error: "Bad description." });
       // (Its sender's address: where this came from, and the port it listens on when simulated.)
       const back = sim ? `${from}:${Number(s.port) || PORT}` : from;
+      // (someone else's device: named as Tailscale says whose it is, what it says its name is beside)
+      const said = String(s.name || "").slice(0, 80);
+      const who = other ? `${other.person} (${said && said !== other.person ? said : other.host || "their device"})` : said || back;
+      // (a call whose caller can't be called back: what's said about it kept here for it to pick up)
+      if (s.pull === true && s.kind === "offer") pulls.set(String(s.call), { address: back, queue: [], seq: 0, waiting: new Set(), at: Date.now() });
+      if (other && !pulls.has(String(s.call))) return reply(res, 403, { error: "Only your own devices." });
       const signal = {
         kind: s.kind,
         call: String(s.call),
-        from: { address: back, name: String(s.name || "").slice(0, 80) || back },
+        from: { address: back, name: who, ...(other ? { owner: other.person } : {}) },
         ...(s.sdp !== undefined ? { sdp: s.sdp } : {}),
         ...(s.state && typeof s.state === "object" ? { state: { muted: !!s.state.muted, camera: s.state.camera !== false } } : {}),
         ...(Array.isArray(s.members) ? { members: s.members.slice(0, 16).map((m) => ({ address: String(m.address || "").slice(0, 80), name: String(m.name || "").slice(0, 80) })) } : {}),
@@ -254,11 +359,81 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
       server.once("error", reject);
       server.listen(listenPort, sim ? "127.0.0.1" : undefined, resolve);
     });
+    if (mgr) mgr.start();
   }
 
   function stop() {
     if (server) server.close();
     server = null;
+    if (mgr) mgr.stop();
+  }
+
+  // ---------- Calls from someone else's device, picked up by it (pull) ----------
+  const pulls = new Map(); // a call's id -> { address, queue: [{ seq, signal }], seq, waiting, at }
+  function forgetPulls() {
+    for (const [k, p] of pulls) if (Date.now() - p.at > PULL_KEEP_MS) pulls.delete(k);
+  }
+  function pushPull(p, signal) {
+    p.queue.push({ seq: ++p.seq, signal });
+    if (p.queue.length > 30) p.queue.splice(0, p.queue.length - 30);
+    p.at = Date.now();
+    for (const wake of p.waiting) wake();
+  }
+  // What a device of someone else's said back about a call this one made to it (it can't call this one): picked up.
+  async function pull(address, call, after) {
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(String(call || ""))) return { error: "Which call?" };
+    try {
+      const r = await request(`http://${at(address)}/vc/pull?call=${encodeURIComponent(call)}&after=${Number(after) || 0}${sim ? `&port=${sim.port}` : ""}`, { timeout: PULL_MS + 10000 });
+      if (r.status !== 200 || !r.json) return { error: (r.json && r.json.error) || `It said ${r.status}.` };
+      const signals = (Array.isArray(r.json.signals) ? r.json.signals : []).map((x) => normalize(x || {})).filter((x) => KINDS.has(x.kind));
+      return { seq: Number(r.json.seq) || 0, signals };
+    } catch (e) {
+      return { error: e.message };
+    }
+  }
+
+  // ---------- Outside Tailscale: your home, found on another of your devices or made here ----------
+  async function outsideDo(action, args = {}) {
+    if (!mgr) return action === "status" ? null : { error: "Not here." };
+    if (action === "status") return mgr.status();
+    if (action === "ice") return mgr.ice(String(args.address || ""), String(args.call || ""));
+    if (action === "setup") return setup();
+    return mgr.do(action, args);
+  }
+  // (your home from your other devices: asked of each of your computers and Pis with Cluster Call)
+  async function homeFromPeers() {
+    let list = [];
+    try {
+      list = await devices({ announce: false });
+    } catch {}
+    for (const d of list.filter((x) => x.app && x.online && !x.to && !x.owner && !/^(android|ios|web)$/i.test(String(x.os)))) {
+      try {
+        const r = await request(`http://${at(d.address)}/vc/home${sim ? `?port=${sim.port}` : ""}`, { timeout: HELLO_MS });
+        const h = r.status === 200 && r.json && r.json.home;
+        if (h && h.id && h.key) return h;
+      } catch {}
+    }
+    return null;
+  }
+  async function setup() {
+    if (savedHome()) return { ok: true };
+    const m = await me();
+    if (!m || !m.user) {
+      const st = mgr.status();
+      return st.mode === "paired" ? { ok: true } : { error: "This device isn't on Tailscale: pair it with one of your devices instead (its pairing link, under Your devices without Tailscale)." };
+    }
+    const found = await homeFromPeers();
+    if (found) return mgr.do("home", { id: found.id, key: found.key });
+    const { newHome } = require("../cluster-call-outside.js");
+    return mgr.do("home", { ...newHome(), create: true });
+  }
+  // (now and then: your home taken from your other devices when one of them has it and this one doesn't)
+  async function lookForHome() {
+    if (!mgr || savedHome()) return;
+    const m = await me();
+    if (!m || !m.user) return;
+    const found = await homeFromPeers();
+    if (found && !savedHome()) await mgr.do("home", { id: found.id, key: found.key });
   }
 
   // (An address with its port when simulated, an IPv4 Tailscale address otherwise.)
@@ -266,34 +441,42 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
 
   async function hello(address) {
     try {
-      const r = await request(`http://${at(address)}/vc/hello`, { timeout: HELLO_MS });
+      const r = await request(`http://${at(address)}/vc/hello${sim ? `?port=${sim.port}` : ""}`, { timeout: HELLO_MS });
       return r.status === 200 && r.json && r.json.app === "cluster-call" ? r.json : null;
     } catch {
       return null;
     }
   }
 
-  // Your other devices on Tailscale (your own account's), and whether each has the app.
-  async function devices() {
+  // Your other devices on Tailscale (your own account's), and whether each has the app; and other people's devices that
+  // Tailscale lets this one reach (shared with you), when they have Cluster Call (owner: whose).
+  async function devices({ announce: tellPhones = true } = {}) {
     let list;
-    if (sim) list = sim.peers.map((p) => ({ name: p.name, address: p.address, os: "", online: true }));
+    if (sim) list = sim.peers.map((p) => ({ name: p.name, address: p.address, os: "", online: true, ...(p.owner ? { owner: p.owner } : {}) }));
     else {
       const s = await tailscaleJson(["status", "--json"]);
       const mine = s && s.Self && s.Self.UserID;
+      const people = (s && s.User) || {};
       list = Object.values((s && s.Peer) || {})
-        .filter((p) => mine && p.UserID === mine)
-        .map((p) => ({
-          name: String(p.HostName || "").trim() || String(p.DNSName || "").split(".")[0],
-          address: ((p.TailscaleIPs || []).map(String).find((a) => !a.includes(":")) || ""),
-          os: String(p.OS || ""),
-          online: !!p.Online,
-        }))
+        .filter((p) => mine && (p.UserID === mine || p.Online))
+        .map((p) => {
+          const u = p.UserID !== mine ? people[p.UserID] || people[String(p.UserID)] || {} : null;
+          return {
+            name: String(p.HostName || "").trim() || String(p.DNSName || "").split(".")[0],
+            address: ((p.TailscaleIPs || []).map(String).find((a) => !a.includes(":")) || ""),
+            os: String(p.OS || ""),
+            online: !!p.Online,
+            ...(u ? { owner: String(u.DisplayName || u.LoginName || "Someone").slice(0, 60) } : {}),
+          };
+        })
         .filter((d) => d.address);
     }
     const said = await Promise.all(list.map((d) => (d.online ? hello(d.address) : null)));
     const out = list
-      .map((d, i) => ({ ...d, app: !!said[i], ...(said[i] && said[i].name ? { name: said[i].name } : {}), ...(said[i] && said[i].os && !d.os ? { os: said[i].os } : {}) }))
-      .sort((a, b) => Number(b.app) - Number(a.app) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+      .map((d, i) => ({ ...d, app: !!said[i], ...(said[i] && said[i].name ? { name: said[i].name } : {}), ...(said[i] && said[i].os && !d.os ? { os: said[i].os } : {}), ...(d.owner ? { pull: true } : {}) }))
+      // (someone else's device: listed only when it has Cluster Call and answers)
+      .filter((d) => !d.owner || d.app)
+      .sort((a, b) => Number(!!a.owner) - Number(!!b.owner) || Number(b.app) - Number(a.app) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
     // (hand-tracker.com's pages open on your devices: each called through the device it's on, the offer naming it)
     const pages = [];
     list.forEach((d, i) => {
@@ -304,7 +487,7 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
     const here = await ownAddress();
     if (here) for (const w of webList()) pages.push({ name: w.name, address: here, to: w.id, os: "web", online: true, app: true });
     const all = [...out, ...pages];
-    announce(all).catch(() => {});
+    if (tellPhones) announce(all).catch(() => {});
     return all;
   }
 
@@ -318,16 +501,27 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
     const mine = sim ? `127.0.0.1:${sim.port}` : m && (m.ips || []).find((a) => !a.includes(":"));
     if (!mine) return;
     const all = [{ name: name || (m && m.name) || "", address: mine, os: sim ? "" : process.platform, app: true },
-      ...list.map(({ name: n, address, os, app, to }) => ({ name: n, address, os, app, ...(to ? { to } : {}) }))];
-    await Promise.all(phones.map(async (p) => {
-      if (Date.now() - (announced.get(p.address) || 0) < 5 * 60 * 1000) return;
+      ...list.map(({ name: n, address, os: o, app, to, owner }) => ({ name: n, address, os: o, app, ...(to ? { to } : {}), ...(owner ? { owner } : {}) }))];
+    const home = savedHome();
+    await Promise.all(phones.filter((p) => !p.owner).map(async (p) => {
+      if (Date.now() - (announced.get(p.address) || 0) < 5 * 60 * 1000 && announced.get(`${p.address}#home`) === (home ? home.id : "")) return;
       announced.set(p.address, Date.now());
-      await request(`http://${at(p.address)}/vc/announce`, { method: "POST", body: { devices: all.filter((d) => d.address !== p.address || d.to) }, timeout: 4000 }).catch(() => {});
+      announced.set(`${p.address}#home`, home ? home.id : "");
+      await request(`http://${at(p.address)}/vc/announce`, { method: "POST", body: { devices: all.filter((d) => d.address !== p.address || d.to), ...(home ? { home } : {}) }, timeout: 4000 }).catch(() => {});
     }));
   }
 
   async function send(address, signal) {
     const m = await me();
+    // (outside Tailscale: through hand-tracker.com)
+    if (/^o:/.test(String(address || ""))) return mgr ? mgr.send(address, signal || {}) : { ok: false, error: "Not here." };
+    // (a call someone else's device made, which it picks up what's said back about from here)
+    forgetPulls();
+    const p = signal && pulls.get(String(signal.call || ""));
+    if (p && p.address === address) {
+      pushPull(p, { ...normalize(signal), from: { address: await ownAddress(), name: name || (m && m.name) || "" } });
+      return { ok: true };
+    }
     if (signal && signal.to !== undefined && (await isOwn(address))) {
       const c = live(signal.to);
       if (!c) return { ok: false, error: "That browser page has closed." };
@@ -337,7 +531,7 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
     }
     let r;
     try {
-      r = await request(`http://${at(address)}/vc/signal`, {
+      r = await request(`http://${at(address)}/vc/signal${sim ? `?port=${sim.port}` : ""}`, {
         method: "POST",
         body: { ...signal, name: name || (m && m.name) || "", ...(sim ? { port: sim.port } : {}) },
       });
@@ -483,7 +677,8 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
       const m = await me();
       const here = await ownAddress();
       const self = { name: name || (m && m.name) || "This device", address: here, os: sim ? "" : process.platform, online: true, app: true, home: true };
-      return reply(res, 200, { devices: [self, ...list.filter((d) => d.to !== c.id)] }, h);
+      // (not someone else's devices: a page here can't pick up what they say back)
+      return reply(res, 200, { devices: [self, ...list.filter((d) => d.to !== c.id && !d.owner)] }, h);
     }
     if (req.method === "GET" && url.pathname === "/vc/web/inbox") {
       const after = Number(url.searchParams.get("after")) || 0;
@@ -547,7 +742,7 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
   async function sendAs(address, signal, as) {
     let r;
     try {
-      r = await request(`http://${at(address)}/vc/signal`, { method: "POST", body: { ...signal, name: as, ...(sim ? { port: sim.port } : {}) } });
+      r = await request(`http://${at(address)}/vc/signal${sim ? `?port=${sim.port}` : ""}`, { method: "POST", body: { ...signal, name: as, ...(sim ? { port: sim.port } : {}) } });
     } catch (e) {
       return { ok: false, error: `That device didn't answer (${e.message}).` };
     }
@@ -555,7 +750,7 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
     return r.json || { ok: true };
   }
 
-  return { start, stop, me, devices, send, trusted, port: () => listenPort, webOn, webOff, webState: () => webState(web.error), clients: () => webList() };
+  return { start, stop, me, devices, send, trusted, pull, outsideDo, lookForHome, port: () => listenPort, webOn, webOff, webState: () => webState(web.error), clients: () => webList() };
 }
 
 // Bytes from a URL (a camera's picture): { status, type, data } (a Buffer).

@@ -2414,11 +2414,11 @@ if (APP.kind === "clustercall") {
     else waiting.set(i, [...(waiting.get(i) || []), signal].slice(-20));
   };
   const comeUp = (i, signal) => {
-    if (i !== 0 || !["offer", "join"].includes(signal.kind) || !mainWindow) return;
+    if (i !== 0 || !["offer", "join", "knock"].includes(signal.kind) || !mainWindow) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
-    if (!sim && Notification.isSupported()) new Notification({ title: `${signal.from.name} is calling`, body: APP.name, silent: true }).show();
+    if (!sim && Notification.isSupported()) new Notification({ title: `${signal.from.name}${signal.kind === "knock" ? " (a guest)" : ""} is calling`, body: APP.name, silent: true }).show();
   };
   // (when simulated, an "external" device is one running elsewhere, a phone's service say: a peer, not served here)
   const devices = sim ? sim.filter((d) => !d.external) : [{ name: "" }];
@@ -2428,16 +2428,40 @@ if (APP.kind === "clustercall") {
   try {
     simWeb = process.env.HT_CLUSTER_CALL_WEB ? JSON.parse(process.env.HT_CLUSTER_CALL_WEB) : null;
   } catch {}
+  // Outside Tailscale: each device's links to the meeting point on hand-tracker.com, what they keep in its own file
+  // (when simulated: HT_CLUSTER_CALL_MEET's stand-in, scripts/fake-meet.js, and a file for each simulated device).
+  const outsideFile = (i) => path.join(app.getPath("userData"), sim ? `cluster-call-outside-${i}.json` : "cluster-call-outside.json");
+  const outsideStore = (i) => ({
+    get: () => {
+      try {
+        return JSON.parse(fs.readFileSync(outsideFile(i), "utf8")) || {};
+      } catch {
+        return {};
+      }
+    },
+    set: (s) => {
+      try {
+        fs.writeFileSync(outsideFile(i), JSON.stringify(s, null, 1), { mode: 0o600 });
+      } catch {}
+    },
+  });
+  const meetUrl = process.env.HT_CLUSTER_CALL_MEET || undefined;
   const services = devices.map((d, i) =>
     createClusterCall({
       name: d.name || "",
       version: app.getVersion(),
       web: sim ? (i === 0 ? simWeb : null) : { dir: path.join(app.getPath("userData"), "web") },
-      sim: sim ? { name: d.name, port: d.port, peers: sim.filter((p) => p !== d).map((p) => ({ name: p.name, address: `127.0.0.1:${p.port}` })) } : null,
+      // (when simulated, owners: the other simulated devices that are someone else's, from this one's side, by port)
+      sim: sim ? { name: d.name, port: d.port, owners: d.owners || {}, peers: sim.filter((p) => p !== d).map((p) => ({ name: p.name, address: `127.0.0.1:${p.port}`, ...((d.owners || {})[p.port] ? { owner: d.owners[p.port] } : {}) })) } : null,
+      outside: sim && !meetUrl ? null : { store: outsideStore(i), url: meetUrl },
       onSignal: (signal) => {
         comeUp(i, signal);
         deliver(i, signal);
         return { ok: true };
+      },
+      onOutside: (st) => {
+        const wc = pages.get(i);
+        if (wc && !wc.isDestroyed()) wc.send("call:outside", st);
       },
     }));
   const index = (i) => (sim ? Math.max(0, Math.min(services.length - 1, Number(i) || 0)) : 0);
@@ -2463,6 +2487,7 @@ if (APP.kind === "clustercall") {
     ringWhenClosed: () => saved().ringWhenClosed !== false,
     lookAround: () => {
       if (!sim) services[0].devices().catch(() => {});
+      services.forEach((s) => s.lookForHome().catch(() => {})); // (your home on hand-tracker.com, from your other devices)
     },
     settings() {
       const web = services[0].webState();
@@ -2513,6 +2538,8 @@ if (APP.kind === "clustercall") {
     return null;
   });
   handle("call:send", (_e, i, address, signal) => services[index(i)].send(String(address || ""), signal && typeof signal === "object" ? signal : {}));
+  handle("call:outside", (_e, i, action, args) => services[index(i)].outsideDo(String(action || ""), args && typeof args === "object" ? args : {}));
+  handle("call:pull", (_e, i, address, call, after) => services[index(i)].pull(String(address || ""), String(call || ""), Number(after) || 0));
   handle("call:settings", async (_e, change) => {
     if (change && typeof change.web === "boolean") {
       save({ ...saved(), web: change.web });
@@ -2564,6 +2591,7 @@ function clusterCallWindow() {
   }
   clusterCall.firstRun();
   clusterCall.start();
+  setTimeout(() => clusterCall.lookAround(), 20000).unref(); // (your home on hand-tracker.com, if another of your devices has it)
   clusterCall.web();
   setInterval(() => clusterCall.web(), 3600 * 1000).unref();
   // (your phones told your device list now and then, even with the window closed: electron/cluster-call.js announce)

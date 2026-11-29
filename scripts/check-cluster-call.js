@@ -7,6 +7,13 @@
  * side; the camera switched off and back mid-call; a third device calling one in a call: busy; hung up: both back,
  * their cameras let go; a page in a hidden window (as at login, waiting) never opens a camera; the service refuses a
  * web page, and anything but its own devices.
+ * Outside Tailscale (2026-11-29), through a stand-in for the meeting point on hand-tracker.com (fake-meet.js, the same
+ * home.js): Desk sets up your home, Pi takes it from Desk; a guest's invite link opened in a browser (no Tailscale):
+ * its call rings the devices with Ring for guests on, answered (pictures and sound both ways, Desk's own addresses left
+ * out, the relay's credentials for the guest only once answered), called back, no one to answer, both ringing and one
+ * answering, removed; a pairing link opened in another browser: paired, calls Pi and is called, once only, removed. And
+ * someone else's Tailscale ("Sam's laptop", a third simulated device): lists Desk as Alex's, calls it, Desk's answer
+ * picked up by it.
  */
 const { app, BrowserWindow } = require("electron");
 const fs = require("fs");
@@ -43,7 +50,16 @@ app.commandLine.appendSwitch("use-fake-ui-for-media-stream");
 const fakeCamera = require("./fake-camera.js").fakeCameraFile();
 if (fakeCamera) app.commandLine.appendSwitch("use-file-for-fake-video-capture", fakeCamera);
 process.argv.push("--app=clustercall");
-process.env.HT_CLUSTER_CALL_SIM = JSON.stringify([{ name: "Desk", port: PORTS[0] }, { name: "Pi", port: PORTS[1] }, { name: "Phone", port: 47975, external: true }]);
+// (Sam's laptop: someone else's device, one of Alex's shared with Sam: owners say whose each other device is, from each side)
+const SAM = 47979;
+process.env.HT_CLUSTER_CALL_SIM = JSON.stringify([{ name: "Desk", port: PORTS[0], owners: { [SAM]: "Sam" } }, { name: "Pi", port: PORTS[1], owners: { [SAM]: "Sam" } },
+  { name: "Phone", port: 47975, external: true }, { name: "Sam's laptop", port: SAM, owners: { [PORTS[0]]: "Alex", [PORTS[1]]: "Alex", 47975: "Alex" } }]);
+// (the meeting point on hand-tracker.com: fake-meet.js on this port; or, HT_MEET_URL, the real one run on this computer by
+// Cloudflare's own runtime: wrangler dev of cloudflare/call, or wrangler pages dev of cloudflare/site in front of it)
+const MEET_PORT = 47978;
+const MEET_URL = process.env.HT_MEET_URL || `ws://127.0.0.1:${MEET_PORT}/call/ws`;
+const STAND_IN = !process.env.HT_MEET_URL;
+process.env.HT_CLUSTER_CALL_MEET = MEET_URL;
 process.env.HT_CLUSTER_CALL_RIG = "127.0.0.1:47974"; // (the Pi's Hand Tracker: the stand-in below)
 // Use from hand-tracker.com: Desk's HTTPS address, with a certificate for 127.0.0.1 made here (openssl, standing in for
 // Tailscale's); hand-tracker.com stood in for by a server of this folder's pages on WEB_SITE.
@@ -121,6 +137,7 @@ function post(port, body, headers = {}) {
 }
 
 
+const phoneOutside = { status: null };
 // The phone's service (ClusterCallServer.java) on this computer's Java: compiled, started on port 47975 as "Phone";
 // { lines (what it said), ask(request) -> its answer, stop() }, or null without Java.
 async function startPhone() {
@@ -130,13 +147,14 @@ async function startPhone() {
   if (!home) return null;
   const bin = (t) => path.join(home, "bin", isWin ? `${t}.exe` : t);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cluster-call-java-"));
-  const javac = spawnSync(bin("javac"), ["-nowarn", "-encoding", "UTF-8", "-d", dir, path.join(ROOT, "android/app/src/clustercall/java/com/handtracker/app/ClusterCallServer.java"),
+  const java_ = (f) => path.join(ROOT, "android/app/src/clustercall/java/com/handtracker/app", f);
+  const javac = spawnSync(bin("javac"), ["-nowarn", "-encoding", "UTF-8", "-d", dir, java_("ClusterCallServer.java"), java_("OutsideLink.java"), java_("OutsideManager.java"),
     path.join(__dirname, "jvm/com/handtracker/app/ClusterCallHarness.java")], { encoding: "utf8" });
   if (javac.status !== 0) {
     check("The phone's Cluster Call service compiles (ClusterCallServer.java)", false, String(javac.stderr || javac.error).slice(0, 800));
     return null;
   }
-  const java = spawn(bin("java"), ["-cp", dir, "com.handtracker.app.ClusterCallHarness", "47975", "Phone"], { stdio: ["pipe", "pipe", "pipe"] });
+  const java = spawn(bin("java"), ["-cp", dir, "com.handtracker.app.ClusterCallHarness", "47975", "Phone", MEET_URL], { stdio: ["pipe", "pipe", "pipe"] });
   const lines = [], waiting = [];
   let buf = "";
   java.stdout.on("data", (d) => {
@@ -151,6 +169,10 @@ async function startPhone() {
         j = JSON.parse(line);
       } catch {}
       if (!j) continue;
+      if (j.outside !== undefined && j.reply === undefined) {
+        phoneOutside.status = j.outside; // (how its calls from outside Tailscale are, as that changes)
+        continue;
+      }
       if (j.reply !== undefined || j.trusted !== undefined || j.hello !== undefined) {
         const w = waiting.shift();
         if (w) w(j);
@@ -176,7 +198,10 @@ async function startPhone() {
 
 app.whenReady().then(async () => {
   let code = 1;
+  let meet = null;
   try {
+    meet = STAND_IN ? await require("./fake-meet.js").start({ port: MEET_PORT }) : { url: MEET_URL, homes: null, iceAsked: null, close: async () => {} };
+    if (!STAND_IN) console.log(`(the meeting point: ${MEET_URL}, Cloudflare's own runtime)`);
     await new Promise((r) => thirdServer.listen(47973, "127.0.0.1", r));
     // (the stand-in camera's pictures: a bar moving across, so each differs)
     const { nativeImage } = require("electron");
@@ -387,27 +412,27 @@ app.whenReady().then(async () => {
         q.end('{"kind":"offer","call":"form-call-0001"}');
       });
       check("...never a web page's request, nor anything posted that isn't JSON", pagePost.status === 403 && formPost === 415, { pagePost, formPost });
-      phone.stop();
     }
 
     // hand-tracker.com's Cluster Call page in a browser (the user, 2026-11-27: "can you add integrations to the website
     // for cluster and cluster call?"), through Desk with Use from hand-tracker.com on: it lists your devices, calls one
     // and is called by one, and calls Desk's own app; Desk's HTTPS address takes only that site's pages.
+    const site = http.createServer((req, res) => {
+      const file = new URL(req.url, "http://site").pathname.slice(1) || "cluster-call.html";
+      if (!["cluster-call.html", "cluster-call-page.js", "cluster-call-outside.js", "screen-modes.js", "favicon.png", "theme.css", "appearance.js"].includes(file)) {
+        res.writeHead(404);
+        return res.end();
+      }
+      let data = fs.readFileSync(path.join(ROOT, file));
+      // (the page's own rule lets it reach your devices' names on Tailscale and hand-tracker.com's meeting point; here,
+      // Desk's stand-in address and the meeting point's stand-in)
+      if (file.endsWith(".html")) data = Buffer.from(data.toString("utf8").replace("https://*.ts.net:47865", `https://127.0.0.1:${WEB_PORT} ${new URL(MEET_URL).origin}`));
+      res.writeHead(200, { "Content-Type": file.endsWith(".html") ? "text/html" : file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "image/png" });
+      res.end(data);
+    });
+    await new Promise((r) => site.listen(WEB_SITE, "127.0.0.1", r));
     if (!webCert) check("Cluster Call on hand-tracker.com (skipped: no openssl here to make a test certificate)", true);
     else {
-      const site = http.createServer((req, res) => {
-        const file = new URL(req.url, "http://site").pathname.slice(1) || "cluster-call.html";
-        if (!["cluster-call.html", "cluster-call-page.js", "screen-modes.js", "favicon.png", "theme.css", "appearance.js"].includes(file)) {
-          res.writeHead(404);
-          return res.end();
-        }
-        let data = fs.readFileSync(path.join(ROOT, file));
-        // (the page's own rule lets it reach your devices' names on Tailscale; here, Desk's stand-in address)
-        if (file.endsWith(".html")) data = Buffer.from(data.toString("utf8").replace("https://*.ts.net:47865", `https://127.0.0.1:${WEB_PORT}`));
-        res.writeHead(200, { "Content-Type": file.endsWith(".html") ? "text/html" : file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "image/png" });
-        res.end(data);
-      });
-      await new Promise((r) => site.listen(WEB_SITE, "127.0.0.1", r));
       await A(`(() => { const b = document.getElementById("webOn"); b.checked = true; b.dispatchEvent(new Event("change")); return true; })()`);
       const switched = await until(async () => {
         const w = (await A("window.desktop.call.settings({})")).web;
@@ -488,7 +513,342 @@ app.whenReady().then(async () => {
       check("Desk's HTTPS address: the site's page asking first is told yes; another site, or no page at all, is refused",
         okFirst.status === 204 && okFirst.acao === `http://127.0.0.1:${WEB_SITE}` && other.status === 403 && !other.acao && none.status === 403, { okFirst, other, none });
       site2.destroy();
-      site.close();
+    }
+
+    // ---------- Outside Tailscale (the user, 2026-11-29: "Can you make cluster call work with a device outside the
+    // tailscale network?"), through the meeting point's stand-in ----------
+    const { session } = require("electron");
+    const O = async (w) => (await st(w)).outside;
+    const outsideOf = (w) => w('window.__clusterCall.outside("status", {})');
+    const tick = (w, id, on) => w(`(() => { const b = document.getElementById(${JSON.stringify(id)}); b.checked = ${on}; b.dispatchEvent(new Event("change")); return true; })()`);
+    const browser = (part) => {
+      const ses = session.fromPartition(part);
+      ses.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === "media"));
+      ses.setPermissionCheckHandler((_wc, permission) => permission === "media");
+      return new BrowserWindow({ show: false, width: 1000, height: 760, webPreferences: { partition: part, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
+    };
+    const sitePage = (hash) => `http://127.0.0.1:${WEB_SITE}/cluster-call.html?ringMs=${RING_MS}&meet=${encodeURIComponent(meet.url)}${hash}`;
+    const inCallBoth = (X, Y) => until(async () => {
+      const [x, y] = [await st(X), await st(Y)];
+      return x.mode === "in-call" && y.mode === "in-call" && x.connection === "connected" && y.connection === "connected" ? { x, y } : null;
+    }, 25000);
+    const mediaBoth = (X, Y) => until(async () => {
+      const [x, y] = [await X("window.__clusterCall.received()"), await Y("window.__clusterCall.received()")];
+      return x && y && x.frames > 20 && y.frames > 20 && x.audioPackets > 30 && y.audioPackets > 30 ? { x, y } : null;
+    }, 25000);
+
+    // Desk sets up your home (none of your devices has one: made); Pi takes the same one from Desk, over Tailscale.
+    const setUp = await A('window.__clusterCall.outside("setup", {})');
+    const deskOpen = await until(async () => {
+      const o = await O(A);
+      return o && o.mode === "member" && o.state === "open" ? o : null;
+    }, 15000);
+    check("Outside Tailscale: Desk sets up your home on the meeting point (none of your devices had one), connected", !!deskOpen, { setUp, o: await O(A) });
+    const piSetUp = await B('window.__clusterCall.outside("setup", {})');
+    const piOpen = await until(async () => {
+      const o = await O(B);
+      return o && o.mode === "member" && o.state === "open" ? o : null;
+    }, 15000);
+    check("...Pi takes the same home from Desk (over Tailscale): one home, both connected", !!piOpen && !!deskOpen && piOpen.home === deskOpen.home && (!meet.homes || meet.homes.size === 1),
+      { piSetUp, homes: meet.homes && meet.homes.size, o: await O(B) });
+
+    // The phone (its Java service): Desk tells it your home with your devices; it takes it and connects as one of yours.
+    if (phone) {
+      await click(A, "refresh");
+      const phoneHome = await until(() => phone.lines.find((l) => l.announce && l.home && deskOpen && l.home.id === deskOpen.home), 15000);
+      const phoneOpen = await until(() => {
+        const o = phoneOutside.status;
+        return o && o.mode === "member" && o.state === "open" && deskOpen && o.home === deskOpen.home && (o.people || []).some((x) => x.name === "Desk") ? o : null;
+      }, 15000);
+      check("The phone (its Java service): Desk tells it your home with your devices; it takes it, connects as one of yours (its own WebSocket), sees Desk",
+        !!phoneHome && !!phoneOpen, { status: phoneOutside.status, announced: phone.lines.filter((l) => l.announce).slice(-1) });
+    }
+
+    // Desk rings for guests; it invites Grandma.
+    await tick(A, "ringGuests", true);
+    await until(async () => (await O(A)).ring);
+    const made = await A('window.__clusterCall.outside("invite", { label: "Grandma", from: "Alex" })');
+    check("Desk invites Grandma: her link", !!made && made.ok && /^https:\/\/hand-tracker\.com\/cluster-call\.html#guest=/.test(made.link), made);
+
+    // Grandma opens it in a browser, no Tailscale: ready to call Alex; her link's secret out of the address bar.
+    const guest = browser("cluster-call-guest");
+    await guest.loadURL(sitePage(made.link.slice(made.link.indexOf("#"))));
+    const G = (code) => guest.webContents.executeJavaScript(code, true);
+    const gReady = await until(async () => {
+      const o = await O(G);
+      const g = o && o.guestOf[0];
+      return g && g.state === "open" && g.from === "Alex" && g.available === 1 ? o : null;
+    }, 15000);
+    const gUrl = await G("location.href");
+    const gLook = await G('({ devices: document.getElementById("devicesBox").hidden, guestOf: document.getElementById("guestOf").hidden, call: (document.querySelector("#guestList button.call") || {}).textContent })');
+    check("Grandma opens her link in a browser (no Tailscale): ready to call Alex (one device rings for guests); its secret out of the address bar",
+      !!gReady && !/guest=/.test(gUrl) && gLook.devices && !gLook.guestOf && gLook.call === "Call Alex", { o: gReady || await O(G), gUrl, gLook });
+    const seenOpen = await until(async () => (await O(A)).invites.find((i) => i.label === "Grandma" && i.online));
+    check("...Desk sees her link open (she can be called)", !!seenOpen, (await O(A)).invites);
+
+    // A guest can't have the relay's credentials outside a call (straight to the meeting point, as her page would).
+    const sneaky = await new Promise((resolve) => {
+      const p = require("../cluster-call-outside.js").parse(made.link);
+      const ws = new WebSocket(`${meet.url}?home=${p.home}`);
+      const t = setTimeout(() => resolve("no answer"), 8000);
+      ws.onopen = () => ws.send(JSON.stringify({ t: "hello", as: "guest", invite: p.invite, secret: p.secret, device: "sneaky-device-01" }));
+      ws.onmessage = (e) => {
+        const m = JSON.parse(e.data);
+        if (m.t === "welcome") ws.send(JSON.stringify({ t: "ice", rid: 7, call: "made-up-call-01" }));
+        if (m.t === "re" && m.rid === 7) {
+          clearTimeout(t);
+          ws.close();
+          resolve(m.error || "given");
+        }
+      };
+    });
+    check("...a guest can't get the relay's credentials outside a call", sneaky === "Not in a call.", sneaky);
+
+    // Grandma calls: Desk (Ring for guests on) rings; Pi (off) doesn't; Desk answers.
+    const guestIce = () => (meet.iceAsked || []).filter((x) => x.as === "guest").length;
+    await G('window.__clusterCall.knock("Alex")');
+    const gRings = await until(async () => ((await st(A)).mode === "ringing" ? await A('document.getElementById("caller").textContent') : null));
+    check("Grandma calls: Desk (Ring for guests on) rings, saying a guest is calling; Pi (off) doesn't", gRings === "Grandma (a guest)" && (await st(B)).mode === "idle", { gRings, b: await st(B) });
+    const iceBefore = guestIce();
+    await click(A, "answer");
+    const gCall = await inCallBoth(A, G);
+    const gMedia = await mediaBoth(A, G);
+    check("...Desk answers: in the call with her, pictures and sound both ways", !!gCall && !!gMedia, { call: gCall || { a: await st(A), g: await st(G) }, media: gMedia || { a: await A("window.__clusterCall.received()"), g: await G("window.__clusterCall.received()") } });
+    const gotSdp = await G("(window.__clusterCall.debug() || {}).remoteSdp");
+    check("...what Desk sent her leaves out Desk's own network addresses", !!gotSdp && /a=candidate/.test(String((await A("(window.__clusterCall.debug() || {}).sdp")) || "")) &&
+      // (its public address and the relay's may be there: never one of its own network's, Tailscale's included)
+      !/ typ host/.test(gotSdp) && !/^c=IN IP4 (10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/m.test(gotSdp) &&
+      !/ raddr (?!0\.0\.0\.0)/.test(gotSdp), gotSdp);
+    if (meet.iceAsked) check("...the relay's credentials: Desk asked for them; Grandma only once Desk had answered", iceBefore === 0 && guestIce() >= 1 && meet.iceAsked.some((x) => x.as === "member"), meet.iceAsked);
+    await click(G, "hangup");
+    const gEnded = await until(async () => ((await st(A)).mode === "idle" && (await st(G)).mode === "idle" ? (await st(A)).note : null));
+    check("...she hangs up: both back, Desk told", /Grandma hung up/.test(gEnded || ""), gEnded);
+
+    // Desk calls her (her link is open): it rings there; she answers; Desk hangs up.
+    await sleep(600);
+    const calledHer = await A('window.__clusterCall.callGuest("Grandma")');
+    const herRing = await until(async () => ((await st(G)).mode === "ringing" ? await G('document.getElementById("caller").textContent') : null));
+    await click(G, "answer");
+    const back2 = await inCallBoth(A, G);
+    await click(A, "hangup");
+    const ended2 = await until(async () => ((await st(G)).mode === "idle" ? (await st(G)).note : null));
+    check("Desk calls Grandma while her link is open: it rings there, she answers, in the call; Desk hangs up and she's told",
+      calledHer && herRing === "Desk" && !!back2 && /Desk hung up/.test(ended2 || ""), { calledHer, herRing, back2: !!back2, ended2 });
+
+    // No device ringing for guests: her call says so (her Call button greyed).
+    await tick(A, "ringGuests", false);
+    await until(async () => (await O(G)).guestOf[0].available === 0);
+    const greyed = await G('(document.querySelector("#guestList button.call") || {}).disabled');
+    await G('window.__clusterCall.knock("Alex")');
+    const noOne = await until(async () => ((await st(G)).mode === "idle" && /No one's there/.test((await st(G)).note) ? (await st(G)).note : null));
+    check("With no device ringing for guests: her Call button greyed, a call says no one's there to answer", greyed === true && !!noOne, { greyed, note: (await st(G)).note });
+
+    // Both ring for guests: both ring; Pi answers; Desk stops ringing.
+    await tick(A, "ringGuests", true);
+    await tick(B, "ringGuests", true);
+    await until(async () => (await O(G)).guestOf[0].available === 2);
+    await G('window.__clusterCall.knock("Alex")');
+    const bothRing = await until(async () => (await st(A)).mode === "ringing" && (await st(B)).mode === "ringing");
+    await click(B, "answer");
+    const taken = await until(async () => ((await st(A)).mode === "idle" ? (await st(A)).note : null));
+    const piCall = await inCallBoth(B, G);
+    check("Both ringing for guests: both ring; Pi answers (in the call with her), Desk stops ringing", !!bothRing && /answered on Pi/.test(taken || "") && !!piCall, { bothRing, taken, piCall: !!piCall });
+    await click(B, "hangup");
+    await until(async () => (await st(B)).mode === "idle" && (await st(G)).mode === "idle");
+
+    // The phone rings for guests (Desk and Pi don't): her call reaches its Java service as a knock; it declines; she's told.
+    if (phone) {
+      await tick(A, "ringGuests", false);
+      await tick(B, "ringGuests", false);
+      await phone.ask({ outside: "ring", args: { on: true } });
+      await until(async () => (await O(G)).guestOf[0].available === 1);
+      const from0 = phone.lines.length;
+      await G('window.__clusterCall.knock("Alex")');
+      const knock = await until(() => phone.lines.slice(from0).find((l) => l.signal && l.signal.kind === "knock"), 10000);
+      check("The phone rings for guests (its switch, through its Java service): her call reaches it, from Grandma", !!knock && knock.signal.from.name === "Grandma" && knock.signal.from.outside === true, knock);
+      if (knock) await phone.ask({ outside: "send", args: { address: knock.signal.from.address, signal: { kind: "knock-reply", call: knock.signal.call, reply: "decline" } } });
+      const told = await until(async () => ((await st(G)).mode === "idle" ? (await st(G)).note : null));
+      check("...the phone declines: she's told Alex couldn't answer", /Alex couldn't answer/.test(told || ""), told);
+      await phone.ask({ outside: "ring", args: { on: false } });
+    }
+
+    // Desk removes her invite: her page says so.
+    const inv = (await O(A)).invites.find((i) => i.label === "Grandma");
+    await A(`window.__clusterCall.outside("uninvite", { id: ${JSON.stringify(inv ? inv.id : "")} })`);
+    const removed = await until(async () => {
+      const g = (await O(G)).guestOf[0];
+      return g && /removed/.test(g.why) ? g : null;
+    });
+    const gone = await until(async () => !(await O(A)).invites.some((i) => i.label === "Grandma"));
+    check("Desk removes Grandma's invite: her page says it's been removed; it's gone from Desk's list", !!removed && !!gone, { g: (await O(G)).guestOf, a: (await O(A)).invites });
+    guest.destroy();
+
+    // The meeting point's own rules, asked straight (as a page or app would, or one made up to try): a wrong key, a home
+    // that isn't there, an invite that isn't; a guest calling one of your devices itself, or signalling outside a call,
+    // or making invites.
+    const raw = (home, hello) => new Promise((resolve) => {
+      const ws = new WebSocket(`${meet.url}?home=${home}`);
+      const said = [], waiting = new Map();
+      let rid = 0;
+      const t = setTimeout(() => resolve({ said, ws, ask: async () => ({ error: "not connected" }) }), 8000);
+      ws.onopen = () => ws.send(JSON.stringify({ t: "hello", ...hello }));
+      ws.onmessage = (e) => {
+        const m = JSON.parse(e.data);
+        said.push(m);
+        if (m.t === "re" && waiting.has(m.rid)) waiting.get(m.rid)(m);
+        if (m.t === "welcome" || m.t === "denied") {
+          clearTimeout(t);
+          resolve({ said, ws, first: m, ask: (msg) => new Promise((done) => {
+            const id = ++rid;
+            waiting.set(id, done);
+            ws.send(JSON.stringify({ ...msg, rid: id }));
+            setTimeout(() => done({ error: "no answer" }), 8000);
+          }) });
+        }
+      };
+    });
+    const homeId = (await O(A)).home;
+    const madeUp = require("../cluster-call-outside.js").newHome();
+    const wrongKey = await raw(homeId, { as: "member", key: madeUp.key, device: "made-up-device-1", name: "Intruder" });
+    const noHome = await raw(madeUp.id, { as: "member", key: madeUp.key, device: "made-up-device-2", name: "Nobody" });
+    const noInvite = await raw(homeId, { as: "guest", invite: "notaninvite1", secret: "notasecretatall12345", device: "made-up-device-3" });
+    check("The meeting point turns away a wrong home key, a home that isn't there (unless made), an invite that isn't",
+      wrongKey.first && wrongKey.first.why === "key" && noHome.first && noHome.first.why === "no-home" && noInvite.first && noInvite.first.why === "invite",
+      { wrongKey: wrongKey.first, noHome: noHome.first, noInvite: noInvite.first });
+    const tester = await A('window.__clusterCall.outside("invite", { label: "Tester", from: "Alex" })');
+    const tp = require("../cluster-call-outside.js").parse(tester.link);
+    const g2 = await raw(tp.home, { as: "guest", invite: tp.invite, secret: tp.secret, device: "tester-device-1" });
+    const deskDev = ((await outsideOf(B)).people.find((x) => x.name === "Desk" && x.as === "member") || {}).id;
+    const tries = {
+      offer: await g2.ask({ t: "signal", to: deskDev, s: { kind: "offer", call: "made-up-call-02", sdp: "v=0" } }),
+      answer: await g2.ask({ t: "signal", to: deskDev, s: { kind: "answer", call: "made-up-call-03", sdp: "v=0" } }),
+      invite: await g2.ask({ t: "invite", label: "Someone" }),
+      pair: await g2.ask({ t: "pair-code" }),
+    };
+    check("...and a guest calling one of your devices itself, signalling outside a call, making invites or pairing links",
+      !!deskDev && g2.first && g2.first.t === "welcome" && /Not in a call/.test(tries.offer.error || "") && /Not in a call/.test(tries.answer.error || "") &&
+        /Only your own devices/.test(tries.invite.error || "") && /Only your own devices/.test(tries.pair.error || ""), { deskDev, first: g2.first, tries });
+    for (const r of [wrongKey, noHome, noInvite, g2]) {
+      try {
+        r.ws.close();
+      } catch {}
+    }
+    const testerInvite = (await O(A)).invites.find((i) => i.label === "Tester");
+    if (testerInvite) await A(`window.__clusterCall.outside("uninvite", { id: ${JSON.stringify(testerInvite.id)} })`);
+
+    // A pairing link, opened in another browser (no Tailscale): named, paired; it lists Desk and Pi, Desk lists it.
+    const pl = await A('window.__clusterCall.outside("pair-code", {})');
+    check("Desk makes a pairing link (for 10 minutes, once)", !!pl && pl.ok && /#pair=/.test(pl.link) && pl.expires - Date.now() > 9 * 60000, pl);
+    const laptop = browser("cluster-call-paired");
+    await laptop.loadURL(sitePage(pl.link.slice(pl.link.indexOf("#"))));
+    const P = (code) => laptop.webContents.executeJavaScript(code, true);
+    const askedName = await until(() => P('!document.getElementById("pairHere").hidden'));
+    await P('document.getElementById("pairName").value = "Work laptop"; document.getElementById("pairGo").click(); true');
+    const pOpen = await until(async () => {
+      const o = await O(P);
+      return o && o.mode === "paired" && o.state === "open" ? o : null;
+    }, 15000);
+    const pList = await until(async () => {
+      const d = (await st(P)).devices;
+      return d.some((x) => x.name === "Desk" && x.outside === "member") && d.some((x) => x.name === "Pi" && x.outside === "member") ? d : null;
+    });
+    const deskSees = await until(async () => (await O(A)).paired.find((x) => x.name === "Work laptop" && x.online));
+    check("A pairing link opened in another browser (no Tailscale), named Work laptop: paired; it lists Desk and Pi to call, Desk lists it",
+      !!askedName && !!pOpen && !!pList && !!deskSees, { o: await O(P), devices: (await st(P)).devices, deskPaired: (await O(A)).paired });
+    const third2 = browser("cluster-call-paired-2");
+    await third2.loadURL(sitePage(pl.link.slice(pl.link.indexOf("#"))));
+    const P2 = (code) => third2.webContents.executeJavaScript(code, true);
+    await until(() => P2('!document.getElementById("pairHere").hidden'));
+    await P2('document.getElementById("pairGo").click(); true');
+    const once = await until(async () => {
+      const t = await P2('document.getElementById("linkNote").textContent');
+      return /used already/.test(t) ? t : null;
+    }, 15000);
+    check("...the same pairing link again, in a third browser: refused (it works once)", !!once && (await O(P2)).mode === "none", { once, o: await O(P2) });
+    third2.destroy();
+
+    // Work laptop calls Pi: Pi rings, answers; pictures and sound both ways; hung up. Desk calls it back.
+    await callButton(P, "Pi");
+    const piRings = await until(async () => ((await st(B)).mode === "ringing" ? await B('document.getElementById("caller").textContent') : null));
+    await click(B, "answer");
+    const pCall = await inCallBoth(P, B);
+    const pMedia = await mediaBoth(P, B);
+    await click(P, "hangup");
+    const pEnded = await until(async () => ((await st(B)).mode === "idle" ? (await st(B)).note : null));
+    check("Work laptop calls Pi through the meeting point: Pi rings, answers, pictures and sound both ways; hung up, Pi told",
+      piRings === "Work laptop" && !!pCall && !!pMedia && /Work laptop hung up/.test(pEnded || ""), { piRings, pCall: !!pCall, pMedia, pEnded });
+    await sleep(600);
+    await A(`(() => { const li = [...document.querySelectorAll("#pairedList li")].find((l) => /Work laptop/.test(l.textContent)); const b = li && li.querySelector("button.call"); if (b) b.click(); return !!b; })()`);
+    const lRings = await until(async () => (await st(P)).mode === "ringing");
+    await click(P, "answer");
+    const lCall = await inCallBoth(A, P);
+    await click(A, "hangup");
+    const lEnded = await until(async () => ((await st(P)).mode === "idle" ? (await st(P)).note : null));
+    check("...Desk calls Work laptop (Your devices without Tailscale): it rings, answers, in the call; Desk hangs up", !!lRings && !!lCall && /Desk hung up/.test(lEnded || ""), { lRings, lCall: !!lCall, lEnded });
+
+    // Desk removes it: it's told, and can't connect any more.
+    const pid = ((await O(A)).paired.find((x) => x.name === "Work laptop") || {}).id;
+    await A(`window.__clusterCall.outside("unpair", { id: ${JSON.stringify(pid || "")} })`);
+    const pGone = await until(async () => {
+      const o = await O(P);
+      return o && o.state === "denied" && /removed/.test(o.why) ? o : null;
+    });
+    check("Desk removes Work laptop: it's told it was removed (no longer connected)", !!pGone && !(await O(A)).paired.length, { o: await O(P), deskPaired: (await O(A)).paired });
+    laptop.destroy();
+
+    // Someone else's Tailscale: Sam's laptop (a device of Alex's shared with Sam) lists Desk as Alex's, and Desk lists it as
+    // Sam's; Sam calls Desk; Desk's answer picked up by Sam's laptop (it can't call Sam's back), both in the call.
+    const samWin = new BrowserWindow({
+      show: false, width: 1000, height: 760,
+      webPreferences: { preload: path.join(ROOT, "electron", "preload.js"), contextIsolation: true, sandbox: true, backgroundThrottling: false },
+    });
+    await samWin.loadURL(`app://hand-tracker/cluster-call.html?device=2&ringMs=${RING_MS}`);
+    const S = (code) => samWin.webContents.executeJavaScript(code, true);
+    const samList = await until(async () => (await st(S)).devices.find((d) => d.name === "Desk" && d.owner === "Alex" && d.app));
+    await click(A, "refresh");
+    const deskList = await until(async () => (await st(A)).devices.find((d) => d.name === "Sam's laptop" && d.owner === "Sam" && d.app));
+    check("Someone else's Tailscale (Sam's laptop, Desk shared with Sam): Sam's Cluster Call lists Desk as Alex's, Desk lists Sam's laptop as Sam's", !!samList && !!deskList,
+      { sam: (await st(S)).devices, desk: (await st(A)).devices });
+    await callButton(S, "Desk");
+    const samRings = await until(async () => ((await st(A)).mode === "ringing" ? await A('document.getElementById("caller").textContent') : null));
+    check("...Sam calls Desk: Desk rings, named as Tailscale says whose the device is", samRings === "Sam (Sam's laptop)", samRings);
+    await click(A, "answer");
+    const samCall = await inCallBoth(A, S);
+    check("...Desk answers: its answer picked up by Sam's laptop, both in the call", !!samCall, samCall || { a: await st(A), s: await st(S) });
+    await click(A, "hangup");
+    const samEnded = await until(async () => ((await st(S)).mode === "idle" ? (await st(S)).note : null));
+    check("...Desk hangs up: Sam's laptop told", /Desk hung up/.test(samEnded || ""), samEnded);
+    const askHome = await new Promise((resolve) => {
+      http.get({ host: "127.0.0.1", port: PORTS[0], path: `/vc/home?port=${SAM}` }, (r) => {
+        r.resume();
+        resolve(r.statusCode);
+      }).on("error", () => resolve(0));
+    });
+    check("...someone else's device gets nothing else of Desk's (your home's key on hand-tracker.com, say)", askHome === 403, askHome);
+    samWin.destroy();
+    site.close();
+
+    // The phone called by someone else's device (its offer says pull): what it says back kept for that device, picked up.
+    if (phone) {
+      const offer = await post(47975, { kind: "offer", call: "pull-call-0001", sdp: "v=0", name: "Sam's laptop", pull: true, port: SAM });
+      const kept = await phone.ask({ pulled: `127.0.0.1:${SAM}`, signal: { kind: "answer", call: "pull-call-0001", sdp: "v=0 answer" } });
+      const picked = await new Promise((resolve) => {
+        http.get({ host: "127.0.0.1", port: 47975, path: "/vc/pull?call=pull-call-0001&after=0" }, (r) => {
+          let t = "";
+          r.on("data", (c) => (t += c));
+          r.on("end", () => {
+            try {
+              resolve(JSON.parse(t));
+            } catch {
+              resolve(null);
+            }
+          });
+        }).on("error", () => resolve(null));
+      });
+      const sig = picked && picked.signals && picked.signals[0];
+      check("The phone called by someone else's device (pull): its answer kept, not sent, and picked up by that device",
+        offer.status === 200 && kept && kept.reply === true && !!sig && sig.kind === "answer" && sig.from.name === "Phone", { offer, kept, picked });
+      phone.stop();
     }
 
     // The service itself: a web page refused; only this computer when simulated.
@@ -503,6 +863,7 @@ app.whenReady().then(async () => {
     console.log(`FAIL  the checks stopped: ${e.stack || e}`);
   }
   console.log(`${results.filter(Boolean).length}/${results.length} checks passed.`);
+  if (meet) await meet.close().catch(() => {});
   thirdServer.close();
   rigServer.close();
   app.exit(code);

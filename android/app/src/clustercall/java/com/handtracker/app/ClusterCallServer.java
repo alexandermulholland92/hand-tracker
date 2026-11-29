@@ -38,6 +38,12 @@ import java.util.regex.Pattern;
  *   ClusterCallServer.hello(address) -> its hello (a Map), or null
  *   ClusterCallServer.parse(json) / ClusterCallServer.json(value): this file's own JSON (Map, List, String, Double,
  *   Boolean, null)
+ *
+ * A call from a device that can't be called back (someone else's, a device of yours shared with them: its offer says
+ * "pull"): what's said back about it is kept here (pulled(), instead of sent) and picked up by it, GET /vc/pull (a
+ * request left waiting until something comes). And this phone calling such a device: pull(address, call, after).
+ * Your home on hand-tracker.com (calls from outside Tailscale): told with your devices by a computer of yours
+ * (/vc/announce's "home"), and asked of one or told to one (homeGet, homeTell: its /vc/home).
  */
 public class ClusterCallServer {
     public static final int PORT = 47860;
@@ -51,8 +57,51 @@ public class ClusterCallServer {
         /** A call's signal (checked): its reply, or null for { ok: true }. */
         Map<String, Object> onSignal(Map<String, Object> signal);
 
-        /** Your devices, as a computer of yours listed them. */
-        void onAnnounce(List<Map<String, Object>> devices, String from);
+        /** Your devices, as a computer of yours listed them, and your home on hand-tracker.com if it has one (or null). */
+        void onAnnounce(List<Map<String, Object>> devices, String from, Map<String, Object> home);
+    }
+
+    static final int PULL_MS = 25000;
+    static final long PULL_KEEP_MS = 6 * 3600 * 1000L;
+
+    /** A call whose caller picks up what's said back about it here. */
+    static class Pull {
+        final String address;
+        final List<Object[]> queue = new ArrayList<>(); // { seq, signal }
+        int seq;
+        long at = System.currentTimeMillis();
+
+        Pull(String address) {
+            this.address = address;
+        }
+    }
+
+    private final Map<String, Pull> pulls = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static String hostOf(String address) {
+        String a = address == null ? "" : address;
+        int c = a.lastIndexOf(':');
+        return c > 0 && a.indexOf(':') == c ? a.substring(0, c) : a;
+    }
+
+    /** What this phone says about a call whose caller picks it up here: kept for it (true), not sent. */
+    public boolean pulled(String address, Map<String, Object> signal, String myName) {
+        Object call = signal.get("call");
+        Pull p = call instanceof String ? pulls.get(call) : null;
+        if (p == null || !hostOf(p.address).equals(hostOf(address))) return false;
+        Map<String, Object> s = new LinkedHashMap<>();
+        for (String k : new String[] {"kind", "call", "sdp", "state", "video"}) if (signal.get(k) != null) s.put(k, signal.get(k));
+        Map<String, Object> from = new LinkedHashMap<>();
+        from.put("address", "");
+        from.put("name", myName);
+        s.put("from", from);
+        synchronized (p) {
+            p.queue.add(new Object[] {++p.seq, s});
+            while (p.queue.size() > 30) p.queue.remove(0);
+            p.at = System.currentTimeMillis();
+            p.notifyAll();
+        }
+        return true;
     }
 
     private final String name;
@@ -153,7 +202,48 @@ public class ClusterCallServer {
                 return;
             }
             int q = path.indexOf('?');
+            String query = q >= 0 ? path.substring(q + 1) : "";
             if (q >= 0) path = path.substring(0, q);
+            if ("GET".equals(method) && "/vc/pull".equals(path)) {
+                String call = param(query, "call");
+                long after = 0;
+                try {
+                    after = Long.parseLong(param(query, "after"));
+                } catch (NumberFormatException ignored) {
+                }
+                Pull p = pulls.get(call);
+                String back = ip.startsWith("::ffff:") ? ip.substring(7) : ip;
+                if (p == null || !hostOf(p.address).equals(back)) {
+                    reply(out, 404, error("No such call here."));
+                    return;
+                }
+                List<Object> got = new ArrayList<>();
+                long seq = Math.max(after, 0);
+                synchronized (p) {
+                    long end = System.currentTimeMillis() + PULL_MS;
+                    while (true) {
+                        got.clear();
+                        for (Object[] x : p.queue) {
+                            if ((Integer) x[0] <= after) continue;
+                            got.add(x[1]);
+                            seq = (Integer) x[0];
+                        }
+                        long left = end - System.currentTimeMillis();
+                        if (!got.isEmpty() || left <= 0) break;
+                        try {
+                            p.wait(left);
+                        } catch (InterruptedException e) {
+                            break;
+                        }
+                    }
+                    if (got.isEmpty()) seq = Math.max(after, p.seq);
+                }
+                Map<String, Object> r = new LinkedHashMap<>();
+                r.put("seq", (double) seq);
+                r.put("signals", got);
+                reply(out, 200, r);
+                return;
+            }
             if ("GET".equals(method) && "/vc/hello".equals(path)) {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("app", "cluster-call");
@@ -193,7 +283,7 @@ public class ClusterCallServer {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> j = (Map<String, Object>) parsed;
                 if ("/vc/announce".equals(path)) {
-                    listener.onAnnounce(devicesOf(j.get("devices")), ip);
+                    listener.onAnnounce(devicesOf(j.get("devices")), ip, homeOf(j.get("home")));
                     reply(out, 200, ok());
                     return;
                 }
@@ -201,6 +291,11 @@ public class ClusterCallServer {
                 if (signal == null) {
                     reply(out, 400, error("Not a call's signal."));
                     return;
+                }
+                // (a caller that can't be called back: what's said about its call kept here for it)
+                if (Boolean.TRUE.equals(j.get("pull")) && "offer".equals(signal.get("kind"))) {
+                    for (Map.Entry<String, Pull> e : pulls.entrySet()) if (System.currentTimeMillis() - e.getValue().at > PULL_KEEP_MS) pulls.remove(e.getKey());
+                    pulls.put((String) signal.get("call"), new Pull((String) ((Map<?, ?>) signal.get("from")).get("address")));
                 }
                 Map<String, Object> r = listener.onSignal(signal);
                 reply(out, 200, r == null ? ok() : r);
@@ -270,9 +365,39 @@ public class ClusterCallServer {
             // (a page of hand-tracker.com open on one of your devices, called through it: named in the offer, "to")
             String to = clip(d.get("to"), 64);
             if (CALL_ID.matcher(to).matches()) one.put("to", to);
+            // (someone else's device, shared with you: called the same way, what it says back picked up from it)
+            String owner = clip(d.get("owner"), 60);
+            if (!owner.isEmpty()) {
+                one.put("owner", owner);
+                one.put("pull", true);
+            }
             out.add(one);
         }
         return out;
+    }
+
+    /** Your home on hand-tracker.com as announced ({ id, key }), or null. */
+    static Map<String, Object> homeOf(Object o) {
+        if (!(o instanceof Map)) return null;
+        String id = clip(((Map<?, ?>) o).get("id"), 43), key = clip(((Map<?, ?>) o).get("key"), 128);
+        if (!id.matches("^[A-Za-z0-9_-]{16,43}$") || !key.matches("^[A-Za-z0-9_-]{16,128}$")) return null;
+        Map<String, Object> h = new LinkedHashMap<>();
+        h.put("id", id);
+        h.put("key", key);
+        return h;
+    }
+
+    private static String param(String query, String name) {
+        for (String kv : query.split("&")) {
+            int e = kv.indexOf('=');
+            if (e > 0 && kv.substring(0, e).equals(name)) {
+                try {
+                    return java.net.URLDecoder.decode(kv.substring(e + 1), "UTF-8");
+                } catch (java.io.UnsupportedEncodingException ignored) {
+                }
+            }
+        }
+        return "";
     }
 
     private static String clip(Object o, int n) {
@@ -352,6 +477,37 @@ public class ClusterCallServer {
         try {
             Object r = request("http://" + at(address) + "/vc/hello", null, 2500);
             if (r instanceof Map && "cluster-call".equals(((Map<?, ?>) r).get("app"))) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> m = (Map<String, Object>) r;
+                return m;
+            }
+        } catch (IOException | RuntimeException ignored) {
+        }
+        return null;
+    }
+
+    /** What a device of someone else's said back about a call this phone made to it: { seq, signals } or { error }. */
+    public static Map<String, Object> pull(String address, String call, long after) {
+        try {
+            Object r = request("http://" + at(address) + "/vc/pull?call=" + java.net.URLEncoder.encode(call, "UTF-8") + "&after=" + after, null, PULL_MS + 10000);
+            if (r instanceof Map) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> m = (Map<String, Object>) r;
+                return m;
+            }
+            return error("It didn't say.");
+        } catch (IOException | RuntimeException e) {
+            return error("That device didn't answer (" + e.getMessage() + ").");
+        }
+    }
+
+    /** A computer of yours: your home on hand-tracker.com (asked, home null; or told, given): its answer, or null. */
+    public static Map<String, Object> home(String address, Map<String, Object> home) {
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("home", home);
+            Object r = request("http://" + at(address) + "/vc/home", home == null ? null : json(body), 4000);
+            if (r instanceof Map) {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> m = (Map<String, Object>) r;
                 return m;

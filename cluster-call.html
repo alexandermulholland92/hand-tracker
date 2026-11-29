@@ -7,7 +7,7 @@
 <!-- Cluster Call (an app of its own: the computer apps' "clustercall" builds, scripts/dist.js --app clustercall): video calls between
      your own devices over Tailscale. The page: cluster-call-page.js; each call set up through electron/cluster-call.js,
      its pictures and sound sent straight between the two apps (WebRTC). -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src 'self' https://*.ts.net:47865 https://cloudflareinsights.com; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src 'self' https://*.ts.net:47865 wss://hand-tracker.com wss://www.hand-tracker.com wss://*.hand-tracker.pages.dev https://cloudflareinsights.com; base-uri 'none'; form-action 'none'" />
 <title>Cluster Call</title>
 <!-- The look (appearance.js: Appearance in the app's settings): theme.css's colors, set before the page is drawn. -->
 <link rel="stylesheet" href="theme.css" />
@@ -40,15 +40,23 @@
   .preview .off { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; opacity: 0.6; }
   .choices { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
   .choices select { max-width: 100%; }
-  #devices { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-  #devices li {
+  #devices, .list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  #devices li, .list li {
     display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: var(--radius-m);
     background: var(--surface); border: 1px solid var(--card-border); box-shadow: var(--shadow-s);
   }
-  :root[data-look="glass"] #devices li { -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
-  #devices li .name { font-weight: 600; }
-  #devices li .what { font-size: 12px; opacity: 0.55; flex: 1; }
-  #devices li.off { opacity: 0.5; }
+  :root[data-look="glass"] #devices li, :root[data-look="glass"] .list li { -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
+  #devices li .name, .list li .name { font-weight: 600; }
+  #devices li .what, .list li .what { font-size: 12px; opacity: 0.55; flex: 1; }
+  #devices li.off, .list li.off { opacity: 0.5; }
+  .list li { flex-wrap: wrap; }
+  .list li button { padding: 4px 10px; font-size: 12px; }
+  /* (outside Tailscale: invites, pairing, links) */
+  .form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+  .form input[type=text] { font: inherit; font-size: 13px; padding: 6px 8px; min-width: 0; flex: 1 1 160px; }
+  .made { margin: 8px 0; padding: 10px 12px; border-radius: var(--radius-m); background: var(--surface); border: 1px solid var(--card-border); display: grid; gap: 8px; }
+  .made input.link { font: inherit; font-size: 12px; padding: 6px 8px; width: 100%; }
+  .sub.err { color: var(--danger-text); opacity: 1; }
   .overlay {
     position: fixed; inset: 0; background: var(--overlay); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 18px; z-index: 10;
@@ -89,14 +97,47 @@
         <label>Camera <select id="camera"></select></label>
         <label>Microphone <select id="mic"></select></label>
         <label title="Cluster Call opens when you log in, with its window hidden, and keeps going in the background when you close its window, so your other devices can always ring it. Quit it from its icon (beside the clock) to stop calls coming in."><input type="checkbox" id="ringClosed" /> Ring when closed</label>
+        <label id="ringGuestsLabel" hidden title="Calls from guests (people you've invited with a link) ring on each of your devices with this on."><input type="checkbox" id="ringGuests" /> Ring for guests</label>
         <label id="webLabel" hidden title="This device's own HTTPS address on Tailscale, so hand-tracker.com's Cluster Call page, in a browser on any of your devices, can call and be called through it (Tailscale's HTTPS certificates must be on for your network)."><input type="checkbox" id="webOn" /> Use from hand-tracker.com</label>
         <div id="webLine" class="sub" hidden></div>
       </div>
     </div>
     <div>
-      <h2>Your devices <button id="refresh">Refresh</button></h2>
-      <ul id="devices"></ul>
-      <p class="sub">Your own devices on Tailscale. One with Cluster Call open (or waiting in the background) can be called.</p>
+      <div id="pairHere" class="made" hidden>
+        <div>Pair this browser with your devices: once paired, it can call them and be called (while this page is open), without Tailscale.</div>
+        <div class="form"><label>Its name <input type="text" id="pairName" maxlength="80" /></label> <button class="go" id="pairGo">Pair</button></div>
+      </div>
+      <div id="devicesBox">
+        <h2>Your devices <button id="refresh">Refresh</button></h2>
+        <ul id="devices"></ul>
+        <p class="sub">Your own devices on Tailscale (and paired ones without it). One with Cluster Call open (or waiting in the background) can be called.</p>
+      </div>
+      <section id="guestOf" hidden>
+        <h2>Invites from others</h2>
+        <ul id="guestList" class="list"></ul>
+        <div class="form" id="guestNameLabel" hidden><label>Your name, as they'll see it when you call <input type="text" id="guestName" maxlength="80" /></label></div>
+      </section>
+      <section id="outside" hidden>
+        <h2>Guests <button id="inviteBtn">Invite someone…</button></h2>
+        <div id="outsideNote" class="sub"></div>
+        <div id="inviteForm" class="form" hidden>
+          <label>Their name <input type="text" id="inviteLabel" maxlength="80" placeholder="Grandma" /></label>
+          <label>Your name, as they'll see it <input type="text" id="inviteFrom" maxlength="80" placeholder="Your name" /></label>
+          <button class="go" id="inviteMake">Make their link</button> <button id="inviteCancel">Cancel</button>
+        </div>
+        <div id="inviteMade" class="made" hidden></div>
+        <ul id="invites" class="list"></ul>
+        <p class="sub">Someone you invite opens their link in any browser (or adds it to their own Cluster Call) and calls you: each of your devices with Ring for guests on rings. While their link is open you can call them too. A link works until you remove it.</p>
+        <h2>Your devices without Tailscale <button id="pairBtn">Pair a device…</button></h2>
+        <div id="pairMade" class="made" hidden></div>
+        <ul id="pairedList" class="list"></ul>
+        <p class="sub">A device of yours that can't run Tailscale (a work computer, say): pair it once with a pairing link, opened in its browser or added to its Cluster Call. It then calls your devices, and they call it, through hand-tracker.com.</p>
+      </section>
+      <section id="addLink" hidden>
+        <h2>Have a link?</h2>
+        <div class="form"><input type="text" id="linkText" placeholder="Paste an invite link or a pairing link" spellcheck="false" autocapitalize="off" aria-label="An invite link or a pairing link" /> <button id="linkAdd">Add</button></div>
+        <div id="linkNote" class="sub"></div>
+      </section>
     </div>
   </div>
   <footer class="app-foot">
@@ -110,7 +151,7 @@
   <div class="row"><button class="go" id="answer">Answer</button><button class="stop" id="decline">Decline</button></div>
 </div>
 <div class="overlay" id="calling" hidden>
-  <div class="sub">Calling</div>
+  <div class="sub" id="callingWhat">Calling</div>
   <div class="who" id="callee"></div>
   <div class="row"><button class="stop" id="cancel">Cancel</button></div>
 </div>
@@ -133,6 +174,7 @@
 </section>
 
 <script src="screen-modes.js"></script>
+<script src="cluster-call-outside.js"></script>
 <script src="cluster-call-page.js"></script>
 </body>
 </html>

@@ -638,6 +638,11 @@ public class BtLinkPlugin: CAPPlugin, CAPBridgedPlugin, CBCentralManagerDelegate
 //   kept on while a call rings or goes on); events "signal" (each call's signal), "shown" ({ on }: the app in front).
 // Who may ask: anything on your Tailscale network (100.64.0.0/10, fd7a:115c:a1e0::/48; a phone can't check whose a
 // device is, the user's choice), never a web page (an Origin header), a POST only as JSON, at most 256 KB.
+// Outside Tailscale (2026-11-29): the page keeps its own connections to hand-tracker.com (cluster-call-outside.js: an
+// iPhone rings only while the app is open anyway); here only your home's key, told by a computer of yours with your
+// devices (taken the first time only), in hello's outside.home, and home({ address, home? }) to ask a computer of yours
+// for it or tell it one made here. A call from a device that can't be called back (its offer says "pull"): what's said
+// back is kept here for it (GET /vc/pull); pull({ address, call, after }) picks up from such a device.
 @objc(ClusterCallPlugin)
 public class ClusterCallPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "ClusterCallPlugin"
@@ -648,6 +653,8 @@ public class ClusterCallPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "send", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "settings", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "inCall", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pull", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "home", returnType: CAPPluginReturnPromise),
     ]
     static let port: UInt16 = 47860
     static let bodyBytes = 256 * 1024
@@ -658,6 +665,17 @@ public class ClusterCallPlugin: CAPPlugin, CAPBridgedPlugin {
     private var wanted = false
     private var waiting: [[String: Any]] = []
     private var startError = ""
+
+    // A call whose caller picks up what's said back about it here (pull).
+    final class Pull {
+        let address: String
+        var queue: [(Int, [String: Any])] = []
+        var seq = 0
+        var at = Date()
+        var waiting: [UUID: (Int, NWConnection)] = [:]
+        init(address: String) { self.address = address }
+    }
+    private var pulls: [String: Pull] = [:]
 
     override public func load() {
         NotificationCenter.default.addObserver(self, selector: #selector(active), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -770,13 +788,92 @@ public class ClusterCallPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             let body = want >= 0 && want <= Self.bodyBytes ? Data(buf[bodyStart..<buf.index(bodyStart, offsetBy: want)]) : Data()
             var path = String(first[1])
-            if let q = path.firstIndex(of: "?") { path = String(path[..<q]) }
+            var query = ""
+            if let q = path.firstIndex(of: "?") {
+                query = String(path[path.index(after: q)...])
+                path = String(path[..<q])
+            }
+            if String(first[0]) == "GET" && path == "/vc/pull" && headers["origin"] == nil {
+                self.pullAsked(c, query: query, from: Self.address(c.endpoint))
+                return
+            }
             let (code, answer) = self.handle(method: String(first[0]), path: path, headers: headers, body: body, tooBig: want > Self.bodyBytes || want < 0, from: Self.address(c.endpoint))
-            let json = (try? JSONSerialization.data(withJSONObject: answer)) ?? Data("{}".utf8)
-            var out = Data("HTTP/1.1 \(code) \(code == 200 ? "OK" : "Error")\r\nContent-Type: application/json\r\nContent-Length: \(json.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8)
-            out.append(json)
-            c.send(content: out, completion: .contentProcessed { _ in c.cancel() })
+            Self.respond(c, code, answer)
         }
+    }
+
+    static func respond(_ c: NWConnection, _ code: Int, _ answer: [String: Any]) {
+        let json = (try? JSONSerialization.data(withJSONObject: answer)) ?? Data("{}".utf8)
+        var out = Data("HTTP/1.1 \(code) \(code == 200 ? "OK" : "Error")\r\nContent-Type: application/json\r\nContent-Length: \(json.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8)
+        out.append(json)
+        c.send(content: out, completion: .contentProcessed { _ in c.cancel() })
+    }
+
+    static func param(_ query: String, _ name: String) -> String {
+        for kv in query.split(separator: "&") {
+            let parts = kv.split(separator: "=", maxSplits: 1)
+            if parts.count == 2 && parts[0] == Substring(name) { return String(parts[1]).removingPercentEncoding ?? String(parts[1]) }
+        }
+        return ""
+    }
+
+    static func hostOnly(_ address: String) -> String {
+        let (h, _) = hostPort(address)
+        return h
+    }
+
+    // A caller that can't be called back picking up what's said about its call (waiting up to 15 s for something).
+    private func pullAsked(_ c: NWConnection, query: String, from: String) {
+        guard Self.onTailnet(from) else { return Self.respond(c, 403, ["ok": false, "error": "Only devices on your Tailscale network."]) }
+        let call = Self.param(query, "call")
+        let after = Int(Self.param(query, "after")) ?? 0
+        lock.lock()
+        guard let p = pulls[call], Self.hostOnly(p.address) == from else {
+            lock.unlock()
+            return Self.respond(c, 404, ["ok": false, "error": "No such call here."])
+        }
+        let ready = p.queue.filter { $0.0 > after }
+        if let last = ready.last {
+            lock.unlock()
+            return Self.respond(c, 200, ["seq": last.0, "signals": ready.map { $0.1 }])
+        }
+        let id = UUID()
+        p.waiting[id] = (after, c)
+        let seq = max(after, p.seq)
+        lock.unlock()
+        queue.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self = self else { return }
+            self.lock.lock()
+            let w = p.waiting.removeValue(forKey: id)
+            self.lock.unlock()
+            if let w = w { Self.respond(w.1, 200, ["seq": seq, "signals": [Any]()]) }
+        }
+    }
+
+    // What this phone says about a call whose caller picks it up here: kept for it (true), not sent.
+    private func pulled(_ address: String, _ signal: [String: Any]) -> Bool {
+        guard let call = signal["call"] as? String else { return false }
+        lock.lock()
+        guard let p = pulls[call], Self.hostOnly(p.address) == Self.hostOnly(address) else {
+            lock.unlock()
+            return false
+        }
+        var sig: [String: Any] = [:]
+        for k in ["kind", "call", "sdp", "state", "video"] { if let v = signal[k] { sig[k] = v } }
+        sig["from"] = ["address": "", "name": UIDevice.current.name]
+        p.seq += 1
+        p.queue.append((p.seq, sig))
+        if p.queue.count > 30 { p.queue.removeFirst(p.queue.count - 30) }
+        p.at = Date()
+        let waiters = p.waiting
+        p.waiting = [:]
+        let queued = p.queue
+        lock.unlock()
+        for (_, w) in waiters {
+            let ready = queued.filter { $0.0 > w.0 }
+            Self.respond(w.1, 200, ["seq": ready.last?.0 ?? w.0, "signals": ready.map { $0.1 }])
+        }
+        return true
     }
 
     private func handle(method: String, path: String, headers: [String: String], body: Data, tooBig: Bool, from: String) -> (Int, [String: Any]) {
@@ -797,12 +894,30 @@ public class ClusterCallPlugin: CAPPlugin, CAPBridgedPlugin {
                 var one: [String: Any] = ["name": String((d["name"] as? String ?? "").prefix(80)), "address": address, "os": String((d["os"] as? String ?? "").prefix(20)), "app": (d["app"] as? Bool) == true]
                 // (a page of hand-tracker.com open on one of your devices, called through it: named in the offer, "to")
                 if let to = d["to"] as? String, to.range(of: "^[A-Za-z0-9_-]{8,64}$", options: .regularExpression) != nil { one["to"] = to }
+                // (someone else's device, shared with you: called the same way, what it says back picked up from it)
+                if let owner = d["owner"] as? String, !owner.isEmpty {
+                    one["owner"] = String(owner.prefix(60))
+                    one["pull"] = true
+                }
                 devices.append(one)
             }
             if let data = try? JSONSerialization.data(withJSONObject: devices) { UserDefaults.standard.set(data, forKey: "clusterCallDevices") }
+            // (your home on hand-tracker.com: taken the first time only, as a phone can't tell whose the announcing device is)
+            if let h = j["home"] as? [String: Any], let id = h["id"] as? String, let key = h["key"] as? String,
+               id.range(of: "^[A-Za-z0-9_-]{16,43}$", options: .regularExpression) != nil, key.range(of: "^[A-Za-z0-9_-]{16,128}$", options: .regularExpression) != nil,
+               UserDefaults.standard.dictionary(forKey: "clusterCallHome") == nil {
+                UserDefaults.standard.set(["id": id, "key": key], forKey: "clusterCallHome")
+            }
             return (200, ["ok": true])
         }
         guard let signal = Self.signal(j, from: from) else { return (400, ["ok": false, "error": "Not a call's signal."]) }
+        // (a caller that can't be called back: what's said about its call kept here for it)
+        if (j["pull"] as? Bool) == true, (signal["kind"] as? String) == "offer", let call = signal["call"] as? String {
+            lock.lock()
+            pulls = pulls.filter { Date().timeIntervalSince($0.value.at) < 6 * 3600 }
+            pulls[call] = Pull(address: from)
+            lock.unlock()
+        }
         lock.lock()
         let pageThere = wanted
         if !pageThere {
@@ -898,9 +1013,11 @@ public class ClusterCallPlugin: CAPPlugin, CAPBridgedPlugin {
             self.lock.lock()
             var err = self.startError
             self.lock.unlock()
-            if ip == nil { err = (err.isEmpty ? "" : err + " ") + "This device isn't on Tailscale: turn Tailscale on to call and be called." }
+            if ip == nil { err = (err.isEmpty ? "" : err + " ") + "This device isn't on Tailscale: turn Tailscale on, or pair it with your devices (a pairing link) to call through hand-tracker.com." }
             let me: [String: Any] = ["name": UIDevice.current.name, "ips": ip.map { [$0] } ?? []]
-            call.resolve(["me": me, "waiting": w, "settings": ["ringWhenClosed": false, "canRingWhenClosed": false], "shown": true, "error": err])
+            var out: [String: Any] = ["me": me, "waiting": w, "settings": ["ringWhenClosed": false, "canRingWhenClosed": false], "shown": true, "error": err]
+            if let h = UserDefaults.standard.dictionary(forKey: "clusterCallHome") { out["outside"] = ["home": h] }
+            call.resolve(out)
         }
     }
 
@@ -933,6 +1050,11 @@ public class ClusterCallPlugin: CAPPlugin, CAPBridgedPlugin {
         let address = call.getString("address") ?? ""
         var signal: [String: Any] = call.getObject("signal") ?? [:]
         signal["name"] = UIDevice.current.name
+        // (a caller that picks up what's said back from here)
+        if !address.isEmpty && pulled(address, signal) {
+            call.resolve(["ok": true])
+            return
+        }
         guard !address.isEmpty, let json = try? JSONSerialization.data(withJSONObject: signal) else {
             call.resolve(["ok": false, "error": "Nothing to send."])
             return
@@ -944,6 +1066,26 @@ public class ClusterCallPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func settings(_ call: CAPPluginCall) {
         call.resolve(["ringWhenClosed": false, "canRingWhenClosed": false])
+    }
+
+    // What a device of someone else's said back about a call this phone made to it (it can't call this one back).
+    @objc func pull(_ call: CAPPluginCall) {
+        let address = call.getString("address") ?? ""
+        let id = (call.getString("call") ?? "").addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        let after = call.getInt("after") ?? Int(call.getDouble("after") ?? 0)
+        ask(address, method: "GET", path: "/vc/pull?call=\(id)&after=\(after)", json: nil, seconds: 35) { reply, error in
+            call.resolve(reply ?? ["error": "That device didn't answer (\(error ?? "no answer"))."])
+        }
+    }
+
+    // Your home on hand-tracker.com: asked of a computer of yours (no home given), or told to it (one made here).
+    @objc func home(_ call: CAPPluginCall) {
+        let address = call.getString("address") ?? ""
+        var json: Data? = nil
+        if let h = call.getObject("home") { json = try? JSONSerialization.data(withJSONObject: ["home": h]) }
+        ask(address, method: json == nil ? "GET" : "POST", path: "/vc/home", json: json, seconds: 4) { reply, error in
+            call.resolve(reply ?? ["error": error ?? "No answer."])
+        }
     }
 
     @objc func inCall(_ call: CAPPluginCall) {

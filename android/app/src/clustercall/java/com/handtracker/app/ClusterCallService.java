@@ -29,6 +29,11 @@ import java.util.Map;
  * is on (ClusterCallBoot.java).
  *
  * Your devices, as a computer of yours announced them (a phone can't ask Tailscale), are kept in its preferences.
+ *
+ * Outside Tailscale (the user, 2026-11-29: "Can you make cluster call work with a device outside the tailscale
+ * network?"): its connections to the meeting point on hand-tracker.com (OutsideManager.java), kept here so a guest's
+ * call (a "knock", when Ring for guests is on) rings with the app closed too. Your home's key comes with your devices
+ * from a computer of yours (taken the first time only: a phone can't tell whose a device is), or from setup.
  */
 public class ClusterCallService extends Service implements ClusterCallServer.Listener {
     static final String PREFS = "cluster_call";
@@ -38,9 +43,11 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
     static final int NOTE_RING = 4702;
     static final String EXTRA_RING = "com.handtracker.app.CLUSTER_CALL_RING";
 
-    /** The page while it's there: each signal goes to it. */
+    /** The page while it's there: each signal goes to it, and how the calls from outside Tailscale are. */
     interface Page {
         void onSignal(Map<String, Object> signal);
+
+        void onOutside(Map<String, Object> status);
     }
 
     static volatile Page page;
@@ -48,6 +55,11 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
     private ClusterCallServer server;
     private String startError = "";
     static volatile ClusterCallService running;
+    OutsideManager outside;
+
+    ClusterCallServer server() {
+        return server;
+    }
 
     static void start(Context context) {
         Intent i = new Intent(context, ClusterCallService.class);
@@ -109,6 +121,30 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
         } catch (IOException e) {
             startError = "Calls can't come in: port " + ClusterCallServer.PORT + " is taken (" + e.getMessage() + ").";
         }
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        outside = new OutsideManager(OutsideManager.URL_DEFAULT, new OutsideManager.Store() {
+            @Override
+            public String get() {
+                return prefs.getString("outside", "");
+            }
+
+            @Override
+            public void set(String json) {
+                prefs.edit().putString("outside", json).apply();
+            }
+        }, () -> deviceName(this), new OutsideManager.Events() {
+            @Override
+            public void onSignal(Map<String, Object> signal) {
+                ClusterCallService.this.onSignal(signal);
+            }
+
+            @Override
+            public void onChange(Map<String, Object> status) {
+                Page p = page;
+                if (p != null) p.onOutside(status);
+            }
+        });
+        outside.start();
     }
 
     @Override
@@ -120,6 +156,7 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
     public void onDestroy() {
         running = null;
         if (server != null) server.stop();
+        if (outside != null) outside.stop();
         super.onDestroy();
     }
 
@@ -149,6 +186,7 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
     private void ring(Map<String, Object> signal) {
         Object from = signal.get("from");
         String who = from instanceof Map && ((Map<?, ?>) from).get("name") instanceof String ? (String) ((Map<?, ?>) from).get("name") : "One of your devices";
+        if ("knock".equals(signal.get("kind"))) who = who + " (a guest)";
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL_RING) : new Notification.Builder(this);
         b.setSmallIcon(android.R.drawable.sym_call_incoming)
                 .setContentTitle(who + " is calling")
@@ -173,22 +211,25 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
     public Map<String, Object> onSignal(Map<String, Object> signal) {
         Page p = page;
         String kind = String.valueOf(signal.get("kind"));
+        boolean rings = "offer".equals(kind) || "knock".equals(kind);
         if (p != null) {
             p.onSignal(signal);
-            if ("offer".equals(kind) && !ClusterCallPlugin.inFront) ring(signal); // (the page rings too, once it's in front)
+            if (rings && !ClusterCallPlugin.inFront) ring(signal); // (the page rings too, once it's in front)
         } else {
             keep(signal);
-            if ("offer".equals(kind)) ring(signal);
+            if (rings) ring(signal);
         }
-        if ("cancel".equals(kind) || "hangup".equals(kind)) stopRinging(this);
+        if ("cancel".equals(kind) || "hangup".equals(kind) || "taken".equals(kind)) stopRinging(this);
         return null;
     }
 
     @Override
-    public void onAnnounce(List<Map<String, Object>> devices, String from) {
+    public void onAnnounce(List<Map<String, Object>> devices, String from, Map<String, Object> home) {
         SharedPreferences.Editor e = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
         e.putString("devices", ClusterCallServer.json(devices));
         e.putLong("devicesAt", System.currentTimeMillis());
         e.apply();
+        // (your home on hand-tracker.com: taken the first time only, as a phone can't tell whose the announcing device is)
+        if (home != null && outside != null && "none".equals(outside.status().get("mode"))) outside.act("home", home);
     }
 }

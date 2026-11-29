@@ -1,0 +1,10 @@
+# The website (Cloudflare Pages project "hand-tracker"), published from this folder by
+# .github/workflows/deploy-website.yml: www/ (scripts/build-web.js) and the Pages Function in functions/ (Cluster Call's
+# meeting point at hand-tracker.com/call/..., passed on to the "hand-tracker-call" Worker, cloudflare/call/).
+name = "hand-tracker"
+pages_build_output_dir = "../../www"
+compatibility_date = "2026-10-01"
+
+[[services]]
+binding = "CALL"
+service = "hand-tracker-call"

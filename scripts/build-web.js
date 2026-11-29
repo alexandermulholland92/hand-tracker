@@ -36,7 +36,7 @@ const APP_FILES = [
   // (video labels as a layer of their own, the baby monitor and its crying model's loader: 2026-11-26)
   "label-ass.js", "label-layers.js", "baby-monitor.js", "baby-monitor-worklet.js", "sound-classifier.js", "sound-classifier-worker.js",
   "theremin.js", // (Theremin mode: 2026-11-27)
-  "cluster-call.html", "cluster-call-page.js", // (Cluster Call: its own app on phones, 2026-11-27)
+  "cluster-call.html", "cluster-call-page.js", "cluster-call-outside.js", // (Cluster Call: its own app on phones, 2026-11-27; outside Tailscale, 2026-11-29)
   "screen-modes.js", // (full screen and picture-in-picture, a call's and a camera's: 2026-11-27)
   "theme.css", "appearance.js", // (the look every page has, Appearance in its settings: 2026-11-28)
   "sentry.js", "camera-video.js", "sentry-models.js", "models/kinds.js", "object-finder.js", "object-finder-worker.js", "second-look.js", "second-look-worker.js", "web-pc.js", "hid-core.js",

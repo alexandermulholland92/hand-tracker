@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "name": "hand-tracker-call",
+  "description": "Cluster Call's meeting point on hand-tracker.com (a Cloudflare Worker with a Durable Object for each home).",
+  "type": "module"
+}

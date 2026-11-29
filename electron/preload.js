@@ -557,5 +557,15 @@ contextBridge.exposeInMainWorld("desktop", {
       ipcRenderer.on("call:shown", listener);
       return () => ipcRenderer.removeListener("call:shown", listener);
     },
+    // Outside Tailscale (cluster-call-outside.js, kept by the app): outside(device, action, args) -> its answer
+    // ("status", "setup", "ice", "ring", "invite"...); onOutside(cb): how it is, as that changes. pull(device, address,
+    // call, after): what a device of someone else's said back about a call this one made to it.
+    outside: (device, action, args) => ipcRenderer.invoke("call:outside", device, action, args),
+    onOutside: (cb) => {
+      const listener = (_event, st) => cb(st);
+      ipcRenderer.on("call:outside", listener);
+      return () => ipcRenderer.removeListener("call:outside", listener);
+    },
+    pull: (device, address, call, after) => ipcRenderer.invoke("call:pull", device, address, call, after),
   },
 });

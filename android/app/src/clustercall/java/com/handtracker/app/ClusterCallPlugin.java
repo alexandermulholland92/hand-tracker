@@ -37,6 +37,8 @@ import java.util.concurrent.TimeUnit;
  * -> its reply, settings({ ringWhenClosed }), inCall({ on }) (the screen kept on, and over the lock screen, only
  * while a call rings or goes on); events "signal" (each call's signal) and "shown" ({ on }: the app in front).
  * The service itself: ClusterCallService.java (kept going in the background), ClusterCallServer.java.
+ * Outside Tailscale: outside({ action, args }) -> its answer (OutsideManager.java's; "status", "setup", "ice" too), event
+ * "outside" (how it is, as that changes); pull({ address, call, after }): what a device of someone else's said back.
  */
 @CapacitorPlugin(name = "ClusterCall")
 public class ClusterCallPlugin extends Plugin implements ClusterCallService.Page {
@@ -84,6 +86,92 @@ public class ClusterCallPlugin extends Plugin implements ClusterCallService.Page
         notifyListeners("signal", toJs(signal));
     }
 
+    @Override
+    public void onOutside(Map<String, Object> status) {
+        notifyListeners("outside", toJs(status));
+    }
+
+    private static Map<String, Object> mapOf(JSObject o) {
+        try {
+            Object p = ClusterCallServer.parse(o == null ? "{}" : o.toString());
+            if (p instanceof Map) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> m = (Map<String, Object>) p;
+                return m;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return new LinkedHashMap<>();
+    }
+
+    /** Calls from outside Tailscale: the service's OutsideManager, and setting up (your home, from a computer of yours). */
+    @PluginMethod
+    public void outside(PluginCall call) {
+        String action = call.getString("action", "");
+        JSObject args = call.getObject("args", new JSObject());
+        pool.execute(() -> {
+            ClusterCallService s = ClusterCallService.running;
+            if (s == null || s.outside == null) {
+                call.resolve(toJs(OutsideLink.error("Cluster Call's service isn't running.")));
+                return;
+            }
+            Map<String, Object> a = mapOf(args);
+            Map<String, Object> r;
+            if ("ice".equals(action)) {
+                List<Object> servers = s.outside.ice(String.valueOf(a.get("address")), String.valueOf(a.get("call")));
+                r = new LinkedHashMap<>();
+                r.put("servers", servers == null ? new ArrayList<Object>() : servers);
+            } else if ("setup".equals(action)) r = setup(s);
+            else r = s.outside.act(action, a);
+            call.resolve(toJs(r));
+        });
+    }
+
+    // Your home on hand-tracker.com: asked of your computers (as announced); none has one, then made here and told to them.
+    private Map<String, Object> setup(ClusterCallService s) {
+        Map<String, Object> st = s.outside.status();
+        if (!"none".equals(st.get("mode"))) return okMap();
+        SharedPreferences p = getContext().getSharedPreferences(ClusterCallService.PREFS, android.content.Context.MODE_PRIVATE);
+        List<String> computers = new ArrayList<>();
+        try {
+            Object o = ClusterCallServer.parse(p.getString("devices", "[]"));
+            if (o instanceof List) for (Object d : (List<?>) o) {
+                if (!(d instanceof Map)) continue;
+                Map<?, ?> m = (Map<?, ?>) d;
+                String os = String.valueOf(m.get("os")).toLowerCase(java.util.Locale.ROOT);
+                if (Boolean.TRUE.equals(m.get("app")) && m.get("to") == null && m.get("owner") == null && !os.matches("android|ios|web")) computers.add(String.valueOf(m.get("address")));
+            }
+        } catch (RuntimeException ignored) {
+        }
+        for (String c : computers) {
+            Map<String, Object> r = ClusterCallServer.home(c, null);
+            Map<String, Object> h = r == null ? null : ClusterCallServer.homeOf(r.get("home"));
+            if (h != null) return s.outside.act("home", h);
+        }
+        if (tailscaleAddress() == null) return OutsideLink.error("This phone isn't on Tailscale: pair it with one of your devices instead (its pairing link, under Your devices without Tailscale).");
+        Map<String, Object> made = OutsideManager.newHome();
+        Map<String, Object> args = new LinkedHashMap<>(made);
+        args.put("create", true);
+        Map<String, Object> r = s.outside.act("home", args);
+        for (String c : computers) ClusterCallServer.home(c, made);
+        return r;
+    }
+
+    private static Map<String, Object> okMap() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("ok", true);
+        return m;
+    }
+
+    /** What a device of someone else's said back about a call this phone made to it (picked up: it can't call back). */
+    @PluginMethod
+    public void pull(PluginCall call) {
+        String address = call.getString("address", "");
+        String id = call.getString("call", "");
+        Double after = call.getDouble("after", 0.0);
+        pool.execute(() -> call.resolve(toJs(ClusterCallServer.pull(address, id, after == null ? 0 : after.longValue()))));
+    }
+
     private static JSObject toJs(Object map) {
         try {
             return JSObject.fromJSONObject(new JSONObject(ClusterCallServer.json(map)));
@@ -123,7 +211,9 @@ public class ClusterCallPlugin extends Plugin implements ClusterCallService.Page
         out.put("shown", true);
         ClusterCallService s = ClusterCallService.running;
         String err = s == null ? "" : s.error();
-        if (ip == null) err = (err.isEmpty() ? "" : err + " ") + "This phone isn't on Tailscale: turn Tailscale on to call and be called.";
+        // (not on Tailscale: fine when it's paired with your devices, or calls someone with their invite, through hand-tracker.com)
+        Object mode = s != null && s.outside != null ? s.outside.status().get("mode") : "none";
+        if (ip == null && "none".equals(mode)) err = (err.isEmpty() ? "" : err + " ") + "This phone isn't on Tailscale: turn Tailscale on, or pair it with your devices (a pairing link) to call through hand-tracker.com.";
         out.put("error", err);
         call.resolve(toJs(out));
     }
@@ -183,7 +273,14 @@ public class ClusterCallPlugin extends Plugin implements ClusterCallService.Page
             } else {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> s = (Map<String, Object>) parsed;
-                reply = ClusterCallServer.send(address, s, ClusterCallService.deviceName(getContext()));
+                ClusterCallService svc = ClusterCallService.running;
+                String me = ClusterCallService.deviceName(getContext());
+                if (address.startsWith("o:")) {
+                    // (outside Tailscale: through hand-tracker.com)
+                    reply = svc != null && svc.outside != null ? svc.outside.send(address, s) : OutsideLink.error("Cluster Call's service isn't running.");
+                } else if (svc != null && svc.server() != null && svc.server().pulled(address, s, me)) {
+                    reply = okMap(); // (a caller that picks up what's said back from here)
+                } else reply = ClusterCallServer.send(address, s, me);
             }
             call.resolve(toJs(reply));
         });

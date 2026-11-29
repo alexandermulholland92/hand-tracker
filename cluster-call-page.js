@@ -7,6 +7,8 @@
  *   calling: offer (this app's description, every address it can be reached at in it) -> the other app rings ->
  *            answer (its description) | decline | busy (already in a call); cancel (given up before an answer);
  *   in a call: hangup; state (muted, camera off), also over the call's own data channel.
+ *   outside Tailscale, also: accept (answered, said at once, before this side's description is ready: the caller stops
+ *   ringing and waits for it, its addresses from Cloudflare taking a few seconds to gather).
  *
  * Only a device that answers rings out (45 s); a call that isn't answered in that time is given up.
  *
@@ -16,6 +18,16 @@
  * asks (webHost below). Which device: the link that switch shows (#via=<its address>), remembered; or typed in. It
  * rings only while it's open. A browser page is called through the device it's on: its device list entry names it
  * (to), and so does each signal to it.
+ *
+ * Outside Tailscale (the user, 2026-11-29: "Can you make cluster call work with a device outside the tailscale
+ * network?"; cluster-call-outside.js, cloudflare/call/home.js): through the meeting point on hand-tracker.com —
+ *   guests: someone you invited with a link (kept until you remove it) calls you from any browser or their own Cluster
+ *     Call: a "knock", which rings each of your devices with Ring for guests on; the first to answer sends the call
+ *     (its offer), the others stop ringing. You can call a guest while their link page (or app) is open.
+ *   your own devices without Tailscale: paired once with a pairing link, then they call and are called as any other.
+ *   (people with Tailscale of their own: calls straight over Tailscale, to the devices you share with them.)
+ * Each outside call's addresses include Cloudflare's relay (its TURN credentials asked for that call), and a call to a
+ * guest leaves this device's own network addresses out of what it sends.
  * window.__clusterCall: what the checks look at.
  */
 (function () {
@@ -25,10 +37,16 @@
   const desktop = window.desktop && window.desktop.call;
   // (on a phone: the app's own plugin, ClusterCallPlugin.java; an iPhone's, ClusterCallPlugin.swift)
   const cap = window.Capacitor;
-  const phone = !desktop && cap && cap.isNativePlatform && cap.isNativePlatform() && cap.Plugins && cap.Plugins.ClusterCall;
+  const native = !!(cap && cap.isNativePlatform && cap.isNativePlatform());
+  const phone = !desktop && native && cap.Plugins && cap.Plugins.ClusterCall;
+  const platform = native && cap.getPlatform ? cap.getPlatform() : "";
+  const OUT = window.ClusterCallOutside || null;
   // (on hand-tracker.com: through one of your devices; none known yet, its address asked for: askForDevice())
   const VIA_KEY = "clusterCall.via";
-  const onWebsite = !desktop && !(cap && cap.isNativePlatform && cap.isNativePlatform()) && /^https?:$/.test(location.protocol);
+  const onWebsite = !desktop && !native && /^https?:$/.test(location.protocol);
+  // (an invite link or a pairing link opened: the page is a guest's, or pairs this browser; its secret out of the
+  // address bar at once, kept in this browser instead)
+  const openedLink = OUT ? OUT.parse(location.hash) : null;
   function viaDevice() {
     let via = "";
     const m = /(?:^#|&)via=([^&]+)/.exec(location.hash);
@@ -43,7 +61,9 @@
     } catch {}
     return via;
   }
-  const via = onWebsite ? viaDevice() : "";
+  const via = onWebsite && !openedLink ? viaDevice() : "";
+  // (the website with no device of yours to go through: only calls through hand-tracker.com, as a guest or a device paired)
+  const outsideOnly = onWebsite && !via && !!OUT;
   const host = desktop
     ? {
         hello: () => desktop.hello(device),
@@ -53,6 +73,7 @@
         onSignal: (cb) => desktop.onSignal(cb),
         onShown: (cb) => desktop.onShown(cb),
         rig: (what) => (desktop.rig ? desktop.rig(device, what) : null),
+        pull: (address, call, after) => (desktop.pull ? desktop.pull(device, address, call, after) : null),
       }
     : phone
       ? {
@@ -64,10 +85,15 @@
           onShown: (cb) => phone.addListener("shown", (e) => cb(!!(e && e.on))),
           rig: async () => null, // (no Hand Tracker cameras on a phone)
           inCall: (on) => phone.inCall({ on }),
+          pull: (address, call, after) => phone.pull({ address, call, after }),
+          homeAsk: (address) => phone.home({ address }),
+          homeTell: (address, home) => phone.home({ address, home }),
         }
       : via
         ? webHost(`https://${via}`)
-        : null;
+        : outsideOnly
+          ? outsideOnlyHost()
+          : null;
 
   // The page on hand-tracker.com, through that device: its id (kept in this browser), its signals picked up as they come.
   function webHost(base) {
@@ -122,14 +148,29 @@
       rig: async () => null,
     };
   }
+
+  // The website with none of your Tailscale devices to go through: calls through hand-tracker.com only (outside, below).
+  function outsideOnlyHost() {
+    return {
+      outsideOnly: true,
+      hello: async () => ({ me: null, settings: { canRingWhenClosed: false }, shown: !document.hidden }),
+      devices: async () => [],
+      send: async () => ({ ok: false, error: "That device can't be reached from here." }),
+      settings: async () => ({ canRingWhenClosed: false }),
+      onSignal: () => {},
+      onShown: (cb) => document.addEventListener("visibilitychange", () => cb(!document.hidden)),
+      rig: async () => null,
+    };
+  }
+
   let shown = false; // (the window in view: told by the app; until then, a camera stays closed)
   const RING_MS = Number(params.get("ringMs")) || 45000;
-  const NAMES = { windows: "Windows", linux: "Linux", macos: "Mac", android: "Android", ios: "iPhone", win32: "Windows", darwin: "Mac" };
+  const NAMES = { windows: "Windows", linux: "Linux", macos: "Mac", android: "Android", ios: "iPhone", win32: "Windows", darwin: "Mac", guest: "Guest" };
 
   let me = null;
   let list = [];
   let state = { mode: "idle" }; // idle | calling | ringing | in-call
-  let call = null; // { id, peer: { address, name }, pc, dc, offer?, timer, started, remoteState }
+  let call = null; // { id, peer: { address, name, to?, outside?, pull? }, pc, dc, offer?, timer, started, remoteState, knock? }
   let local = null; // this app's camera and microphone while in a call (or showing its preview)
   let muted = false, cameraOff = false;
 
@@ -139,6 +180,100 @@
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+  // ---------- Outside Tailscale: the meeting point on hand-tracker.com (cluster-call-outside.js) ----------
+  // A computer's app and an Android phone's keep their connections themselves (electron/cluster-call.js,
+  // ClusterCallService.java), so a guest's call rings with the window closed; an iPhone's (which rings only while open)
+  // and the website's are this page's own (a Manager here, what it keeps in this browser's storage).
+  let outside = null;
+  let outsideStatus = null;
+  const outsideListeners = [];
+  const isOutside = (address) => /^o:/.test(String(address || ""));
+  function meetUrl() {
+    const m = params.get("meet");
+    if (m && /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && /^wss?:\/\//.test(m)) return m; // (the checks' stand-in)
+    if (onWebsite && location.protocol === "https:") return `wss://${location.host}/call/ws`; // (a preview of the site has its own)
+    return OUT ? OUT.URL_DEFAULT : "";
+  }
+  function nativeOutside(api) {
+    const o = {
+      native: true,
+      status: () => outsideStatus,
+      do: (action, args) => api.call(action, args || {}),
+      // (a phone's plugin answers with an object: the servers in it)
+      ice: async (address, callId) => {
+        const r = await api.call("ice", { address, call: callId });
+        return Array.isArray(r) ? r : r && Array.isArray(r.servers) ? r.servers : [];
+      },
+      onChange: (cb) => outsideListeners.push(cb),
+    };
+    api.onChange((st) => {
+      outsideStatus = st;
+      for (const cb of outsideListeners) cb(st);
+    });
+    return o;
+  }
+  function pageOutside() {
+    const KEY = `clusterCall.outside${device ? `.${device}` : ""}`;
+    const store = {
+      get: () => {
+        try {
+          return JSON.parse(localStorage.getItem(KEY) || "null") || {};
+        } catch {
+          return {};
+        }
+      },
+      set: (s) => {
+        try {
+          localStorage.setItem(KEY, JSON.stringify(s));
+        } catch {}
+      },
+    };
+    const mgr = new OUT.Manager({
+      url: meetUrl(),
+      store,
+      me: () => ({ name: (me && me.name) || browserName(), os: platform || "web" }),
+      onSignal: (s) => onSignal(s).catch(() => {}),
+      onChange: (st) => {
+        outsideStatus = st;
+        for (const cb of outsideListeners) cb(st);
+      },
+    });
+    return {
+      native: false,
+      mgr,
+      start: () => mgr.start(),
+      status: () => outsideStatus || mgr.status(),
+      do: (action, args) => (action === "setup" ? pageSetup(mgr) : action === "status" ? Promise.resolve(mgr.status()) : mgr.do(action, args || {})),
+      ice: (address, callId) => mgr.ice(address, callId),
+      send: (address, signal) => mgr.send(address, signal),
+      onChange: (cb) => outsideListeners.push(cb),
+    };
+  }
+  // An iPhone, one of your devices on Tailscale, setting up calls from outside: your home from one of your computers (or
+  // told by one already: hello's outside.home), or a new one, told to your computers.
+  async function pageSetup(mgr) {
+    const st = mgr.status();
+    if (st.mode === "member") return { ok: true };
+    if (!host.homeAsk) return { error: "Not here." };
+    const computers = list.filter((d) => d.app && d.online && !d.to && !d.outside && !/^(android|ios|web)$/i.test(String(d.os)));
+    for (const d of computers) {
+      const r = await host.homeAsk(d.address).catch(() => null);
+      if (r && r.home && r.home.id && r.home.key) return mgr.do("home", { id: r.home.id, key: r.home.key });
+    }
+    const made = OUT.newHome();
+    await mgr.do("home", { ...made, create: true });
+    for (const d of computers) await host.homeTell(d.address, made).catch(() => null);
+    return { ok: true };
+  }
+  function browserName() {
+    const ua = navigator.userAgent || "";
+    const b = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "A browser";
+    const o = /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iPhone" : /Mac OS X/.test(ua) ? "Mac" : /CrOS/.test(ua) ? "Chromebook" : /Linux/.test(ua) ? "Linux" : "";
+    return o ? `${b} on ${o}` : b;
+  }
+  // (a signal to an outside device: through the app's own connection, or this page's)
+  const sendOut = (address, signal) => (outside && !outside.native ? outside.send(address, signal) : host.send(address, signal));
 
   // ---------- Camera and microphone ----------
   const chosen = { camera: localStorage.getItem("vc.camera") || "", mic: localStorage.getItem("vc.mic") || "" };
@@ -311,39 +446,240 @@
   }
 
   // ---------- Your devices ----------
+  let tailnet = [];
   async function refresh() {
     if (!host) return;
     try {
-      list = await host.devices();
+      tailnet = host.outsideOnly ? [] : await host.devices();
     } catch (e) {
       note(`Your devices couldn't be listed: ${e.message}`, true);
-      return;
+      tailnet = [];
     }
+    showDevices();
+  }
+
+  // Your devices reached through hand-tracker.com, beside the ones on Tailscale (one of yours on both: listed once).
+  function outsideDevices() {
+    const st = outside && outside.status();
+    if (!st || st.state !== "open" || !(st.mode === "member" || st.mode === "paired")) return [];
+    return (st.people || [])
+      .filter((p) => p.as !== "guest" && !(st.mode === "member" && p.as === "member"))
+      .map((p) => ({ name: p.name, address: p.address, os: p.os, online: true, app: true, outside: p.as }));
+  }
+
+  function showDevices() {
+    list = [...tailnet, ...outsideDevices()];
     const ul = $("devices");
     ul.innerHTML = "";
+    $("devicesBox").hidden = !!host.outsideOnly && !(outsideStatus && outsideStatus.mode === "paired");
     if (!list.length) {
       const li = document.createElement("li");
-      li.textContent = "No other devices on your Tailscale network.";
+      li.textContent = outsideStatus && outsideStatus.mode === "paired" ? "None of your other devices is connected just now." : "No other devices on your Tailscale network.";
       ul.appendChild(li);
     }
     for (const d of list) {
-      const li = document.createElement("li");
-      li.className = d.online && d.app ? "" : "off";
-      const name = document.createElement("span");
-      name.className = "name";
-      name.textContent = d.name;
-      const what = document.createElement("span");
-      what.className = "what";
-      what.textContent = [NAMES[String(d.os).toLowerCase()] || d.os, !d.online ? "offline" : d.app ? "ready for calls" : "no Cluster Call there"].filter(Boolean).join(" · ");
-      const btn = document.createElement("button");
-      btn.className = "go";
-      btn.textContent = "Call";
-      btn.disabled = !(d.online && d.app) || state.mode !== "idle";
-      btn.dataset.address = d.address;
-      btn.addEventListener("click", () => startCall(d));
-      li.append(name, what, btn);
-      ul.appendChild(li);
+      const what = [NAMES[String(d.os).toLowerCase()] || d.os, d.owner ? `${d.owner}'s` : "", d.outside === "paired" ? "without Tailscale" : d.outside === "member" ? "through hand-tracker.com" : "",
+        !d.online ? "offline" : d.app ? "ready for calls" : "no Cluster Call there"].filter(Boolean).join(" · ");
+      ul.appendChild(row(d.name, what, "Call", !(d.online && d.app) || state.mode !== "idle", () => startCall(d), !(d.online && d.app)));
     }
+    renderOutside();
+  }
+
+  // A row of a list: its name, a line under it, a button (and more, given).
+  function row(name, what, label, disabled, onClick, off = false, extra = []) {
+    const li = document.createElement("li");
+    li.className = off ? "off" : "";
+    const n = document.createElement("span");
+    n.className = "name";
+    n.textContent = name;
+    const w = document.createElement("span");
+    w.className = "what";
+    w.textContent = what;
+    li.append(n, w, ...extra);
+    if (label) {
+      const btn = document.createElement("button");
+      btn.className = "go call";
+      btn.textContent = label;
+      btn.disabled = disabled;
+      btn.addEventListener("click", onClick);
+      li.append(btn);
+    }
+    return li;
+  }
+  const button = (label, onClick, cls = "") => {
+    const b = document.createElement("button");
+    b.textContent = label;
+    if (cls) b.className = cls;
+    b.addEventListener("click", onClick);
+    return b;
+  };
+
+  // A link to hand on: copied, or shared where the device can (a phone's share sheet).
+  async function handOn(link, title) {
+    try {
+      if (navigator.share && /Android|iPhone|iPad/.test(navigator.userAgent)) {
+        await navigator.share({ title, url: link });
+        return "Shared.";
+      }
+    } catch {}
+    try {
+      await navigator.clipboard.writeText(link);
+      return "Copied: send it to them.";
+    } catch {
+      return "Select the link and copy it.";
+    }
+  }
+  function showLink(box, link, title, lead) {
+    box.hidden = false;
+    box.replaceChildren();
+    const p = document.createElement("div");
+    p.textContent = lead;
+    const input = Object.assign(document.createElement("input"), { type: "text", value: link, readOnly: true, className: "link" });
+    input.addEventListener("focus", () => input.select());
+    const said = document.createElement("span");
+    said.className = "sub";
+    box.append(p, input, button(navigator.share && /Android|iPhone|iPad/.test(navigator.userAgent) ? "Share" : "Copy", async () => (said.textContent = await handOn(link, title))), " ", said);
+  }
+
+  // The outside parts of the page: Ring for guests, your invites, your devices without Tailscale, invites you hold.
+  function renderOutside() {
+    const st = outside && outside.status();
+    const box = $("outside");
+    if (!st) {
+      box.hidden = true;
+      $("ringGuestsLabel").hidden = true;
+      $("guestOf").hidden = true;
+      $("addLink").hidden = !outsideOnly;
+      return;
+    }
+    const yours = st.mode === "member" || st.mode === "paired";
+    const onTailscale = !!(me && me.ips && me.ips.length) && !host.web;
+    const canHave = yours || (st.mode === "none" && onTailscale);
+    box.hidden = !canHave;
+    $("ringGuestsLabel").hidden = !canHave;
+    $("ringGuests").checked = !!st.ring;
+    $("addLink").hidden = false;
+    const line = $("outsideNote");
+    line.className = "sub" + (st.why || st.error ? " err" : "");
+    const ringing = !!st.ring || (st.people || []).some((p) => p.as !== "guest" && p.ring);
+    line.textContent = st.why || st.error
+      ? `⚠ ${st.why || st.error}`
+      : yours && st.state !== "open" ? "Connecting to hand-tracker.com…" : st.mode === "none" ? "Not set up yet: invite someone or pair a device to start."
+        : (st.invites || []).length && !ringing ? "None of your devices rings for guests yet: turn on Ring for guests on the ones that should." : "";
+    // (your invites: who for, whether their link page is open now)
+    const invites = $("invites");
+    invites.replaceChildren();
+    const guests = (st.people || []).filter((p) => p.as === "guest");
+    for (const inv of yours ? st.invites || [] : []) {
+      const here = guests.find((g) => g.invite === inv.id);
+      const name = here && here.said && here.said !== inv.label ? `${inv.label} (${here.said})` : inv.label;
+      const extra = [button("Copy link", async (e) => (e.target.textContent = (await handOn(inv.link, "Cluster Call")).startsWith("Copied") ? "Copied" : "Copy link")),
+        button("Remove", () => removeInvite(inv))];
+      invites.append(row(name, here ? "their link is open: you can call them" : "invited", here ? "Call" : "", state.mode !== "idle",
+        () => here && startCall({ name, address: here.address, outside: "guest", os: "guest" }), !here, extra));
+    }
+    if (yours && !(st.invites || []).length) invites.append(row("No one invited yet.", "", "", true, null, true));
+    // (your devices without Tailscale)
+    const paired = $("pairedList");
+    paired.replaceChildren();
+    const people = st.people || [];
+    for (const p of yours ? st.paired || [] : []) {
+      const here = people.find((x) => x.as === "paired" && x.id === p.id);
+      const mine = st.mode === "paired" && st.me && st.me.id === p.id;
+      paired.append(row(mine ? `${p.name} (this device)` : p.name, mine ? "" : here ? "connected" : "not connected", here && !mine ? "Call" : "", state.mode !== "idle",
+        () => startCall({ name: p.name, address: here.address, outside: "paired", os: here.os }), !here && !mine,
+        [button(mine ? "Leave" : "Remove", () => removePaired(p, mine))]));
+    }
+    if (yours && !(st.paired || []).length) paired.append(row("None paired yet.", "", "", true, null, true));
+    if (st.pairing && st.pairing.expires > Date.now() && $("pairMade").hidden) {
+      showLink($("pairMade"), st.pairing.link, "Cluster Call", "Open this link on the device to pair (within 10 minutes, once):");
+    }
+    // (invites someone gave this device: call them)
+    const g = $("guestList");
+    g.replaceChildren();
+    for (const i of st.guestOf || []) {
+      const who = i.from || "them";
+      const ready = i.state === "open" && i.available > 0;
+      g.append(row(i.from || "An invite", i.why ? `⚠ ${i.why}` : i.state !== "open" ? "connecting…" : ready ? "ready for your call" : "no one's there to answer just now",
+        `Call ${who}`, !ready || state.mode !== "idle", () => knockCall(i), !ready, [button("Remove", () => forgetInvite(i))]));
+    }
+    $("guestOf").hidden = !(st.guestOf || []).length;
+    $("guestName").value = document.activeElement === $("guestName") ? $("guestName").value : st.guestName || "";
+    $("guestNameLabel").hidden = !(st.guestOf || []).length;
+    for (const b of document.querySelectorAll("button.call")) if (state.mode !== "idle") b.disabled = true;
+  }
+
+  async function ensureHome() {
+    const st = outside.status();
+    if (st && (st.mode === "member" || st.mode === "paired")) return true;
+    const r = await outside.do("setup");
+    if (r && r.error) {
+      $("outsideNote").textContent = `⚠ ${r.error}`;
+      return false;
+    }
+    for (let i = 0; i < 40; i++) {
+      const s = outside.status();
+      if (s && s.state === "open") return true;
+      if (s && s.state === "denied") break;
+      await sleep(250);
+    }
+    return !!(outside.status() && outside.status().state === "open");
+  }
+
+  async function makeInvite() {
+    const label = $("inviteLabel").value.trim();
+    if (!label) return $("inviteLabel").focus();
+    const from = $("inviteFrom").value.trim();
+    try {
+      localStorage.setItem("clusterCall.from", from);
+    } catch {}
+    $("inviteMake").disabled = true;
+    try {
+      if (!(await ensureHome())) return;
+      const r = await outside.do("invite", { label, from });
+      if (!r || !r.ok) return void ($("outsideNote").textContent = `⚠ The invite couldn't be made: ${(r && r.error) || "no answer"}`);
+      $("inviteForm").hidden = true;
+      $("inviteLabel").value = "";
+      showLink($("inviteMade"), r.link, "Cluster Call", `${label}'s link: they open it in any browser (or paste it into their Cluster Call) to call you.`);
+    } finally {
+      $("inviteMake").disabled = false;
+    }
+  }
+  async function removeInvite(inv) {
+    if (!confirm(`Remove ${inv.label}'s invite? Their link stops working.`)) return;
+    const r = await outside.do("uninvite", { id: inv.id });
+    if (r && r.error) $("outsideNote").textContent = `⚠ ${r.error}`;
+  }
+  async function makePairing() {
+    $("pairBtn").disabled = true;
+    try {
+      if (!(await ensureHome())) return;
+      const r = await outside.do("pair-code", {});
+      if (!r || !r.ok) return void ($("outsideNote").textContent = `⚠ ${(r && r.error) || "No pairing link came."}`);
+      showLink($("pairMade"), r.link, "Cluster Call", "Open this link on the device to pair (within 10 minutes, once):");
+    } finally {
+      $("pairBtn").disabled = false;
+    }
+  }
+  async function removePaired(p, mine) {
+    if (!confirm(mine ? "Leave your devices? This device won't be called or call through hand-tracker.com until it's paired again." : `Remove ${p.name}? It won't be able to call or be called until it's paired again.`)) return;
+    const r = await outside.do(mine ? "leave" : "unpair", { id: p.id });
+    if (r && r.error) $("outsideNote").textContent = `⚠ ${r.error}`;
+  }
+  async function forgetInvite(i) {
+    if (!confirm(`Remove the invite from ${i.from || "them"}? You can't call them with it any more unless they send it again.`)) return;
+    await outside.do("forget-invite", { key: i.key });
+  }
+  // A link pasted (or opened): an invite to someone's home, or a pairing link for this device.
+  async function addLink(text, name) {
+    const r = await outside.do("link", { text, name });
+    if (!r || !r.ok) {
+      $("linkNote").textContent = `⚠ ${(r && r.error) || "No answer."}`;
+      return false;
+    }
+    $("linkText").value = "";
+    $("linkNote").textContent = r.kind === "pair" ? "Paired: this device is one of yours now." : "Added: call them from Invites from others.";
+    return true;
   }
 
   // ---------- Tones (made here: no sound files) ----------
@@ -384,7 +720,7 @@
     $("ringing").hidden = mode !== "ringing";
     $("calling").hidden = mode !== "calling";
     $("call").hidden = mode !== "in-call";
-    for (const b of document.querySelectorAll("#devices button")) b.disabled = mode !== "idle" || b.closest("li").classList.contains("off");
+    for (const b of document.querySelectorAll("button.call")) b.disabled = mode !== "idle" || b.closest("li").classList.contains("off");
   }
 
   // Waits until the connection's addresses are all in its description (sent whole: no addresses after it).
@@ -401,8 +737,29 @@
     });
   }
 
-  function connection(c) {
-    const pc = new RTCPeerConnection({ iceServers: [] }); // (over Tailscale: each other's own addresses, nothing outside)
+  // A call's addresses: over Tailscale each other's own addresses only; outside, Cloudflare's too (its STUN, and its
+  // relay with this call's credentials, from the meeting point).
+  async function iceFor(peer, callId) {
+    if (!isOutside(peer.address) || !outside) return [];
+    try {
+      return (await outside.ice(peer.address, callId)) || [];
+    } catch {
+      return [];
+    }
+  }
+  // (to a guest: this device's own network addresses left out of the description, its public one and the relay's kept;
+  // nor said where those came from, nor given as the description's default address)
+  function forGuest(sdp) {
+    return sdp.split(/\r\n/)
+      .filter((l) => !/^a=candidate:.* typ host( |$)/.test(l))
+      .map((l) => (/^a=candidate:/.test(l) ? l.replace(/ raddr \S+ rport \d+/, " raddr 0.0.0.0 rport 0") : l))
+      .map((l) => (/^c=IN IP4 /.test(l) ? "c=IN IP4 0.0.0.0" : /^c=IN IP6 /.test(l) ? "c=IN IP6 ::" : /^a=rtcp:\d+ IN IP[46] /.test(l) ? "a=rtcp:9 IN IP4 0.0.0.0" : l))
+      .join("\r\n");
+  }
+
+  function connection(c, servers = []) {
+    // (over Tailscale: each other's own addresses, nothing outside; outside Tailscale: the meeting point's too)
+    const pc = new RTCPeerConnection({ iceServers: servers });
     pc.ontrack = (e) => {
       const stream = e.streams && e.streams[0] ? e.streams[0] : new MediaStream([e.track]);
       if ($("remote").srcObject !== stream) $("remote").srcObject = stream;
@@ -425,6 +782,8 @@
       try {
         const m = JSON.parse(e.data);
         if (m.type === "state") showRemoteState(c, m);
+        // (hung up there: said over the call itself too, for when the other way doesn't get through)
+        if (m.type === "hangup" && call === c) end(`${c.peer.name} hung up.`);
       } catch {}
     };
     dc.onopen = () => tellState();
@@ -467,9 +826,23 @@
     return t ? t.sender : null;
   };
 
+  // This page's offer for a call: its connection set up with this camera and microphone, its description whole.
+  async function makeOffer(c) {
+    const servers = await iceFor(c.peer, c.id);
+    if (call !== c) return null;
+    c.pc = connection(c, servers);
+    addLocal(c.pc, local);
+    useChannel(c, c.pc.createDataChannel("vc"));
+    await c.pc.setLocalDescription(await c.pc.createOffer());
+    await gathered(c.pc, isOutside(c.peer.address) ? 5000 : 3000);
+    if (call !== c) return null;
+    const sdp = c.pc.localDescription.sdp;
+    return c.peer.outside === "guest" ? forGuest(sdp) : sdp;
+  }
+
   async function startCall(d) {
     if (state.mode !== "idle" || !host) return;
-    const c = { id: newId(), peer: { address: d.address, name: d.name, ...(d.to ? { to: d.to } : {}) }, outgoing: true };
+    const c = { id: newId(), peer: { address: d.address, name: d.name, ...(d.to ? { to: d.to } : {}), ...(d.outside ? { outside: d.outside } : {}), ...(d.pull ? { pull: true } : {}) }, outgoing: true };
     call = c;
     $("callee").textContent = d.name;
     setMode("calling");
@@ -479,15 +852,12 @@
       await fillDevices(); // (the cameras and microphones there now)
       local = await openMedia();
       if (call !== c) return stopMedia(local);
-      c.pc = connection(c);
-      addLocal(c.pc, local);
-      useChannel(c, c.pc.createDataChannel("vc"));
-      await c.pc.setLocalDescription(await c.pc.createOffer());
-      await gathered(c.pc);
-      if (call !== c) return;
-      const r = await tell(c.peer, { kind: "offer", call: c.id, sdp: c.pc.localDescription.sdp, video: local.getVideoTracks().length > 0 });
+      const sdp = await makeOffer(c);
+      if (!sdp) return;
+      const r = await tell(c.peer, { kind: "offer", call: c.id, sdp, video: local.getVideoTracks().length > 0, ...(c.peer.pull ? { pull: true } : {}) });
       if (call !== c) return;
       if (!r || !r.ok) return end(`${d.name} couldn't be called: ${(r && r.error) || "no answer"}`, true);
+      if (c.peer.pull) pullFrom(c);
       playTone("ringback");
       c.timer = setTimeout(() => {
         if (call !== c || state.mode !== "calling") return;
@@ -499,12 +869,60 @@
     }
   }
 
-  // A signal to a call's other side: one that's a browser page (to) named in each.
-  const tell = (peer, signal) => host.send(peer.address, peer.to ? { ...signal, to: peer.to } : signal);
+  // A guest calling the home that invited it: its knock rings their devices; the one that answers sends the call.
+  async function knockCall(g) {
+    if (state.mode !== "idle" || !outside) return;
+    const c = { id: newId(), peer: { address: `o:${g.key}:`, name: g.from || "them", outside: "home" }, outgoing: true, knock: true };
+    call = c;
+    $("callee").textContent = c.peer.name;
+    setMode("calling");
+    note("");
+    try {
+      await dropPreview();
+      await fillDevices();
+      local = await openMedia();
+      if (call !== c) return stopMedia(local);
+      const r = await sendOut(c.peer.address, { kind: "knock", call: c.id, video: local.getVideoTracks().length > 0 });
+      if (call !== c) return;
+      if (!r || !r.ok) return end(r && r.error === "none" ? `No one's there to answer just now.` : `${c.peer.name} couldn't be called: ${(r && r.error) || "no answer"}`, true);
+      playTone("ringback");
+      c.timer = setTimeout(() => {
+        if (call !== c || state.mode !== "calling") return;
+        sendOut(c.peer.address, { kind: "unknock", call: c.id });
+        end(`${c.peer.name} didn't answer.`);
+      }, RING_MS);
+    } catch (e) {
+      if (call === c) end(`The call couldn't start: ${e.message}`, true);
+    }
+  }
+
+  // A signal to a call's other side: one that's a browser page (to) named in each; one outside, through hand-tracker.com.
+  const tell = (peer, signal) => (isOutside(peer.address) ? sendOut(peer.address, signal) : host.send(peer.address, peer.to ? { ...signal, to: peer.to } : signal));
+
+  // A call to a device of someone else's Tailscale that can't call this one back (a device shared with you): its
+  // answer and the rest picked up from it while the call lasts.
+  async function pullFrom(c) {
+    if (!host.pull) return;
+    let after = 0;
+    while (call === c) {
+      let r = null;
+      try {
+        r = await host.pull(c.peer.address, c.id, after);
+      } catch {}
+      if (call !== c) return;
+      if (!r || r.error) {
+        await sleep(2000);
+        continue;
+      }
+      after = Number(r.seq) || after;
+      for (const s of r.signals || []) await onSignal({ ...s, from: { ...c.peer, ...(s.from || {}), address: c.peer.address } }).catch(() => {});
+    }
+  }
 
   function cancelCall() {
     if (!call || state.mode !== "calling") return;
-    tell(call.peer, { kind: "cancel", call: call.id });
+    if (call.knock && !call.pc) sendOut(call.peer.address, { kind: "unknock", call: call.id });
+    else tell(call.peer, { kind: call.answeringKnock ? "hangup" : "cancel", call: call.id });
     end("");
   }
 
@@ -513,16 +931,78 @@
     if (!c || state.mode !== "ringing") return;
     stopTone();
     clearTimeout(c.timer);
+    if (c.knocked) return answerKnock(c);
+    // (outside Tailscale: answered, said at once; its description takes a few seconds more)
+    if (isOutside(c.peer.address)) tell(c.peer, { kind: "accept", call: c.id });
     try {
       await dropPreview();
       await fillDevices(); // (the cameras and microphones there now)
       local = await openMedia();
       if (call !== c) return stopMedia(local);
-      c.pc = connection(c);
+      const servers = await iceFor(c.peer, c.id);
+      if (call !== c) return stopMedia(local);
+      c.pc = connection(c, servers);
       await c.pc.setRemoteDescription({ type: "offer", sdp: c.offer });
       addLocal(c.pc, local, true);
       await c.pc.setLocalDescription(await c.pc.createAnswer());
-      await gathered(c.pc);
+      await gathered(c.pc, isOutside(c.peer.address) ? 5000 : 3000);
+      if (call !== c) return;
+      const r = await tell(c.peer, { kind: "answer", call: c.id, sdp: c.pc.localDescription.sdp });
+      if (!r || !r.ok) return end(`${c.peer.name} couldn't be reached: ${(r && r.error) || "no answer"}`, true);
+      inCall(c);
+    } catch (e) {
+      if (call === c) {
+        tell(c.peer, { kind: "hangup", call: c.id });
+        end(`The call couldn't start: ${e.message}`, true);
+      }
+    }
+  }
+
+  // Answering a guest's call: this device sends it the call (its offer), the guest's page answers it.
+  async function answerKnock(c) {
+    c.answeringKnock = true;
+    $("callee").textContent = c.peer.name;
+    setMode("calling");
+    $("callingWhat").textContent = "Connecting to";
+    // (this device has it: said at once, so the guest stops ringing and the others stop too)
+    const took = await tell(c.peer, { kind: "accept", call: c.id });
+    if (call !== c) return;
+    if (!took || !took.ok) return end(took && took.error === "taken" ? "Answered on another of your devices." : `${c.peer.name} couldn't be reached: ${(took && took.error) || "no answer"}`, !(took && took.error === "taken"));
+    try {
+      await dropPreview();
+      await fillDevices();
+      local = await openMedia();
+      if (call !== c) return stopMedia(local);
+      const sdp = await makeOffer(c);
+      if (!sdp) return;
+      const r = await tell(c.peer, { kind: "offer", call: c.id, sdp, video: local.getVideoTracks().length > 0 });
+      if (call !== c) return;
+      if (!r || !r.ok) return end(r && r.error === "taken" ? "Answered on another of your devices." : `${c.peer.name} couldn't be reached: ${(r && r.error) || "no answer"}`, !(r && r.error === "taken"));
+      c.timer = setTimeout(() => {
+        if (call === c && state.mode === "calling") {
+          tell(c.peer, { kind: "hangup", call: c.id });
+          end(`${c.peer.name}'s side didn't answer.`, true);
+        }
+      }, 30000);
+    } catch (e) {
+      if (call === c) end(`The call couldn't start: ${e.message}`, true);
+    }
+  }
+
+  // A guest's page: the call its knock brought (an offer from the device of theirs that answered), answered at once.
+  async function takeKnockAnswer(c, s) {
+    clearTimeout(c.timer);
+    stopTone();
+    c.peer = { ...c.peer, address: s.from.address, name: s.from.name || c.peer.name, outside: "home" };
+    $("callee").textContent = c.peer.name;
+    try {
+      const servers = await iceFor(c.peer, c.id);
+      if (call !== c) return;
+      c.pc = connection(c, servers);
+      await c.pc.setRemoteDescription({ type: "offer", sdp: s.sdp });
+      addLocal(c.pc, local, true);
+      await c.pc.setLocalDescription(await c.pc.createAnswer());
+      await gathered(c.pc, 5000);
       if (call !== c) return;
       const r = await tell(c.peer, { kind: "answer", call: c.id, sdp: c.pc.localDescription.sdp });
       if (!r || !r.ok) return end(`${c.peer.name} couldn't be reached: ${(r && r.error) || "no answer"}`, true);
@@ -537,7 +1017,8 @@
 
   function decline() {
     if (!call || state.mode !== "ringing") return;
-    tell(call.peer, { kind: "decline", call: call.id });
+    if (call.knocked) sendOut(call.peer.address, { kind: "knock-reply", call: call.id, reply: "decline" });
+    else tell(call.peer, { kind: "decline", call: call.id });
     end("");
   }
 
@@ -587,6 +1068,11 @@
 
   function hangup() {
     if (!call) return;
+    if (call.dc && call.dc.readyState === "open") {
+      try {
+        call.dc.send(JSON.stringify({ type: "hangup" }));
+      } catch {}
+    }
     tell(call.peer, { kind: "hangup", call: call.id });
     end("Call ended.");
   }
@@ -595,6 +1081,7 @@
     const c = call;
     call = null;
     stopTone();
+    $("callingWhat").textContent = "Calling";
     if (screen) {
       screen.auto(false);
       // (a call that ends while small over other apps: that window goes; full screen ends with it)
@@ -623,7 +1110,26 @@
   async function onSignal(s) {
     if (!s || !s.kind) return;
     const same = call && call.id === s.call;
+    if (s.kind === "knock") {
+      // (a guest calling: it rings here, as Ring for guests is on)
+      if (state.mode !== "idle") return sendOut(s.from.address, { kind: "knock-reply", call: s.call, reply: "busy" });
+      call = { id: s.call, peer: { ...s.from, outside: "guest" }, knocked: true };
+      $("caller").textContent = `${s.from.name} (a guest)`;
+      setMode("ringing");
+      note("");
+      playTone("ring");
+      call.timer = setTimeout(() => {
+        if (call && call.id === s.call && state.mode === "ringing") end(`Missed call from ${s.from.name}.`);
+      }, RING_MS);
+      return;
+    }
+    if (s.kind === "taken") {
+      if (same && call.knocked && (state.mode === "ringing" || (state.mode === "calling" && !call.pc))) end(`${call.peer.name}'s call was answered on ${s.by || "another of your devices"}.`);
+      return;
+    }
     if (s.kind === "offer") {
+      // (a guest's page: the call its knock brought)
+      if (same && call.knock && state.mode === "calling" && !call.pc) return takeKnockAnswer(call, s);
       if (state.mode !== "idle") return tell(s.from, { kind: "busy", call: s.call });
       call = { id: s.call, peer: s.from, offer: s.sdp };
       $("caller").textContent = s.from.name;
@@ -636,6 +1142,19 @@
       return;
     }
     if (!same) return;
+    if (s.kind === "accept" && state.mode === "calling") {
+      // (answered there: no more ringing here, waiting for its description)
+      clearTimeout(call.timer);
+      stopTone();
+      $("callingWhat").textContent = "Connecting to";
+      const c = call;
+      c.timer = setTimeout(() => {
+        if (call !== c || state.mode !== "calling") return;
+        tell(c.peer, { kind: c.knock ? "hangup" : "cancel", call: c.id });
+        end(`The call with ${c.peer.name} couldn't connect.`, true);
+      }, 30000);
+      return;
+    }
     if (s.kind === "answer" && state.mode === "calling") {
       try {
         await call.pc.setRemoteDescription({ type: "answer", sdp: s.sdp });
@@ -644,7 +1163,7 @@
         hangup();
         end(`The call couldn't start: ${e.message}`, true);
       }
-    } else if (s.kind === "decline" && state.mode === "calling") end(`${call.peer.name} declined.`);
+    } else if (s.kind === "decline" && state.mode === "calling") end(call.knock ? `${call.peer.name} couldn't answer.` : `${call.peer.name} declined.`);
     else if (s.kind === "busy" && state.mode === "calling") end(`${call.peer.name} is in another call.`);
     else if (s.kind === "cancel" && state.mode === "ringing") end(`Missed call from ${call.peer.name}.`);
     else if (s.kind === "hangup") end(`${call.peer.name} hung up.`);
@@ -791,6 +1310,27 @@
         showWebSwitch(s && s.web);
       });
     }
+    // (outside Tailscale)
+    $("ringGuests").addEventListener("change", async () => {
+      const on = $("ringGuests").checked;
+      if (on && !(await ensureHome())) return void ($("ringGuests").checked = false);
+      await outside.do("ring", { on });
+    });
+    $("inviteBtn").addEventListener("click", () => {
+      $("inviteForm").hidden = false;
+      $("inviteMade").hidden = true;
+      try {
+        $("inviteFrom").value = $("inviteFrom").value || localStorage.getItem("clusterCall.from") || "";
+      } catch {}
+      $("inviteLabel").focus();
+    });
+    $("inviteCancel").addEventListener("click", () => ($("inviteForm").hidden = true));
+    $("inviteMake").addEventListener("click", makeInvite);
+    $("inviteLabel").addEventListener("keydown", (e) => e.key === "Enter" && makeInvite());
+    $("pairBtn").addEventListener("click", makePairing);
+    $("linkAdd").addEventListener("click", () => addLink($("linkText").value, ""));
+    $("linkText").addEventListener("keydown", (e) => e.key === "Enter" && addLink($("linkText").value, ""));
+    $("guestName").addEventListener("change", () => outside && outside.do("guest-name", { name: $("guestName").value.trim() }));
     if (!host) {
       if (onWebsite) askForDevice();
       else note("Cluster Call works in its app, or on hand-tracker.com in a browser on your Tailscale network.", true);
@@ -804,9 +1344,27 @@
     const hello = await host.hello();
     shown = !!hello.shown;
     me = hello.me;
+    // (calls outside Tailscale: the app's own connection, or this page's: an iPhone's, the website's)
+    if (OUT && !host.web) {
+      if (desktop && desktop.outside) outside = nativeOutside({ call: (a, b) => desktop.outside(device, a, b), onChange: (cb) => desktop.onOutside(cb) });
+      else if (phone && platform === "android") outside = nativeOutside({ call: (a, b) => phone.outside({ action: a, args: b }), onChange: (cb) => phone.addListener("outside", cb) });
+      else {
+        outside = pageOutside();
+        outside.start();
+        const h = hello.outside && hello.outside.home;
+        if (h && h.id && h.key && outside.status().mode !== "member") await outside.do("home", { id: h.id, key: h.key });
+      }
+      outside.onChange(() => showDevices());
+      if (outside.native) {
+        outsideStatus = await outside.do("status").catch(() => null);
+        if (!outsideStatus) outside = null; // (not in this app)
+      }
+    }
     $("me").textContent = host.web
       ? `${(me && me.name) || "This browser"}, through ${(hello.home && hello.home.name) || host.base.replace(/^https:\/\//, "")} · rings only while this page is open`
-      : me && me.name ? `This device: ${me.name}` : "This device isn't on Tailscale.";
+      : host.outsideOnly
+        ? "Through hand-tracker.com · rings only while this page is open"
+        : me && me.name ? `This device: ${me.name}` : "This device isn't on Tailscale: calls go through hand-tracker.com.";
     if (host.web) {
       const other = Object.assign(document.createElement("a"), { href: "#", textContent: " (through another device)" });
       other.onclick = (e) => {
@@ -828,10 +1386,32 @@
     navigator.mediaDevices.addEventListener("devicechange", () => fillDevices(true));
     showPreview();
     for (const s of hello.waiting || []) await onSignal(s).catch(() => {});
+    // (an invite link or a pairing link this page was opened with)
+    if (openedLink && outside) {
+      history.replaceState(null, "", location.pathname + location.search);
+      if (openedLink.kind === "pair") askToPair();
+      else await addLink(`#guest=${openedLink.home}.${openedLink.invite}.${openedLink.secret}`, "");
+    }
+    // (the website, neither a guest's nor paired: how to use it through one of your devices on Tailscale, too)
+    const st0 = outside && outside.status();
+    if (host.outsideOnly && !openedLink && st0 && st0.mode === "none" && !(st0.guestOf || []).length) askForDevice();
     await refresh();
     setInterval(() => {
       if (state.mode === "idle" && !document.hidden) refresh();
     }, 30000);
+  }
+
+  // (a pairing link opened in a browser: this browser named, then paired)
+  function askToPair() {
+    const box = $("pairHere");
+    box.hidden = false;
+    $("pairName").value = browserName();
+    $("pairGo").onclick = async () => {
+      $("pairGo").disabled = true;
+      const ok = await addLink(`#pair=${openedLink.home}.${openedLink.code}`, $("pairName").value.trim());
+      $("pairGo").disabled = false;
+      if (ok) box.hidden = true;
+    };
   }
 
   // (no device known to go through yet, on hand-tracker.com: its address asked for)
@@ -874,11 +1454,38 @@
       cameraOff,
       remote: call && call.remoteState ? { ...call.remoteState } : null,
       note: $("note").textContent,
-      devices: list.map((d) => ({ name: d.name, app: d.app, online: d.online, ...(d.to ? { web: true } : {}) })),
+      devices: list.map((d) => ({ name: d.name, app: d.app, online: d.online, ...(d.to ? { web: true } : {}), ...(d.outside ? { outside: d.outside } : {}), ...(d.owner ? { owner: d.owner } : {}) })),
       web: host && host.web ? { base: host.base, me: me && me.name } : null,
       connection: call && call.pc ? call.pc.connectionState : null,
       screen: screen ? { pip: screen.inPip(), full: screen.isFull(), pipButton: !$("pipBtn").hidden, fullButton: !$("fullBtn").hidden } : null,
+      outside: outside ? (() => {
+        const st = outside.status() || {};
+        return { mode: st.mode, home: st.home || null, state: st.state, why: st.why || st.error || "", ring: !!st.ring, people: (st.people || []).map((p) => ({ name: p.name, as: p.as, said: p.said })),
+          invites: (st.invites || []).map((i) => ({ id: i.id, label: i.label, from: i.from, online: i.online, link: i.link })),
+          paired: (st.paired || []).map((p) => ({ id: p.id, name: p.name, online: p.online })),
+          guestOf: (st.guestOf || []).map((g) => ({ from: g.from, state: g.state, available: g.available, why: g.why })), note: $("outsideNote").textContent, link: $("linkNote").textContent };
+      })() : null,
     }),
+    // (the checks: an outside action, as the page's buttons do it)
+    outside: (action, args) => (outside ? (action === "add-link" ? addLink(args.text, args.name || "") : outside.do(action, args)) : null),
+    call: (name) => {
+      const d = list.find((x) => x.name === name);
+      if (d) startCall(d);
+      return !!d;
+    },
+    callGuest: (label) => {
+      const st = outside && outside.status();
+      const inv = st && (st.invites || []).find((i) => i.label === label);
+      const here = inv && (st.people || []).find((p) => p.as === "guest" && p.invite === inv.id);
+      if (here) startCall({ name: label, address: here.address, outside: "guest", os: "guest" });
+      return !!here;
+    },
+    knock: (from) => {
+      const st = outside && outside.status();
+      const g = st && (st.guestOf || []).find((x) => !from || x.from === from);
+      if (g) knockCall(g);
+      return !!g;
+    },
     // What's coming in: video frames decoded, sound packets received (and how loud, 0-1).
     async received() {
       if (!call || !call.pc) return null;
@@ -904,6 +1511,8 @@
         transceivers: call.pc.getTransceivers().map((t) => ({ mid: t.mid, dir: t.direction, cur: t.currentDirection, send: t.sender.track ? `${t.sender.track.kind}:${t.sender.track.readyState}:${t.sender.track.enabled}:${t.sender.track.muted}` : null, recv: t.receiver.track ? `${t.receiver.track.kind}:${t.receiver.track.readyState}:${t.receiver.track.muted}` : null })),
         local: local ? local.getTracks().map((t) => `${t.kind}:${t.label}:${t.readyState}`) : null,
         remote: $("remote").srcObject ? $("remote").srcObject.getTracks().map((t) => `${t.kind}:${t.readyState}:${t.muted}`) : null,
+        sdp: call.pc.localDescription ? call.pc.localDescription.sdp : null,
+        remoteSdp: call.pc.remoteDescription ? call.pc.remoteDescription.sdp : null,
       };
     },
   };

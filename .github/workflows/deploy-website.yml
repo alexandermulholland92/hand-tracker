@@ -1,6 +1,9 @@
 # Publishes the website (https://hand-tracker.pages.dev) whenever main changes.
 # Needs one repository secret, CLOUDFLARE_API_TOKEN: a Cloudflare API token with the
 # "Cloudflare Pages: Edit" permission. Until it's added, the site is built but not published.
+# With "Workers Scripts: Edit" on it too, Cluster Call's meeting point (cloudflare/call, a Worker) is published first
+# and the site's Pages Function (cloudflare/site/functions) passes hand-tracker.com/call/... on to it; without that
+# permission the site is published as before, without the meeting point.
 name: Deploy website
 
 on:
@@ -36,15 +39,38 @@ jobs:
       # web page can't download GitHub's release files; the phone apps download them themselves)
       - run: node scripts/build-web.js --website "$RUNNER_TEMP/website-models"
 
+      # Cluster Call's meeting point for calls with devices outside Tailscale: a Worker with a Durable Object for each
+      # home (cloudflare/call/wrangler.toml; no address of its own). Its relay's key is two secrets the user adds to it in
+      # Cloudflare's dashboard (TURN_KEY_ID, TURN_KEY_API_TOKEN), never here.
+      - name: Publish Cluster Call's meeting point
+        id: meet
+        if: env.HAS_TOKEN == 'true'
+        continue-on-error: true
+        working-directory: cloudflare/call
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: a3a73b4057d3f3f35423cbd87752820b
+        run: npx --yes wrangler@4 deploy
+
       - name: Publish to Cloudflare Pages
         if: env.HAS_TOKEN == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: a3a73b4057d3f3f35423cbd87752820b
+          MEET: ${{ steps.meet.outcome }}
         # The project's production branch is named "hand tracker"; main.hand-tracker.pages.dev is kept current too.
+        # With the meeting point published: from cloudflare/site (its wrangler.toml: www/, and the Pages Function bound to
+        # the meeting point).
         run: |
-          npx --yes wrangler@4 pages deploy www --project-name hand-tracker --branch "hand tracker" --commit-hash "$GITHUB_SHA"
-          npx --yes wrangler@4 pages deploy www --project-name hand-tracker --branch main --commit-hash "$GITHUB_SHA"
+          if [ "$MEET" = "success" ]; then
+            cd cloudflare/site
+            npx --yes wrangler@4 pages deploy --project-name hand-tracker --branch "hand tracker" --commit-hash "$GITHUB_SHA"
+            npx --yes wrangler@4 pages deploy --project-name hand-tracker --branch main --commit-hash "$GITHUB_SHA"
+          else
+            echo "::warning::Cluster Call's meeting point wasn't published (the CLOUDFLARE_API_TOKEN secret needs the Workers Scripts: Edit permission too): the site is published without it."
+            npx --yes wrangler@4 pages deploy www --project-name hand-tracker --branch "hand tracker" --commit-hash "$GITHUB_SHA"
+            npx --yes wrangler@4 pages deploy www --project-name hand-tracker --branch main --commit-hash "$GITHUB_SHA"
+          fi
 
       - name: Explain the skipped publish
         if: env.HAS_TOKEN != 'true'

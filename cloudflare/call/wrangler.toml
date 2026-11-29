@@ -1,0 +1,19 @@
+# Cluster Call's meeting point (worker.js): published by .github/workflows/deploy-website.yml (npx wrangler deploy, from
+# this folder) before the website, whose Pages Function passes hand-tracker.com/call/... on here. No address of its own.
+name = "hand-tracker-call"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+workers_dev = false
+preview_urls = false
+
+[[durable_objects.bindings]]
+name = "HOMES"
+class_name = "CallHome"
+
+# (SQLite-backed: the only kind a Workers Free plan can have)
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CallHome"]
+
+# The relay's key (Cloudflare Realtime > TURN): secrets added in the dashboard (this Worker > Settings > Variables and
+# Secrets), never here: TURN_KEY_ID, TURN_KEY_API_TOKEN.
