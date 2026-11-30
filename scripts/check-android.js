@@ -733,7 +733,7 @@ async function run() {
     const opens = () => window.__fakeCapacitor.calls.filter((c) => c[0] === "phoneControl.openAccessibilitySettings").length;
     const opened0 = opens();
     $("selfAccess").click();
-    out.notice = { shown: !$("selfNotice").hidden, text: $("selfNotice").textContent.replace(/\s+/g, " ").trim(), openedFirst: opens() - opened0 };
+    out.notice = { shown: !$("selfNotice").hidden, text: $("selfNotice").textContent.replace(/\\s+/g, " ").trim(), openedFirst: opens() - opened0 };
     $("selfNoticeNo").click();
     out.notice.closed = $("selfNotice").hidden && opens() === opened0;
     $("selfAccess").click();
