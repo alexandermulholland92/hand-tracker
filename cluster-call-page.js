@@ -217,6 +217,21 @@
   let call = null; // { id, peer: { address, name, to?, outside?, pull? }, pc, dc, offer?, timer, started, remoteState, knock? }
   let local = null; // this app's camera and microphone while in a call (or showing its preview)
   let muted = false, cameraOff = false;
+  // Zoom, and how sharp each picture is (below): the steps your camera's zoom goes in, the most bits a second each picture
+  // may take (the connection's own estimate decides below that), your picture's Sharp / Smooth (remembered: Sharp to
+  // start), your camera's zoom in this call, your view of theirs.
+  const ZOOM_STEPS = [1, 1.5, 2, 3, 4];
+  const MAX_BITRATE = { sharp: 6000000, smooth: 4000000 };
+  let sendPref = (() => {
+    try {
+      return localStorage.getItem("clusterCall.send") === "smooth" ? "smooth" : "sharp";
+    } catch {
+      return "sharp";
+    }
+  })();
+  let sendMode = sendPref;
+  const mine = { level: 1, by: "", crop: null };
+  const view = { s: 1, x: 0, y: 0 };
 
   const note = (text, err = false) => {
     $("note").textContent = text || "";
@@ -851,6 +866,9 @@
       try {
         const m = JSON.parse(e.data);
         if (m.type === "state") showRemoteState(c, m);
+        if (m.type === "zoom") zoomAsked(c, m.level);
+        if (m.type === "zoom-reply") zoomReplied(c, !!m.ok);
+        if (m.type === "send-mode" && call === c) setSendMode(m.mode, false);
         // (hung up there: said over the call itself too, for when the other way doesn't get through)
         if (m.type === "hangup" && call === c) end(`${c.peer.name} hung up.`);
       } catch {}
@@ -859,13 +877,16 @@
   }
 
   function showRemoteState(c, s) {
-    c.remoteState = { muted: !!s.muted, camera: s.camera !== false };
-    $("remoteState").textContent = [c.remoteState.muted ? "🔇 muted" : "", c.remoteState.camera ? "" : "camera off"].filter(Boolean).join(" · ");
+    c.remoteState = { muted: !!s.muted, camera: s.camera !== false, ...(typeof s.zoom === "number" && Number.isFinite(s.zoom) ? { zoom: s.zoom } : {}),
+      ...(s.send === "sharp" || s.send === "smooth" ? { send: s.send } : {}) };
+    $("remoteState").textContent = [c.remoteState.muted ? "🔇 muted" : "", c.remoteState.camera ? "" : "camera off", c.remoteState.zoom > 1 ? `camera zoomed ${level(c.remoteState.zoom)}` : ""]
+      .filter(Boolean).join(" · ");
+    if (c === call) showPic();
   }
 
   function tellState() {
     if (!call) return;
-    const s = { type: "state", muted, camera: !cameraOff };
+    const s = { type: "state", muted, camera: !cameraOff, zoom: mine.level, send: sendMode };
     if (call.dc && call.dc.readyState === "open") call.dc.send(JSON.stringify(s));
   }
 
@@ -1106,6 +1127,10 @@
     clearTimeout(c.timer);
     muted = false;
     cameraOff = false;
+    mine.level = 1;
+    mine.by = "";
+    sendMode = sendPref;
+    resetView();
     $("self").srcObject = local;
     $("remoteName").textContent = c.peer.name;
     $("remoteState").textContent = "";
@@ -1115,6 +1140,9 @@
     setMode("in-call");
     watchCamera();
     showScreenButtons();
+    applySendMode(c);
+    tellState();
+    showPic();
     // (Android: the call goes small by itself as you leave the app, its buttons there)
     if (screen) screen.auto(true, { aspect: remoteAspect(), actions: callActions(), onAction: callAction });
     for (const t of local ? local.getVideoTracks() : []) if (t.readyState === "ended") recoverCamera(t);
@@ -1172,6 +1200,12 @@
       clearInterval(c.clock);
       if (c.pc) c.pc.close();
     }
+    stopCrop(false);
+    mine.level = 1;
+    mine.by = "";
+    resetView();
+    $("zoomAsk").hidden = true;
+    togglePic(false);
     stopMedia(local);
     local = null;
     if (rigUsed) {
@@ -1270,6 +1304,7 @@
   function setCameraOff(on) {
     cameraOff = on;
     if (local) for (const t of local.getVideoTracks()) t.enabled = !on;
+    if (mine.crop) mine.crop.out.enabled = !on;
     syncButtons();
     tellState();
     screenFollows();
@@ -1343,6 +1378,7 @@
       if (recovering && (!track || track.readyState !== "live")) throw new Error("not started");
     }
     if (track) track.enabled = !cameraOff;
+    await stopCrop(false); // (the last camera's cut picture: the new one's, below, zoomed as it was)
     for (const t of local.getVideoTracks()) {
       t.stop();
       local.removeTrack(t);
@@ -1352,6 +1388,303 @@
     $("self").srcObject = local;
     $("camera").value = id;
     watchCamera();
+    if (track && mine.level > 1) await setMyZoom(mine.level, mine.by);
+    applySendMode();
+  }
+
+  // ---------- Zoom, and how sharp each picture is ----------
+  // (the user, 2026-11-30: "can you add the ability to zoom in with cluster call, and try to clean up the connection it
+  // was pretty blurry"; their answers: all three zooms — your view of their picture, your own camera, and their camera
+  // from your side, which asks them first (Allow or Don't allow: "Ask each time", each call); and a Sharp / Smooth switch
+  // for each way, what you send and what you receive. The blurry calls were the ones outside Tailscale.)
+  // Each picture is sent with room to be sharp (more bits a second at most than the browser's own, and first in line on
+  // the network): Sharp keeps its size and detail when the connection or the sending device can't keep up (fewer pictures
+  // a second instead), Smooth keeps its pictures a second (less detail instead).
+  const level = (z) => `${Math.abs(z - Math.round(z)) < 0.01 ? Math.round(z) : z.toFixed(1)}×`;
+  const ZOOM_MAX = ZOOM_STEPS[ZOOM_STEPS.length - 1];
+  const nextStep = (z, up) => (up ? ZOOM_STEPS.find((x) => x > z + 0.01) || ZOOM_MAX : [...ZOOM_STEPS].reverse().find((x) => x < z - 0.01) || 1);
+  const press = (id, on) => {
+    $(id).classList.toggle("on", !!on);
+    $(id).setAttribute("aria-pressed", String(!!on));
+  };
+
+  // How this side's picture is sent: as its Sharp / Smooth says (a browser without some of this: the rest).
+  async function applySendMode(c = call) {
+    if (!c || !c.pc) return;
+    const sender = videoSender(c.pc);
+    if (!sender) return;
+    const sharp = sendMode === "sharp";
+    if (sender.track && "contentHint" in sender.track) sender.track.contentHint = sharp ? "detail" : "motion";
+    const set = async (all) => {
+      const p = sender.getParameters();
+      if (!p.encodings || !p.encodings.length) return;
+      for (const e of p.encodings) {
+        e.maxBitrate = MAX_BITRATE[sendMode];
+        if (all) Object.assign(e, { priority: "high", networkPriority: "high" });
+      }
+      if (all) p.degradationPreference = sharp ? "maintain-resolution" : "maintain-framerate";
+      await sender.setParameters(p);
+    };
+    try {
+      await set(true);
+    } catch {
+      await set(false).catch(() => {});
+    }
+  }
+  // Your picture's: yours (remembered on this device for your calls after this one too), or as the other side asked for
+  // it (this call only).
+  function setSendMode(mode, yours = true) {
+    if (mode !== "sharp" && mode !== "smooth") return;
+    sendMode = mode;
+    if (yours) {
+      sendPref = mode;
+      try {
+        localStorage.setItem("clusterCall.send", mode);
+      } catch {}
+    }
+    applySendMode();
+    tellState();
+    showPic();
+  }
+  // Their picture's: asked of their side, which sends it so (and says so).
+  function askTheirMode(mode) {
+    if (call && call.dc && call.dc.readyState === "open") call.dc.send(JSON.stringify({ type: "send-mode", mode }));
+  }
+
+  // Your camera's zoom, as the call sends it: the camera's own zoom where it has one (an iPhone's), else its picture's
+  // middle part cut out here and sent in place of the whole (the camera asked for a bigger picture meanwhile, so the part
+  // keeps its detail). by: "them" when the other side zoomed it.
+  const cameraTrack = () => (local ? local.getVideoTracks()[0] || null : null);
+  let cutOnly = false; // (the checks: the cut picture even where the camera has a zoom of its own, as Chromium's test camera has)
+  function nativeZoom(track) {
+    if (cutOnly) return null;
+    try {
+      const z = track && track.getCapabilities ? track.getCapabilities().zoom : null;
+      return z && typeof z.min === "number" && typeof z.max === "number" && z.max > z.min ? z : null;
+    } catch {
+      return null;
+    }
+  }
+  async function setMyZoom(z, by = "") {
+    if (!call || !local) return;
+    mine.level = Math.max(1, Math.min(ZOOM_MAX, Number(z) || 1));
+    mine.by = mine.level > 1 ? by : "";
+    const track = cameraTrack(), n = nativeZoom(track);
+    if (track && n) {
+      await stopCrop();
+      await track.applyConstraints({ advanced: [{ zoom: Math.min(n.max, n.min * mine.level) }] }).catch(() => {});
+    } else if (track && mine.level > 1) await startCrop(track);
+    else await stopCrop();
+    if (by === "them") $("callNote").textContent = mine.level > 1 ? `${call.peer.name} zoomed your camera to ${level(mine.level)} (Zoom & picture changes it).` : "";
+    tellState();
+    showPic();
+  }
+  async function startCrop(track) {
+    if (mine.crop && mine.crop.source === track) return;
+    await stopCrop(false);
+    const v = document.createElement("video");
+    v.muted = true;
+    v.playsInline = true;
+    v.setAttribute("aria-hidden", "true");
+    v.style.cssText = "position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none";
+    v.srcObject = new MediaStream([track]);
+    document.body.append(v);
+    v.play().catch(() => {});
+    const canvas = document.createElement("canvas");
+    canvas.width = 1280;
+    canvas.height = 720;
+    const g = canvas.getContext("2d");
+    const out = canvas.captureStream(30).getVideoTracks()[0];
+    out.enabled = !cameraOff;
+    const k = { source: track, v, out, alive: true, drawn: 0, timer: 0 };
+    mine.crop = k;
+    const draw = () => {
+      const vw = v.videoWidth, vh = v.videoHeight;
+      if (!k.alive || !vw || !vh) return;
+      const W = Math.min(vw, 1280), H = Math.round((W * vh) / vw);
+      if (canvas.width !== W || canvas.height !== H) {
+        canvas.width = W;
+        canvas.height = H;
+      }
+      const sw = vw / mine.level, sh = vh / mine.level;
+      g.drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, W, H);
+      k.drawn = performance.now();
+    };
+    // (each of the camera's pictures as it comes; and ten a second at least, as a window out of sight gets none of those)
+    const each = () => {
+      if (!k.alive) return;
+      draw();
+      v.requestVideoFrameCallback(each);
+    };
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(each);
+    k.timer = setInterval(() => performance.now() - k.drawn > 90 && draw(), 100);
+    track.applyConstraints({ width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } }).catch(() => {});
+    const sender = call && call.pc ? videoSender(call.pc) : null;
+    if (sender) await sender.replaceTrack(out).catch(() => {});
+    showSelf();
+    applySendMode();
+  }
+  // Back to the camera's own picture (back: its own size again, and its picture sent in place of the cut one).
+  async function stopCrop(back = true) {
+    const k = mine.crop;
+    if (!k) return;
+    mine.crop = null;
+    k.alive = false;
+    clearInterval(k.timer);
+    if (back && call && call.pc) {
+      const sender = videoSender(call.pc), track = cameraTrack();
+      if (sender && sender.track === k.out) await sender.replaceTrack(track && track.readyState === "live" ? track : null).catch(() => {});
+    }
+    k.out.stop();
+    k.v.srcObject = null;
+    k.v.remove();
+    if (back && k.source.readyState === "live") k.source.applyConstraints({ width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }).catch(() => {});
+    showSelf();
+    if (back) applySendMode();
+  }
+  // Your own picture beside theirs: what the call sends (its middle part, while it's cut so).
+  function showSelf() {
+    if (call && local) $("self").srcObject = mine.crop ? new MediaStream([mine.crop.out]) : local;
+  }
+
+  // Their camera, from your side: asked of them; once they allow it, for the rest of the call.
+  function zoomTheirs(up) {
+    const c = call;
+    if (!c || !c.dc || c.dc.readyState !== "open" || !c.remoteState || typeof c.remoteState.zoom !== "number") return;
+    const z = nextStep(c.remoteState.zoom, up);
+    if (Math.abs(z - c.remoteState.zoom) < 0.01) return;
+    c.dc.send(JSON.stringify({ type: "zoom", level: z }));
+    if (!c.theirZoomOk) $("callNote").textContent = `Asking ${c.peer.name} to let you zoom their camera…`;
+  }
+  // The other side asking to zoom your camera: Allow or Don't allow, asked each call.
+  function zoomAsked(c, z) {
+    if (c !== call || state.mode !== "in-call" || typeof z !== "number" || !Number.isFinite(z)) return;
+    if (c.zoomAllowed) return setMyZoom(z, "them");
+    c.zoomWanted = z;
+    $("zoomAskText").textContent = `${c.peer.name} wants to zoom your camera to ${level(Math.max(1, Math.min(ZOOM_MAX, z)))}.`;
+    $("zoomAsk").hidden = false;
+  }
+  function zoomAnswer(ok) {
+    const c = call;
+    $("zoomAsk").hidden = true;
+    if (!c || !c.dc || c.dc.readyState !== "open") return;
+    c.dc.send(JSON.stringify({ type: "zoom-reply", ok }));
+    if (!ok) return;
+    c.zoomAllowed = true;
+    setMyZoom(c.zoomWanted, "them");
+  }
+  function zoomReplied(c, ok) {
+    if (c !== call) return;
+    if (ok) {
+      c.theirZoomOk = true;
+      if (/to let you zoom/.test($("callNote").textContent)) $("callNote").textContent = "";
+    } else $("callNote").textContent = `${c.peer.name} didn't let you zoom their camera.`;
+  }
+
+  // The Zoom & picture panel as things are: their camera's zoom and picture as their side says (an app from before these
+  // says neither: those rows can't be used then), yours.
+  function showPic() {
+    if (!call) return;
+    const r = call.remoteState || {}, theirs = typeof r.zoom === "number";
+    $("theirZoom").textContent = theirs ? level(r.zoom) : "—";
+    $("theirOut").disabled = !theirs || r.zoom <= 1;
+    $("theirIn").disabled = !theirs || r.zoom >= ZOOM_MAX;
+    $("theirSharp").disabled = $("theirSmooth").disabled = !(r.send === "sharp" || r.send === "smooth");
+    press("theirSharp", r.send === "sharp");
+    press("theirSmooth", r.send === "smooth");
+    $("mineZoom").textContent = level(mine.level);
+    $("mineOut").disabled = mine.level <= 1;
+    $("mineIn").disabled = mine.level >= ZOOM_MAX;
+    press("mineSharp", sendMode === "sharp");
+    press("mineSmooth", sendMode === "smooth");
+  }
+  function togglePic(open = $("picPanel").hidden) {
+    $("picPanel").hidden = !open;
+    $("picBtn").setAttribute("aria-expanded", String(open));
+    $("picBtn").classList.toggle("on", open);
+    showPic();
+  }
+
+  // Your view of their picture: pinched, scrolled or dragged (double-tapped or double-clicked: zoomed in there, or back),
+  // only on this screen.
+  const viewBox = () => $("call").getBoundingClientRect();
+  function showView() {
+    $("remote").style.transform = view.s > 1 ? `translate(${view.x}px, ${view.y}px) scale(${view.s})` : "";
+    $("viewZoom").hidden = view.s <= 1;
+    $("viewZoom").textContent = `Your view ${level(view.s)} ✕`;
+  }
+  function resetView() {
+    view.s = 1;
+    view.x = view.y = 0;
+    showView();
+  }
+  // Zoomed to s about the point (x, y) of the call's area (which stays put); moved by (dx, dy). Always covering it.
+  function zoomView(s, x, y, dx = 0, dy = 0) {
+    const b = viewBox();
+    s = Math.max(1, Math.min(6, s));
+    if (s <= 1.001) return resetView();
+    view.x = x - (x - view.x) * (s / view.s) + dx;
+    view.y = y - (y - view.y) * (s / view.s) + dy;
+    view.s = s;
+    view.x = Math.min(0, Math.max(b.width * (1 - s), view.x));
+    view.y = Math.min(0, Math.max(b.height * (1 - s), view.y));
+    showView();
+  }
+  function wireView() {
+    const v = $("remote"), held = new Map();
+    let pinch = null, tap = null, moved = 0;
+    const at = (e) => {
+      const b = viewBox();
+      return { x: e.clientX - b.left, y: e.clientY - b.top };
+    };
+    const toggleAt = (p) => (view.s > 1 ? resetView() : zoomView(2.5, p.x, p.y));
+    v.addEventListener("wheel", (e) => {
+      if (state.mode !== "in-call") return;
+      e.preventDefault();
+      const p = at(e);
+      zoomView(view.s * Math.exp(-e.deltaY / 400), p.x, p.y);
+    }, { passive: false });
+    v.addEventListener("dblclick", (e) => state.mode === "in-call" && toggleAt(at(e)));
+    v.addEventListener("pointerdown", (e) => {
+      if (state.mode !== "in-call") return;
+      try {
+        v.setPointerCapture(e.pointerId);
+      } catch {}
+      held.set(e.pointerId, at(e));
+      moved = held.size > 1 ? 99 : 0;
+      if (held.size === 2) {
+        const [a, b] = [...held.values()];
+        pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), s: view.s, m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+      }
+    });
+    v.addEventListener("pointermove", (e) => {
+      const was = held.get(e.pointerId);
+      if (!was) return;
+      const p = at(e);
+      held.set(e.pointerId, p);
+      moved += Math.abs(p.x - was.x) + Math.abs(p.y - was.y);
+      if (held.size >= 2 && pinch) {
+        const [a, b] = [...held.values()];
+        const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        zoomView((pinch.s * Math.hypot(a.x - b.x, a.y - b.y)) / Math.max(pinch.d, 1), m.x, m.y, m.x - pinch.m.x, m.y - pinch.m.y);
+        pinch.m = m;
+      } else if (held.size === 1 && view.s > 1) zoomView(view.s, 0, 0, p.x - was.x, p.y - was.y);
+    });
+    const up = (e) => {
+      if (!held.has(e.pointerId)) return;
+      const p = held.get(e.pointerId);
+      held.delete(e.pointerId);
+      if (held.size < 2) pinch = null;
+      // (a finger's double tap: a mouse has its double click)
+      if (e.type !== "pointerup" || e.pointerType === "mouse" || moved > 12 || held.size) return;
+      const now = performance.now();
+      if (tap && now - tap.t < 350 && Math.hypot(p.x - tap.x, p.y - tap.y) < 40) {
+        tap = null;
+        toggleAt(p);
+      } else tap = { t: now, x: p.x, y: p.y };
+    };
+    v.addEventListener("pointerup", up);
+    v.addEventListener("pointercancel", up);
   }
 
   // ---------- Start ----------
@@ -1364,6 +1697,19 @@
     $("mute").addEventListener("click", () => setMuted(!muted));
     $("cameraOff").addEventListener("click", () => setCameraOff(!cameraOff));
     $("callCamera").addEventListener("change", () => switchCamera($("callCamera").value));
+    $("picBtn").addEventListener("click", () => togglePic());
+    $("mineIn").addEventListener("click", () => setMyZoom(nextStep(mine.level, true)));
+    $("mineOut").addEventListener("click", () => setMyZoom(nextStep(mine.level, false)));
+    $("theirIn").addEventListener("click", () => zoomTheirs(true));
+    $("theirOut").addEventListener("click", () => zoomTheirs(false));
+    $("mineSharp").addEventListener("click", () => setSendMode("sharp"));
+    $("mineSmooth").addEventListener("click", () => setSendMode("smooth"));
+    $("theirSharp").addEventListener("click", () => askTheirMode("sharp"));
+    $("theirSmooth").addEventListener("click", () => askTheirMode("smooth"));
+    $("zoomAllow").addEventListener("click", () => zoomAnswer(true));
+    $("zoomDeny").addEventListener("click", () => zoomAnswer(false));
+    $("viewZoom").addEventListener("click", resetView);
+    wireView();
     if (screen) {
       $("fullBtn").addEventListener("click", toggleFull);
       $("pipBtn").addEventListener("click", startPip);
@@ -1615,6 +1961,25 @@
       return out;
     },
     // (what's set up, when something doesn't come)
+    // (zoom and how sharp: your view of their picture; your camera's zoom and how it's done; your picture as it's sent)
+    view: () => ({ s: view.s, x: view.x, y: view.y, transform: $("remote").style.transform }),
+    zoom: () => {
+      const t = cameraTrack(), own = nativeZoom(t);
+      let now = null;
+      try {
+        now = own && t.getSettings ? t.getSettings().zoom : null;
+      } catch {}
+      return { level: mine.level, by: mine.by, sending: mine.crop ? "cut" : "camera", asked: !$("zoomAsk").hidden, askText: $("zoomAskText").textContent,
+        selfCut: !!(mine.crop && $("self").srcObject && $("self").srcObject.getVideoTracks()[0] === mine.crop.out), own: own ? { min: own.min, max: own.max, now } : null };
+    },
+    cutOnly: (on) => (cutOnly = !!on),
+    sending() {
+      const sender = call && call.pc ? videoSender(call.pc) : null;
+      if (!sender) return null;
+      const p = sender.getParameters(), e = (p.encodings || [])[0] || {};
+      return { mode: sendMode, pref: sendPref, degradation: p.degradationPreference || null, maxBitrate: e.maxBitrate || null, hint: sender.track ? sender.track.contentHint : null,
+        cut: !!(mine.crop && sender.track === mine.crop.out) };
+    },
     debug() {
       if (!call || !call.pc) return null;
       return {

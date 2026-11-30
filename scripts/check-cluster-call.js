@@ -4,7 +4,7 @@
  * microphone:  npm run check:cluster-call
  * Checked: each lists the other, ready for calls; a call rings the other; declined; not answered in time (missed);
  * answered: both in the call, each receiving the other's pictures and sound; mute and camera off shown on the other
- * side; the camera switched off and back mid-call; a third device calling one in a call: busy; hung up: both back,
+ * side; zoom (your view, your camera, theirs asked first) and each way's Sharp / Smooth; the camera switched off and back mid-call; a third device calling one in a call: busy; hung up: both back,
  * their cameras let go; a page in a hidden window (as at login, waiting) never opens a camera; the service refuses a
  * web page, and anything but its own devices.
  * Outside Tailscale (2026-11-29), through a stand-in for the meeting point on hand-tracker.com (fake-meet.js, the same
@@ -296,6 +296,139 @@ app.whenReady().then(async () => {
       return b.remote && !b.remote.muted && b.remote.camera ? b : null;
     });
     check("...and back on: Pi shows that too", !!back, await st(B));
+
+    // Zoom, and how sharp each picture is (the user, 2026-11-30: "can you add the ability to zoom in with cluster call, and
+    // try to clean up the connection it was pretty blurry"; all three zooms, their camera's asked first each call; a
+    // Sharp / Smooth switch each way).
+    const sent0 = { a: await A("window.__clusterCall.sending()"), b: await B("window.__clusterCall.sending()") };
+    check("Each picture is sent with room to be sharp: Sharp to start (its detail kept when the connection's slow), up to 6 Mb/s",
+      ["a", "b"].every((k) => sent0[k] && sent0[k].mode === "sharp" && sent0[k].degradation === "maintain-resolution" && sent0[k].maxBitrate === 6000000 && sent0[k].hint === "detail"), sent0);
+    await A(`document.getElementById("picBtn").click(); document.getElementById("mineSmooth").click(); true`);
+    const smooth = await until(async () => {
+      const a = await A("window.__clusterCall.sending()"), b = await st(B);
+      return a && a.degradation === "maintain-framerate" && a.hint === "motion" && a.maxBitrate === 4000000 && b.remote && b.remote.send === "smooth" ? { a, b: b.remote } : null;
+    });
+    const piSees = await B(`(() => { document.getElementById("picBtn").click(); return { smooth: document.getElementById("theirSmooth").getAttribute("aria-pressed"), sharp: document.getElementById("theirSharp").getAttribute("aria-pressed") }; })()`);
+    await B(`document.getElementById("theirSharp").click(); true`);
+    const askedSharp = await until(async () => {
+      const a = await A("window.__clusterCall.sending()");
+      return a && a.degradation === "maintain-resolution" && a.mode === "sharp" && a.pref === "smooth" ? a : null;
+    });
+    const deskMode = await A(`({ sharp: document.getElementById("mineSharp").getAttribute("aria-pressed"), kept: localStorage.getItem("clusterCall.send") })`);
+    check("Sharp / Smooth each way: Desk sets its own picture Smooth (Pi sees it so); Pi asks for Desk's picture Sharp and gets it, Desk's own choice for its next calls staying Smooth",
+      !!smooth && piSees.smooth === "true" && piSees.sharp === "false" && !!askedSharp && deskMode.sharp === "true" && deskMode.kept === "smooth", { smooth, piSees, askedSharp, deskMode });
+    await A(`document.getElementById("mineSharp").click(); true`); // (Sharp again, as it starts)
+
+    // Zoom what you see: only on that screen.
+    const viewZoom = await A(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const v = document.getElementById("remote"), r = document.getElementById("call").getBoundingClientRect();
+      v.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, clientX: r.left + r.width * 0.75, clientY: r.top + r.height * 0.25, bubbles: true, cancelable: true }));
+      await sleep(100);
+      const scrolled = window.__clusterCall.view(), chip = !document.getElementById("viewZoom").hidden;
+      v.dispatchEvent(new MouseEvent("dblclick", { clientX: r.left + 20, clientY: r.top + 20, bubbles: true }));
+      await sleep(100);
+      const back = window.__clusterCall.view();
+      const pe = (type, id, x, y) => v.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: "touch", isPrimary: id === 11, clientX: r.left + x, clientY: r.top + y, bubbles: true }));
+      pe("pointerdown", 11, 400, 300); pe("pointerdown", 12, 500, 300);
+      pe("pointermove", 11, 300, 300); pe("pointermove", 12, 600, 300);
+      pe("pointerup", 11, 300, 300); pe("pointerup", 12, 600, 300);
+      await sleep(100);
+      const pinched = window.__clusterCall.view();
+      pe("pointerdown", 13, 200, 200); pe("pointerup", 13, 200, 200);
+      await sleep(120);
+      pe("pointerdown", 14, 203, 201); pe("pointerup", 14, 203, 201);
+      await sleep(100);
+      return { scrolled, chip, back, pinched, tapped: window.__clusterCall.view(), chipAfter: !document.getElementById("viewZoom").hidden };
+    })()`);
+    check("Zoom what you see: scrolled on Pi's picture, Desk's view zooms in there; double-clicked, back; pinched (two fingers), zoomed; double-tapped, back (only on Desk's screen)",
+      viewZoom.scrolled.s > 2.5 && viewZoom.scrolled.x < 0 && viewZoom.scrolled.y < 0 && viewZoom.chip && viewZoom.back.s === 1 && viewZoom.back.transform === "" &&
+        Math.abs(viewZoom.pinched.s - 3) < 0.05 && viewZoom.tapped.s === 1 && !viewZoom.chipAfter && (await st(B)).remote.zoom === 1, viewZoom);
+
+    // Your own camera zoomed: what it sends. Chromium's test camera has a zoom of its own (as an iPhone's has): that's used;
+    // then, as a camera without one, its picture's middle cut out here and sent in place of the whole.
+    const zoomMine = async (up, want) => {
+      await A(`document.getElementById("${up ? "mineIn" : "mineOut"}").click(); true`);
+      return until(async () => (await A("window.__clusterCall.zoom()")).level === want, 5000);
+    };
+    await zoomMine(true, 1.5);
+    await zoomMine(true, 2);
+    const ownZoom = await until(async () => {
+      const a = await A("window.__clusterCall.zoom()"), b = await st(B);
+      return a.level === 2 && a.sending === "camera" && a.own && a.own.now === a.own.min * 2 && b.remote && b.remote.zoom === 2 ? { a, b: b.remote } : null;
+    });
+    const piShows = await B(`document.getElementById("theirZoom").textContent + " | " + document.getElementById("remoteState").textContent`);
+    await zoomMine(false, 1.5);
+    await zoomMine(false, 1);
+    const ownBack = await until(async () => {
+      const a = await A("window.__clusterCall.zoom()");
+      return a.own && a.own.now === a.own.min ? a : null;
+    });
+    check("Zoom your own camera: its own zoom where it has one (Chromium's test camera has, as an iPhone's), 2× and back; Pi sees it zoomed",
+      !!ownZoom && /^2× \| .*camera zoomed 2×/.test(piShows) && !!ownBack, { ownZoom, piShows, ownBack: ownBack || await A("window.__clusterCall.zoom()") });
+    await A("window.__clusterCall.cutOnly(true)");
+    const framesBefore = (await B("window.__clusterCall.received()")).frames;
+    await zoomMine(true, 1.5);
+    await zoomMine(true, 2);
+    const mineZoomed = await until(async () => {
+      const a = await A("window.__clusterCall.zoom()"), sent = await A("window.__clusterCall.sending()"), b = await st(B);
+      return a.level === 2 && a.sending === "cut" && a.selfCut && sent.cut && sent.hint === "detail" && b.remote && b.remote.zoom === 2 ? { a, sent, b: b.remote } : null;
+    });
+    const stillComing = await until(async () => {
+      const r = await B("window.__clusterCall.received()");
+      return r && r.frames > framesBefore + 20 ? r : null;
+    }, 10000);
+    check("...a camera without one: its picture's middle cut out here and sent (shown on Desk's side too), Pi's pictures still coming",
+      !!mineZoomed && !!stillComing, { mineZoomed: mineZoomed || { a: await A("window.__clusterCall.zoom()"), sent: await A("window.__clusterCall.sending()") }, stillComing });
+    await zoomMine(false, 1.5);
+    await zoomMine(false, 1);
+    const mineBack = await until(async () => {
+      const a = await A("window.__clusterCall.zoom()"), sent = await A("window.__clusterCall.sending()");
+      return a.level === 1 && a.sending === "camera" && !sent.cut ? { a, sent } : null;
+    });
+    await A("window.__clusterCall.cutOnly(false)");
+    check("...and back to 1×: the camera's own picture sent again", !!mineBack, mineBack || await A("window.__clusterCall.zoom()"));
+
+    // Their camera from yours: they're asked first, each call.
+    await until(async () => (await st(B)).remote.zoom === 1);
+    await B(`document.getElementById("theirIn").click(); true`);
+    const askedDesk = await until(async () => {
+      const z = await A("window.__clusterCall.zoom()");
+      return z.asked ? z : null;
+    });
+    const askingNote = await B(`document.getElementById("callNote").textContent`);
+    await A(`document.getElementById("zoomDeny").click(); true`);
+    const denied = await until(async () => /didn't let you zoom/.test(await B(`document.getElementById("callNote").textContent`)));
+    const stillOne = await A("window.__clusterCall.zoom()");
+    check("Zoom their camera from yours: Pi asks to zoom Desk's, Desk is asked first; Don't allow: Pi is told, nothing zoomed",
+      !!askedDesk && /Pi wants to zoom your camera to 1\.5×/.test(askedDesk.askText) && /Asking Desk/.test(askingNote) && !!denied && stillOne.level === 1 && !stillOne.asked,
+      { askedDesk, askingNote, denied, stillOne });
+    await B(`document.getElementById("theirIn").click(); true`);
+    const askedAgain = await until(async () => (await A("window.__clusterCall.zoom()")).asked);
+    await A(`document.getElementById("zoomAllow").click(); true`);
+    const allowed = await until(async () => {
+      const a = await A("window.__clusterCall.zoom()"), b = await st(B);
+      return a.level === 1.5 && a.by === "them" && b.remote && b.remote.zoom === 1.5 ? { a, b: b.remote } : null;
+    });
+    await B(`document.getElementById("theirIn").click(); true`);
+    const noAsk = await until(async () => {
+      const a = await A("window.__clusterCall.zoom()");
+      return a.level === 2 && !a.asked ? a : null;
+    });
+    const deskNote = await A(`document.getElementById("callNote").textContent`);
+    check("...asked again and allowed: Desk's camera zooms as Pi asks, not asked again this call; Desk told who zoomed it",
+      !!askedAgain && !!allowed && !!noAsk && /Pi zoomed your camera to 2×/.test(deskNote), { askedAgain, allowed, noAsk, deskNote });
+    await until(async () => (await st(B)).remote.zoom === 2);
+    await B(`document.getElementById("theirOut").click(); true`);
+    await until(async () => (await st(B)).remote.zoom === 1.5);
+    await B(`document.getElementById("theirOut").click(); true`);
+    const theirsBack = await until(async () => {
+      const a = await A("window.__clusterCall.zoom()");
+      return a.level === 1 && a.sending === "camera" && !(await A(`document.getElementById("callNote").textContent`)) ? a : null;
+    });
+    check("...and Pi sets it back to 1×", !!theirsBack, await A("window.__clusterCall.zoom()"));
+    await A(`document.getElementById("picBtn").click(); true`);
+    await B(`document.getElementById("picBtn").click(); true`);
 
     // The camera switched to none and back mid-call: its pictures come again.
     const before = await B("window.__clusterCall.received()");

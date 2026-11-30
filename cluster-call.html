@@ -65,7 +65,7 @@
   .overlay .row { display: flex; gap: 14px; }
   .overlay button { font-size: 16px; padding: 10px 22px; border-radius: 22px; }
   #call { position: fixed; inset: 0; background: #000; z-index: 5; color: #fff; } /* (over the other side's picture: light, in every look) */
-  #remote { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #remote { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; touch-action: none; transform-origin: 0 0; }
   #self {
     position: absolute; right: 16px; top: 16px; width: 22%; max-width: 260px; aspect-ratio: 4 / 3; object-fit: cover;
     border-radius: 10px; border: 1px solid var(--border); transform: scaleX(-1); background: #111;
@@ -79,11 +79,28 @@
   }
   #callTime { font-variant-numeric: tabular-nums; opacity: 0.7; min-width: 44px; }
   #callNote { position: absolute; left: 16px; bottom: 84px; }
+  /* Zoom & picture (cluster-call-page.js): your view of their picture zoomed (its button sets it back), their camera's and
+     yours, and each picture's Sharp / Smooth; the other side asking to zoom your camera */
+  #viewZoom { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); border-radius: 14px; padding: 4px 12px; font-size: 12px; }
+  .pic-panel {
+    position: absolute; left: 50%; bottom: 86px; transform: translateX(-50%); width: min(430px, calc(100vw - 32px)); display: grid; gap: 8px;
+    background: rgba(18, 20, 26, 0.86); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); padding: 12px 14px; border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.12); z-index: 2;
+  }
+  .pic-row { display: flex; align-items: center; gap: 8px; }
+  .pic-row > span:first-child { flex: 1; }
+  .pic-row .level { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
+  .pic-panel .sub { opacity: 0.7; line-height: 1.4; }
+  .ask {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: grid; gap: 12px; justify-items: center; text-align: center;
+    width: min(380px, calc(100vw - 32px)); background: rgba(18, 20, 26, 0.92); padding: 16px 18px; border-radius: 16px; border: 1px solid rgba(255, 255, 255, 0.14); z-index: 3;
+  }
+  .ask .row { display: flex; gap: 10px; }
   /* Picture-in-picture on Android: the whole app small over other apps (screen-modes.js), only the other side's picture */
   html.pip body { padding: 0; }
   /* (Appearance: the look, at the foot of the page) */
   .app-foot { margin: 22px 0 6px; padding-top: 12px; border-top: 1px solid var(--border-soft); font-size: 12px; color: var(--text-dim); }
-  html.pip #call .bar, html.pip #self, html.pip #remoteName, html.pip #remoteState, html.pip #callNote { display: none !important; }
+  html.pip #call .bar, html.pip #self, html.pip #remoteName, html.pip #remoteState, html.pip #callNote, html.pip #picPanel, html.pip #viewZoom { display: none !important; }
   /* In Cluster's Call tab (a frame of its page): Cluster's own title and Appearance setting, not these */
   html.embedded body { padding: 4px 2px 12px; background: transparent; }
   html.embedded header h1, html.embedded .app-foot { display: none; }
@@ -170,11 +187,25 @@
   <div id="remoteState"></div>
   <video id="self" autoplay muted playsinline></video>
   <div id="callNote" class="note"></div>
+  <button id="viewZoom" hidden title="Your view of their picture is zoomed in (pinch, scroll or double-tap on it): this sets it back">1×</button>
+  <div id="zoomAsk" class="ask" hidden>
+    <div id="zoomAskText"></div>
+    <div class="row"><button class="go" id="zoomAllow">Allow</button><button id="zoomDeny">Don't allow</button></div>
+    <div class="sub">Allowed, they can zoom it for the rest of this call. You can set it back under Zoom &amp; picture.</div>
+  </div>
+  <div id="picPanel" class="pic-panel" hidden>
+    <div class="pic-row"><span>Their camera</span><button id="theirOut" title="Zoom their camera out">−</button><span class="level" id="theirZoom">1×</span><button id="theirIn" title="Zoom their camera in (they're asked first, each call)">+</button></div>
+    <div class="pic-row"><span>Your camera</span><button id="mineOut" title="Zoom your camera out">−</button><span class="level" id="mineZoom">1×</span><button id="mineIn" title="Zoom your camera in: they see it closer">+</button></div>
+    <div class="pic-row"><span>Their picture</span><button id="theirSharp" aria-pressed="false" title="Their picture keeps its detail when the connection's slow (fewer pictures a second)">Sharp</button><button id="theirSmooth" aria-pressed="false" title="Their picture keeps moving smoothly when the connection's slow (less detail)">Smooth</button></div>
+    <div class="pic-row"><span>Your picture</span><button id="mineSharp" aria-pressed="false" title="Your picture keeps its detail when the connection's slow (fewer pictures a second)">Sharp</button><button id="mineSmooth" aria-pressed="false" title="Your picture keeps moving smoothly when the connection's slow (less detail)">Smooth</button></div>
+    <div class="sub">Pinch, scroll or double-tap on their picture to zoom what you see (only on your screen). Zooming a camera zooms the picture it sends, sharper than zooming what you see; zooming theirs asks them first. Sharp keeps a picture's detail when the connection is slow, with fewer pictures a second; Smooth keeps it moving, with less detail.</div>
+  </div>
   <div class="bar">
     <span id="callTime">0:00</span>
     <button id="mute" aria-pressed="false">Mute</button>
     <button id="cameraOff" aria-pressed="false">Camera off</button>
     <select id="callCamera" title="The camera this call sends"></select>
+    <button id="picBtn" aria-expanded="false" title="Zoom (their camera, yours, or just what you see) and how sharp each picture is">Zoom &amp; picture</button>
     <button id="fullBtn" hidden title="The call over the whole screen">Full screen</button>
     <button id="pipBtn" hidden title="The call in a small window over your other apps, going on while you use them">Picture in picture</button>
     <button class="stop" id="hangup">Hang up</button>
