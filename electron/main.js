@@ -317,7 +317,10 @@ function createWindow(page = "index.html", size = { width: 1320, height: 940 }, 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (isAppUrl(url)) {
       const target = new URL(url).pathname.replace(/^\//, "");
-      if (PAGES.has(target)) createWindow(target, PAGES.get(target));
+      // (Hand Tracker's links at the top: its Cluster Call window, and Cluster in a window of its own — one of each)
+      if (target === "cluster-call.html" && APP.kind === "full" && clusterCall) clusterCall.showWindow();
+      else if (target === "cluster.html" && APP.kind === "full") showClusterWindow();
+      else if (PAGES.has(target)) createWindow(target, PAGES.get(target));
     } else if (/^https?:\/\//.test(url)) {
       shell.openExternal(url);
     }
@@ -467,10 +470,13 @@ async function ourApps() {
 }
 
 // ---------- Cluster (its own app): the Pis running Cluster's service (cluster.js) ----------
-if (APP.kind === "cluster") {
+// Hand Tracker opens it too, in a window of its own (the user, 2026-11-29: "have a cluster section there as well", at
+// the top beside Recording Converter and Remote Recording): the same list of devices as Cluster's, from its file.
+if (APP.kind === "cluster" || APP.kind === "full") {
   const { Cluster } = require("./cluster");
   let cluster = null;
-  const theCluster = () => cluster || (cluster = new Cluster({ file: path.join(app.getPath("userData"), "cluster-pis.json") }));
+  const pisFile = () => (APP.kind === "cluster" ? path.join(app.getPath("userData"), "cluster-pis.json") : path.join(app.getPath("appData"), "Cluster", "cluster-pis.json"));
+  const theCluster = () => cluster || (cluster = new Cluster({ file: pisFile() }));
   handle("cluster:list", () => theCluster().list());
   handle("cluster:settings", (_e, change) => theCluster().settings(change));
   handle("cluster:action", (_e, what) => theCluster().action(what));
@@ -1708,7 +1714,12 @@ function registerRemoteIpc() {
   handle("remote:edit-take", (event, { id, details } = {}) => remoteRecord.editTake(String(id || ""), cleanDetails(details) || cleanDetails({})));
   remoteRecord.on("takes", (x) => toWindow("remote:takes-changed", x));
   handle("remote:settings", () => ({ standby: remoteStandby, folder: remoteFolder(), autostart: { available: autostart.available(), on: autostart.get() } }));
-  handle("remote:set-autostart", (event, on) => autostart.set(!!on));
+  // (Hand Tracker's calls: opened at login with only them while Ring when closed is on, the rig's opening turned off)
+  handle("remote:set-autostart", (event, on) => {
+    const r = autostart.set(!!on);
+    if (clusterCall && clusterCall.rigLogin && clusterCall.rigLogin(!!on)) autostart.set(true);
+    return r;
+  });
   // The remote recording page in this app (remote-client.html?rig=…, opened from remote.html)
   // reaches another computer's Hand Tracker through here.
   handle("rig:request", (event, opts) => rigRequest(opts));
@@ -2385,15 +2396,27 @@ function registerIpc() {
   });
 }
 
-// ---------- Cluster Call (its own app): calls between your own devices over Tailscale (cluster-call-page.js) ----------
+// ---------- Cluster Call (its own app, and Cluster's Call tab): calls between your own devices (cluster-call-page.js) ----------
 // Its service (electron/cluster-call.js) passes each call's signals to the page; a call coming in brings the window
 // up, with a notification. With "Ring when closed" (on unless turned off) the app stays open in the background when
 // its window is closed, and opens at login with its window hidden, so a call rings any time.
-// HT_CLUSTER_CALL_SIM (the checks): several devices on this computer, [{ name, port }], each page saying which it is.
+// Cluster has all of it in its Call tab (the user, 2026-11-29: "put a call tab in cluster"; Cluster when closed "On,
+// like Cluster Call"): cluster-call.html in a frame of its page. With both apps on a computer, the one that should
+// takes its calls (electron/call-host.js: "Whichever is open", Cluster Call if both are); the other's page points to it.
+// HT_CLUSTER_CALL_SIM (the checks): several devices on this computer, [{ name, port }], each page saying which it is;
+// HT_CALL_HOST (the checks): { ports, keyFile } for the two apps' talk about which takes the first device's calls.
+// Hand Tracker has all of it too, in a window of its own opened from the top of its page (the user: "have cluster call
+// as a tab in hand tracker", "next to recording converter and remote recording on top"; and "like Cluster Call" when
+// closed): that window made hidden as the app starts, so a call rings in it. Closed, Hand Tracker starts again with
+// only calls (--calls-only: its camera page and everything it ran let go of), in the tray; opened at login the same
+// way, unless its opening at login is the camera rig's (Remote Recording's switch, as on the Pis: no flag saved).
+const CALLS = APP.kind === "clustercall" || APP.kind === "cluster" || APP.kind === "full";
+const callsOnly = APP.kind === "full" && process.argv.includes("--calls-only");
 let clusterCall = null;
-if (APP.kind === "clustercall") {
+if (CALLS) {
   const { Notification } = require("electron");
   const { createClusterCall, createRig } = require("./cluster-call");
+  const { createCallHost } = require("./call-host");
   let sim = null;
   try {
     sim = process.env.HT_CLUSTER_CALL_SIM ? JSON.parse(process.env.HT_CLUSTER_CALL_SIM) : null;
@@ -2413,11 +2436,35 @@ if (APP.kind === "clustercall") {
     if (wc && !wc.isDestroyed()) wc.send("call:signal", signal);
     else waiting.set(i, [...(waiting.get(i) || []), signal].slice(-20));
   };
+  // Hand Tracker's Cluster Call window: made hidden (so a call rings in it), shown by the link at the top of its page or
+  // a call coming in; closed, only hidden.
+  let callWin = null;
+  const callWindow = () => {
+    if (APP.kind !== "full") return mainWindow;
+    if (callWin && !callWin.isDestroyed()) return callWin;
+    callWin = createWindow("cluster-call.html", APPS.clustercall.size, false);
+    callWin.on("close", (e) => {
+      if (!clusterCall.quitting) {
+        e.preventDefault();
+        callWin.hide();
+      }
+    });
+    callWin.on("closed", () => (callWin = null));
+    for (const ev of ["show", "hide", "minimize", "restore"]) callWin.on(ev, () => clusterCall.host && clusterCall.host.look());
+    return callWin;
+  };
+  const bringUp = (win) => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    if (!win.isVisible()) win.show();
+    win.focus();
+  };
+  // (in Cluster, its page then shows its Call tab: told by the call's own page, cluster-call-page.js)
   const comeUp = (i, signal) => {
-    if (i !== 0 || !["offer", "join", "knock"].includes(signal.kind) || !mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    if (!mainWindow.isVisible()) mainWindow.show();
-    mainWindow.focus();
+    if (i !== 0 || !["offer", "join", "knock"].includes(signal.kind)) return;
+    const win = callWindow();
+    if (!win) return;
+    bringUp(win);
     if (!sim && Notification.isSupported()) new Notification({ title: `${signal.from.name}${signal.kind === "knock" ? " (a guest)" : ""} is calling`, body: APP.name, silent: true }).show();
   };
   // (when simulated, an "external" device is one running elsewhere, a phone's service say: a peer, not served here)
@@ -2430,7 +2477,22 @@ if (APP.kind === "clustercall") {
   } catch {}
   // Outside Tailscale: each device's links to the meeting point on hand-tracker.com, what they keep in its own file
   // (when simulated: HT_CLUSTER_CALL_MEET's stand-in, scripts/fake-meet.js, and a file for each simulated device).
-  const outsideFile = (i) => path.join(app.getPath("userData"), sim ? `cluster-call-outside-${i}.json` : "cluster-call-outside.json");
+  // Cluster Call's file, in Cluster too: this computer is the same one of your devices there in either app (only the one
+  // taking its calls connects, and writes it). (When simulated with HT_CALL_HOST: HT_CALL_HOST's own folder.)
+  let hostSim = null;
+  try {
+    hostSim = process.env.HT_CALL_HOST ? JSON.parse(process.env.HT_CALL_HOST) : null;
+  } catch {}
+  const outsideFile = (i) =>
+    sim && !(hostSim && i === 0)
+      ? path.join(app.getPath("userData"), `cluster-call-outside-${i}.json`)
+      : hostSim
+        ? path.join(hostSim.dir, "cluster-call-outside.json")
+        // (run from the source folder — the checks, say — its own, as its key is: never the installed apps' place on
+        // hand-tracker.com)
+        : !app.isPackaged
+          ? path.join(app.getPath("userData"), "cluster-call-outside.json")
+          : path.join(app.getPath("appData"), "Cluster Call", "cluster-call-outside.json");
   const outsideStore = (i) => ({
     get: () => {
       try {
@@ -2441,6 +2503,7 @@ if (APP.kind === "clustercall") {
     },
     set: (s) => {
       try {
+        fs.mkdirSync(path.dirname(outsideFile(i)), { recursive: true });
         fs.writeFileSync(outsideFile(i), JSON.stringify(s, null, 1), { mode: 0o600 });
       } catch {}
     },
@@ -2450,6 +2513,7 @@ if (APP.kind === "clustercall") {
     createClusterCall({
       name: d.name || "",
       version: app.getVersion(),
+      appName: APP.name,
       web: sim ? (i === 0 ? simWeb : null) : { dir: path.join(app.getPath("userData"), "web") },
       // (when simulated, owners: the other simulated devices that are someone else's, from this one's side, by port)
       sim: sim ? { name: d.name, port: d.port, owners: d.owners || {}, peers: sim.filter((p) => p !== d).map((p) => ({ name: p.name, address: `127.0.0.1:${p.port}`, ...((d.owners || {})[p.port] ? { owner: d.owners[p.port] } : {}) })) } : null,
@@ -2476,35 +2540,96 @@ if (APP.kind === "clustercall") {
       },
     }));
   let started = null, startError = "";
+  const portTaken = () => `Something else on this computer already uses port ${services[0].port()}, so calls can't come in.`;
+  // This computer's calls (the first device's): taken only while this app should have them (electron/call-host.js).
+  const inCall = new Map(); // (a page's call going on, or ringing: told by it)
+  let callHost = null;
+  if (!sim || hostSim) {
+    callHost = createCallHost({
+      kind: APP.kind,
+      // (run from the source folder — the checks, say — a key of its own: it never asks the installed apps to let go)
+      ...(hostSim ? { ports: hostSim.ports, keyFile: hostSim.keyFile } : !app.isPackaged ? { keyFile: path.join(app.getPath("userData"), "call-host-key") } : {}),
+      // (open: its window there to see, minimized too; Hand Tracker's, its camera page or its Cluster Call window)
+      isOpen: () => [mainWindow, APP.kind === "full" ? callWin : null].some((w) => !!(w && !w.isDestroyed() && (w.isVisible() || w.isMinimized()))),
+      inCall: () => !!inCall.get(0),
+      background: () => !clusterCall.quitting && clusterCall.ringWhenClosed(),
+      take: async () => {
+        await services[0].start();
+        if (saved().web === true) await services[0].webOn().catch(() => {});
+      },
+      letGo: async () => {
+        services[0].webOff();
+        services[0].stop();
+      },
+      // (another app's page pointing here: the calls' window brought up — Cluster's on its Call tab)
+      show: () => {
+        bringUp(callWindow());
+        if (APP.kind === "cluster" && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("call:wanted");
+      },
+      onChange: (st) => {
+        const wc = pages.get(0);
+        if (wc && !wc.isDestroyed()) wc.send("call:host", hostOf(st));
+      },
+    });
+  }
+  // (for the first device's page: whether this app has the calls, and if not which app has them, or why not)
+  const hostOf = (st) =>
+    !st ? null : {
+      host: st.host,
+      app: st.name,
+      elsewhere: st.host ? null : st.holder ? st.holder.name : null,
+      otherInCall: !!(st.holder && st.holder.inCall),
+      taken: !st.host && st.why === "taken",
+    };
   clusterCall = {
     quitting: false,
     tray: null,
+    host: callHost,
     start: () =>
       started ||
-      (started = Promise.all(services.map((s) => s.start())).catch((e) => {
-        startError = e.code === "EADDRINUSE" ? `Something else on this computer already uses port ${services[0].port()}, so calls can't come in.` : e.message;
+      (started = Promise.all(services.map((s, i) => (i === 0 && callHost ? callHost.start() : s.start()))).catch((e) => {
+        startError = e.code === "EADDRINUSE" ? portTaken() : e.message;
       })),
     ringWhenClosed: () => saved().ringWhenClosed !== false,
+    // (only while this app has the first device's calls: the other app looks around for it meanwhile)
+    mine: (i) => i !== 0 || !callHost || callHost.isHost(),
     lookAround: () => {
-      if (!sim) services[0].devices().catch(() => {});
-      services.forEach((s) => s.lookForHome().catch(() => {})); // (your home on hand-tracker.com, from your other devices)
+      if (!sim && clusterCall.mine(0)) services[0].devices().catch(() => {});
+      services.forEach((s, i) => clusterCall.mine(i) && s.lookForHome().catch(() => {})); // (your home on hand-tracker.com, from your other devices)
     },
     settings() {
       const web = services[0].webState();
       return { ringWhenClosed: this.ringWhenClosed(), atLogin: autostart.available() ? autostart.get() : null,
         ...(sim && !simWeb ? {} : { web: { want: saved().web === true, ...web } }) };
     },
-    // (Use from hand-tracker.com: on as the app starts if it was, and looked at again each hour, its certificate renewed)
-    web: () => (saved().web === true ? services[0].webOn() : services[0].webOff()),
-    // (The first time: opened at login too, so it rings after a restart; turned off with Ring when closed.)
+    // (Use from hand-tracker.com: on as the app starts if it was, and looked at again each hour, its certificate renewed;
+    // only while this app has the calls)
+    web: () => (!clusterCall.mine(0) ? Promise.resolve(services[0].webOff()) : saved().web === true ? services[0].webOn() : services[0].webOff()),
+    // (The first time: opened at login too, so it rings after a restart; turned off with Ring when closed. Hand Tracker:
+    // only if it doesn't open at login already — as a camera rig, which stays as it is — and then with only calls.)
     firstRun() {
       const s = saved();
       if (s.loginSet || sim) return;
       try {
-        if (autostart.available()) autostart.set(true);
+        if (autostart.available() && !(APP.kind === "full" && autostart.get())) {
+          autostart.set(true);
+          if (APP.kind === "full") s.callsOnlyAtLogin = true;
+        }
       } catch {}
       save({ ...s, loginSet: true });
     },
+    // (Hand Tracker opened at login: with only calls, when that's why it opens then; as the camera rig otherwise)
+    callsOnlyAtLogin: () => saved().callsOnlyAtLogin === true,
+    // (Remote Recording's open-at-login switch in Hand Tracker: on, it opens as the rig; off, it still opens at login with
+    // only calls while Ring when closed is on — said back, so it's set again)
+    rigLogin(on) {
+      if (APP.kind !== "full") return false;
+      const calls = !on && clusterCall.ringWhenClosed();
+      save({ ...saved(), callsOnlyAtLogin: calls });
+      return calls;
+    },
+    showWindow: () => bringUp(callWindow()),
+    callWindow,
   };
   // Whether a page's window is in view (a page kept going in a hidden window still counts itself as visible): told to it
   // as that changes, so it opens a camera only while someone can see it.
@@ -2522,11 +2647,29 @@ if (APP.kind === "clustercall") {
     pages.set(n, event.sender);
     watch(event.sender);
     await clusterCall.start();
-    if (saved().web === true && n === 0 && !services[0].webState().on) await clusterCall.web().catch(() => {});
+    if (n === 0 && callHost) await callHost.look();
+    if (saved().web === true && n === 0 && clusterCall.mine(0) && !services[0].webState().on) await clusterCall.web().catch(() => {});
     const w = waiting.get(n) || [];
     waiting.delete(n);
-    return { me: await services[n].me(), waiting: w, settings: clusterCall.settings(), error: startError, sim: !!sim, shown: shown(BrowserWindow.fromWebContents(event.sender)) };
+    const host = n === 0 && callHost ? hostOf(callHost.state()) : null;
+    // (its port taken by something that can't say how it is: one of the apps with calls answering there — an older
+    // Cluster Call, the only one with calls before — or something else)
+    if (host && host.taken && !host.elsewhere) {
+      const who = await services[0].atOwnAddress().catch(() => null);
+      if (who) host.elsewhere = String(who.by || "Cluster Call");
+    }
+    // (another app has this computer's calls: this page points to it; something else has its port: said)
+    const error = host && host.taken && !host.elsewhere ? portTaken() : host && !host.host ? "" : startError;
+    return { me: await services[n].me(), waiting: w, settings: clusterCall.settings(), error, sim: !!sim, shown: shown(BrowserWindow.fromWebContents(event.sender)), host };
   });
+  // (the page: its call going on or ringing, or not; while it is, this app keeps the calls)
+  handle("call:in-call", (_e, i, on) => {
+    inCall.set(index(i), !!on);
+    if (index(i) === 0 && callHost && !on) callHost.look();
+    return true;
+  });
+  // (the page pointing to the app that has the calls: its window brought up)
+  handle("call:show-other", () => (callHost ? callHost.showHolder().then((r) => !!(r && r.ok)) : false));
   handle("call:devices", (_e, i) => services[index(i)].devices());
   handle("call:rig", (_e, i, what) => {
     const rig = rigs[index(i)];
@@ -2547,9 +2690,11 @@ if (APP.kind === "clustercall") {
       return clusterCall.settings();
     }
     if (change && typeof change.ringWhenClosed === "boolean") {
-      save({ ...saved(), ringWhenClosed: change.ringWhenClosed, loginSet: true });
+      // (Hand Tracker opening at login as the camera rig: left as it is)
+      const rig = APP.kind === "full" && autostart.available() && autostart.get() && !clusterCall.callsOnlyAtLogin();
+      save({ ...saved(), ringWhenClosed: change.ringWhenClosed, loginSet: true, ...(APP.kind === "full" && !rig ? { callsOnlyAtLogin: change.ringWhenClosed } : {}) });
       try {
-        if (autostart.available()) autostart.set(change.ringWhenClosed);
+        if (autostart.available() && !rig) autostart.set(change.ringWhenClosed);
       } catch (e) {
         return { ...clusterCall.settings(), error: e.message };
       }
@@ -2558,16 +2703,78 @@ if (APP.kind === "clustercall") {
   });
 }
 
-// Cluster Call's window: closed, it goes on in the background (Ring when closed), in the tray where there is one.
-function clusterCallWindow() {
-  mainWindow.on("close", (e) => {
-    if (!clusterCall.quitting && clusterCall.ringWhenClosed()) {
+// Cluster Call's window (and Cluster's, for its Call tab: the user, "On, like Cluster Call"): closed, it goes on in the
+// background (Ring when closed), in the tray where there is one. With both apps on a computer, which one takes the calls
+// is looked at again as either window opens or closes (electron/call-host.js).
+// Hand Tracker: its camera page (the main window) closed with Ring when closed on, it starts again with only calls
+// (relaunchApp --calls-only), so its cameras and everything else the page ran are let go of; off, it quits. Its Cluster
+// Call window (hidden) is made at start.
+function mainWindowForCalls(win) {
+  if (APP.kind === "full") {
+    win.on("close", (e) => {
+      if (clusterCall.quitting || !clusterCall.ringWhenClosed()) return;
       e.preventDefault();
-      mainWindow.hide();
+      clusterCall.quitting = true;
+      relaunchApp([...process.argv.slice(1).filter((a) => a !== "--calls-only" && a !== "--remote-standby"), "--calls-only"]);
+    });
+    // (Ring when closed off: Hand Tracker goes when this window does, its hidden Cluster Call window too)
+    win.on("closed", () => {
+      if (!clusterCall.quitting) app.quit();
+    });
+  } else {
+    win.on("close", (e) => {
+      if (!clusterCall.quitting && clusterCall.ringWhenClosed()) {
+        e.preventDefault();
+        win.hide();
+      }
+    });
+  }
+  if (clusterCall.host) for (const e of ["show", "hide", "minimize", "restore"]) win.on(e, () => clusterCall.host.look());
+}
+// (Hand Tracker's Cluster link: Cluster in a window of its own — its own Call tab left out, Hand Tracker has its Cluster
+// Call window)
+let clusterWin = null;
+function showClusterWindow() {
+  if (clusterWin && !clusterWin.isDestroyed()) {
+    if (clusterWin.isMinimized()) clusterWin.restore();
+    clusterWin.show();
+    clusterWin.focus();
+    return;
+  }
+  clusterWin = createWindow("cluster.html?in=hand-tracker", APPS.cluster.size);
+  clusterWin.on("closed", () => (clusterWin = null));
+}
+
+// (Hand Tracker with only calls: its camera page opened again, from the tray or by opening the app)
+function openMainWindow() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    return;
+  }
+  mainWindow = createWindow(APP.page, APP.size, true);
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+    closeKeyboard();
+  });
+  if (CALLS) mainWindowForCalls(mainWindow);
+  if (clusterCall && clusterCall.host) clusterCall.host.look();
+}
+
+function clusterCallWindow() {
+  if (mainWindow) mainWindowForCalls(mainWindow);
+  if (APP.kind === "full") clusterCall.callWindow(); // (made hidden: a call rings in it)
+  app.on("before-quit", () => {
+    clusterCall.quitting = true;
+    // (the calls let go of, and the other app told, so it takes them at once)
+    if (clusterCall.host && !clusterCall.hostQuit) {
+      clusterCall.hostQuit = true;
+      clusterCall.host.quit().catch(() => {});
     }
   });
-  app.on("before-quit", () => (clusterCall.quitting = true));
   const open = () => {
+    if (APP.kind === "full") return openMainWindow();
     if (!mainWindow) return;
     mainWindow.show();
     mainWindow.focus();
@@ -2579,9 +2786,10 @@ function clusterCallWindow() {
     const icon = nativeImage.createFromPath(path.join(APP_ROOT, "build", "icon.png"));
     clusterCall.tray = new Tray(icon.isEmpty() ? icon : icon.resize({ width: 16, height: 16 }));
     if (process.env.HT_CLUSTER_CALL_SIM) global.clusterCallTray = clusterCall.tray; // (for the checks to see it)
-    clusterCall.tray.setToolTip("Cluster Call: ready for calls");
+    clusterCall.tray.setToolTip(APP.kind === "clustercall" ? "Cluster Call: ready for calls" : APP.kind === "cluster" ? "Cluster: ready for calls (its Call tab)" : "Hand Tracker: ready for calls (Cluster Call)");
     clusterCall.tray.setContextMenu(Menu.buildFromTemplate([
-      { label: "Open Cluster Call", click: open },
+      { label: `Open ${APP.name}`, click: open },
+      ...(APP.kind === "full" ? [{ label: "Open Cluster Call", click: () => clusterCall.showWindow() }] : []),
       { type: "separator" },
       { label: "Quit (no calls come in)", click: () => ((clusterCall.quitting = true), app.quit()) },
     ]));
@@ -2599,6 +2807,7 @@ function clusterCallWindow() {
 }
 
 app.on("second-instance", () => {
+  if (APP.kind === "full" && clusterCall && !mainWindow) return openMainWindow(); // (Hand Tracker with only calls)
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     if (!mainWindow.isVisible()) mainWindow.show(); // (Cluster Call waiting for calls with its window closed)
@@ -2625,13 +2834,18 @@ app.whenReady().then(() => {
   registerLinkIpc();
   registerRemoteIpc();
   buildMenu();
-  // Remote Recording opened at login is the rig, waiting for the phone (its choices otherwise).
-  mainWindow = createWindow(APP.kind === "remote" && remoteStandby ? "index.html?rig=1" : APP.page, APP.size, !(APP.kind === "clustercall" && remoteStandby));
-  mainWindow.on("closed", () => {
-    mainWindow = null;
-    closeKeyboard(); // the keyboard types for the hand mouse, which lives in the main window
-  });
-  if (APP.kind === "clustercall") clusterCallWindow();
+  // Remote Recording opened at login is the rig, waiting for the phone (its choices otherwise). Cluster Call and Cluster
+  // opened at login: hidden, waiting for calls. Hand Tracker with only calls (closed, or opened at login for them): no
+  // camera page, only its hidden Cluster Call window; opened at login as the camera rig, as before.
+  const onlyCalls = callsOnly || (APP.kind === "full" && remoteStandby && clusterCall.callsOnlyAtLogin());
+  if (!onlyCalls) {
+    mainWindow = createWindow(APP.kind === "remote" && remoteStandby ? "index.html?rig=1" : APP.page, APP.size, !((APP.kind === "clustercall" || APP.kind === "cluster") && remoteStandby));
+    mainWindow.on("closed", () => {
+      mainWindow = null;
+      closeKeyboard(); // the keyboard types for the hand mouse, which lives in the main window
+    });
+  }
+  if (CALLS) clusterCallWindow(); // (Cluster and Hand Tracker too)
   if (APP.kind === "full" || APP.kind === "mouse") registerShortcuts(); // (the hand mouse's and its keyboard's)
 });
 
@@ -2640,9 +2854,8 @@ app.whenReady().then(() => {
 // stopped with it, so the new one is started as a service of its own a few seconds on; if that
 // can't be done, and everywhere else, Electron starts it as this one goes.
 let restartApp = () => ({ ok: false, message: "Not ready yet." });
-function relaunchApp() {
+function relaunchApp(args = process.argv.slice(1)) {
   const execPath = process.env.APPIMAGE || process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
-  const args = process.argv.slice(1);
   let started = false;
   if (process.platform === "linux") {
     try {

@@ -10,6 +10,17 @@
     <uses-permission android:name="com.handtracker.permission.APP_STATE" tools:node="remove" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Hand Tracker and Cluster have its calls too (their Cluster Call page, Cluster's Call tab): which of the phone's
+         apps with calls takes them, asked between them (CallHostProvider.java, a signature permission). -->
+    <permission
+        android:name="com.handtracker.permission.CALL_HOST"
+        android:label="Hand Tracker's apps' calls"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.handtracker.permission.CALL_HOST" />
+    <queries>
+        <package android:name="com.handtracker.app" />
+        <package android:name="com.handtracker.cluster" />
+    </queries>
     <!-- (plain HTTP, its signals to your other devices' apps over Tailscale: ClusterCallServer.request() sends to Tailscale
          addresses only. Without it Android refused each one, "Cleartext HTTP traffic not permitted", 2026-11-27.) -->
     <application android:usesCleartextTraffic="true" tools:replace="android:usesCleartextTraffic">
@@ -34,5 +45,10 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <provider
+            android:name=".CallHostProvider"
+            android:authorities="${applicationId}.callhost"
+            android:exported="true"
+            android:permission="com.handtracker.permission.CALL_HOST" />
     </application>
 </manifest>

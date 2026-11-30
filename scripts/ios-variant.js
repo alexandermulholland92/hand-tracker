@@ -32,7 +32,9 @@ const APPS = {
   mouse: { id: "com.handtracker.mouse", name: "Hand Mouse", camera: "Hand Mouse follows your hand with the camera." },
   remote: { id: "com.handtracker.remote", name: "Remote Recording", camera: "Remote Recording records hand motion with the cameras when a phone or browser starts it.", start: "remote-recording.html" },
   converter: { id: "com.handtracker.converter", name: "Recording Converter", camera: "Recording Converter doesn't use the camera.", start: "recording-converter.html" },
-  cluster: { id: "com.handtracker.cluster", name: "Cluster", camera: "Cluster doesn't use the camera." },
+  // (Cluster: its Call tab, all of Cluster Call, 2026-11-29: the camera and microphone for a call)
+  cluster: { id: "com.handtracker.cluster", name: "Cluster", camera: "Cluster's Call tab sends your camera's picture to the device you're calling.",
+    microphone: "Cluster's Call tab sends your voice to the device you're calling." },
   // (Cluster Call: rings only while the app is open: iOS keeps an app's server only then; ClusterCallPlugin, RemoteLink.swift)
   clustercall: { id: "com.handtracker.clustercall", name: "Cluster Call", camera: "Cluster Call sends your camera's picture to the device you're calling.",
     microphone: "Cluster Call sends your voice to the device you're calling.", start: "cluster-call.html" },

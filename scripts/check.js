@@ -76,6 +76,9 @@ process.env.HAND_TRACKER_SYSTEM_SIMULATE = "1"; // (never restarting this comput
 process.env.HAND_TRACKER_REMOTE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-check-remote-"));
 // (A file of steps changing: its videos made again after 1.5 s here, not 20: electron/label-layers.js.)
 process.env.HAND_TRACKER_LABELS_QUIET_MS = "1500";
+// (Hand Tracker's own Cluster Call, 2026-11-29: a simulated device on a port of the checks' own, so they never take this
+// computer's calls or ask its devices on Tailscale; Cluster Call itself: check-cluster-call.js, check-cluster-call-tab.js)
+process.env.HT_CLUSTER_CALL_SIM = JSON.stringify([{ name: "Check", port: 47990 }]);
 require("../electron/main.js");
 const exporter = require("../electron/exporter.js");
 const LabelLayers = require("../electron/label-layers.js");

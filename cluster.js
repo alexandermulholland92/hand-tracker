@@ -1390,10 +1390,58 @@
 
   function showTab(which) {
     tab = which;
-    for (const t of ["pis", "rigs", "jobs", "transmission"]) {
+    for (const t of ["pis", "rigs", "jobs", "transmission", "call"]) {
       $("tab" + t[0].toUpperCase() + t.slice(1)).setAttribute("aria-selected", String(tab === t));
       $(t).hidden = tab !== t;
     }
+    tellCallTab();
+  }
+
+  // ---------- Call: all of Cluster Call, in a frame (cluster-call.html) ----------
+  // (the user, 2026-11-29: "put a call tab in cluster"; all of it, on every device, and on the website.) Where calls can
+  // be made — this computer's app, a phone's (its Cluster Call plugin), hand-tracker.com — its page is loaded as this one
+  // opens, so a call rings in it; a call ringing shows the tab, and the tab is marked while one rings or goes on. Told
+  // whether its tab is showing: it opens a camera only while it is.
+  // (Hand Tracker's Cluster on a phone, opened at the top of its page in place of it: a way back, as the Recording
+  // Converter has)
+  const fromTracker = new URLSearchParams(location.search).get("in") === "hand-tracker";
+  if (fromTracker && window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) {
+    const back = document.createElement("a");
+    back.href = "index.html";
+    back.textContent = "← Back to tracker";
+    back.className = "back-link";
+    document.querySelector("main > header").before(back);
+  }
+  const callsHere = (() => {
+    // (opened from Hand Tracker: it has a Cluster Call of its own, a window beside this one, or its page on a phone)
+    if (fromTracker) return false;
+    if (window.desktop) return !!window.desktop.call;
+    const cap = window.Capacitor;
+    if (cap && cap.isNativePlatform && cap.isNativePlatform()) return !!(cap.Plugins && cap.Plugins.ClusterCall);
+    // (in a browser: the website, or this folder served for the checks; not a Pi serving this page itself)
+    return /^https?:$/.test(location.protocol) && /(^|\.)hand-tracker\.(com|pages\.dev)$|^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+  })();
+  function tellCallTab() {
+    const f = $("callFrame");
+    if (!callsHere || !f.contentWindow) return;
+    try {
+      f.contentWindow.postMessage({ clusterCallTab: tab === "call" }, "*");
+    } catch {}
+  }
+  if (callsHere) {
+    $("tabCall").hidden = false;
+    $("tabCall").onclick = () => showTab("call");
+    $("callFrame").addEventListener("load", tellCallTab);
+    $("callFrame").src = "cluster-call.html?in=cluster";
+    // (another app's page pointing to this one's calls: the tab shown)
+    if (window.desktop && window.desktop.call && window.desktop.call.onWanted) window.desktop.call.onWanted(() => showTab("call"));
+    window.addEventListener("message", (e) => {
+      if (e.source !== $("callFrame").contentWindow || !e.data || typeof e.data !== "object" || e.data.clusterCall !== "mode") return;
+      const mode = String(e.data.mode || "idle");
+      $("tabCall").classList.toggle("live", mode !== "idle");
+      if (mode === "ringing" && tab !== "call") showTab("call");
+      else tellCallTab(); // (its page started again: told once more)
+    });
   }
 
   // ---------- Jobs: the job list (on the Pi that keeps it), and making a job ----------

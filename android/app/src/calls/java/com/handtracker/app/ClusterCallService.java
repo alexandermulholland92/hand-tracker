@@ -48,6 +48,12 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
         void onSignal(Map<String, Object> signal);
 
         void onOutside(Map<String, Object> status);
+
+        /** Which app has this phone's calls, as that changes (CallHost.state). */
+        void onHost(Map<String, Object> host);
+
+        /** Whether a call page is there to take signals (Hand Tracker's own page, its camera say, isn't). */
+        boolean ready();
     }
 
     static volatile Page page;
@@ -56,6 +62,16 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
     private String startError = "";
     static volatile ClusterCallService running;
     OutsideManager outside;
+    // (whether this app has the phone's calls just now: CallHost.java, with Hand Tracker's and Cluster's on the phone too)
+    private volatile boolean hosting;
+    private final android.os.Handler again = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable lookAgain = new Runnable() {
+        @Override
+        public void run() {
+            CallHost.look(ClusterCallService.this);
+            again.postDelayed(this, 30000);
+        }
+    };
 
     ClusterCallServer server() {
         return server;
@@ -115,12 +131,8 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
         Notification n = readyNotification();
         if (Build.VERSION.SDK_INT >= 34) startForeground(NOTE_READY, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         else startForeground(NOTE_READY, n);
+        // (its server and its links to hand-tracker.com started only once this app should have the phone's calls: take())
         server = new ClusterCallServer(deviceName(this), ClusterCallServer.PORT, false, this);
-        try {
-            server.start();
-        } catch (IOException e) {
-            startError = "Calls can't come in: port " + ClusterCallServer.PORT + " is taken (" + e.getMessage() + ").";
-        }
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         outside = new OutsideManager(OutsideManager.URL_DEFAULT, new OutsideManager.Store() {
             @Override
@@ -130,7 +142,8 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
 
             @Override
             public void set(String json) {
-                prefs.edit().putString("outside", json).apply();
+                // (when, so the app taking the calls next knows the newest copy: CallHost.handoff)
+                prefs.edit().putString("outside", json).putLong("outsideAt", System.currentTimeMillis()).apply();
             }
         }, () -> deviceName(this), new OutsideManager.Events() {
             @Override
@@ -144,7 +157,34 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
                 if (p != null) p.onOutside(status);
             }
         });
+        again.post(lookAgain);
+    }
+
+    boolean hosting() {
+        return hosting;
+    }
+
+    /** This phone's calls taken (CallHost): its server on port 47860 and its links to hand-tracker.com; false if the port isn't free. */
+    synchronized boolean take() {
+        if (hosting) return true;
+        try {
+            server.start();
+            startError = "";
+        } catch (IOException e) {
+            startError = "Calls can't come in: port " + ClusterCallServer.PORT + " is taken (" + e.getMessage() + ").";
+            return false;
+        }
         outside.start();
+        hosting = true;
+        return true;
+    }
+
+    /** ...let go of, for another of the apps on the phone to take. */
+    synchronized void letGo() {
+        if (!hosting) return;
+        hosting = false;
+        server.stop();
+        outside.stop();
     }
 
     @Override
@@ -155,8 +195,9 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
     @Override
     public void onDestroy() {
         running = null;
-        if (server != null) server.stop();
-        if (outside != null) outside.stop();
+        again.removeCallbacks(lookAgain);
+        letGo();
+        CallHost.pokeOthers(this); // (another of the apps takes the calls now, if one should)
         super.onDestroy();
     }
 
@@ -168,14 +209,17 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
     private PendingIntent openApp(boolean ring) {
         Intent i = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if (ring) i.putExtra(EXTRA_RING, true);
+        // (Hand Tracker: its Cluster Call page, where the call rings; Cluster Call's and Cluster's own page has it)
+        if (ring && !getResources().getBoolean(R.bool.cluster_call) && !getResources().getBoolean(R.bool.cluster_app)) i.putExtra(MainActivity.EXTRA_PAGE, "cluster-call.html");
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
         return PendingIntent.getActivity(this, ring ? 2 : 1, i, flags);
     }
 
     private Notification readyNotification() {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL_READY) : new Notification.Builder(this);
+        boolean own = getResources().getBoolean(R.bool.cluster_call);
         return b.setSmallIcon(android.R.drawable.sym_call_incoming)
-                .setContentTitle("Cluster Call")
+                .setContentTitle(own ? "Cluster Call" : CallHost.name(getPackageName()) + ": Cluster Call")
                 .setContentText("Ready for calls from your devices")
                 .setContentIntent(openApp(false))
                 .setOngoing(true)
@@ -190,7 +234,7 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL_RING) : new Notification.Builder(this);
         b.setSmallIcon(android.R.drawable.sym_call_incoming)
                 .setContentTitle(who + " is calling")
-                .setContentText("Cluster Call: tap to answer")
+                .setContentText((getResources().getBoolean(R.bool.cluster_call) ? "Cluster Call" : CallHost.name(getPackageName())) + ": tap to answer")
                 .setCategory(Notification.CATEGORY_CALL)
                 .setContentIntent(openApp(true))
                 .setFullScreenIntent(openApp(true), true)
@@ -212,7 +256,7 @@ public class ClusterCallService extends Service implements ClusterCallServer.Lis
         Page p = page;
         String kind = String.valueOf(signal.get("kind"));
         boolean rings = "offer".equals(kind) || "knock".equals(kind);
-        if (p != null) {
+        if (p != null && p.ready()) {
             p.onSignal(signal);
             if (rings && !ClusterCallPlugin.inFront) ring(signal); // (the page rings too, once it's in front)
         } else {

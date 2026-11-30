@@ -17,6 +17,17 @@
          user turns on for this app in Settings (the user, 2026-11-25: "All files access"). -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- Its Call tab: all of Cluster Call (the user, 2026-11-29: "put a call tab in cluster"; closed, "On, like Cluster
+         Call"): its service, ready for calls in the background (ClusterCallService.java, after a restart:
+         ClusterCallBoot.java; the camera and microphone for a call are the main manifest's), and which of the phone's
+         apps with calls takes them (CallHostProvider.java). -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <permission
+        android:name="com.handtracker.permission.CALL_HOST"
+        android:label="Hand Tracker's apps' calls"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.handtracker.permission.CALL_HOST" />
     <queries>
         <package android:name="com.handtracker.app" />
         <package android:name="com.handtracker.mouse" />
@@ -24,7 +35,29 @@
         <package android:name="com.handtracker.converter" />
         <package android:name="com.handtracker.clustercall" />
     </queries>
-    <application>
+    <!-- (plain HTTP, its calls' signals to your other devices' apps over Tailscale, as in Cluster Call) -->
+    <application android:usesCleartextTraffic="true" tools:replace="android:usesCleartextTraffic">
+        <service
+            android:name=".ClusterCallService"
+            android:foregroundServiceType="specialUse"
+            android:exported="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Ready for video calls from the user's own devices over their Tailscale network, while the app is in the background" />
+        </service>
+        <receiver
+            android:name=".ClusterCallBoot"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <provider
+            android:name=".CallHostProvider"
+            android:authorities="${applicationId}.callhost"
+            android:exported="true"
+            android:permission="com.handtracker.permission.CALL_HOST" />
         <service android:name=".PhoneControlService" tools:node="remove" />
         <service android:name=".HandControlService" tools:node="remove" />
         <service android:name=".SentryWatchService" tools:node="remove" />

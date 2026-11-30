@@ -567,5 +567,21 @@ contextBridge.exposeInMainWorld("desktop", {
       return () => ipcRenderer.removeListener("call:outside", listener);
     },
     pull: (device, address, call, after) => ipcRenderer.invoke("call:pull", device, address, call, after),
+    // Cluster Call and Cluster's Call tab on one computer (electron/call-host.js): inCall(device, on) while a call goes
+    // on or rings (the app keeps the calls till it's over); onHost(cb): whether this app has the calls now, and if
+    // not which has them, as that changes; showOther(): that app's window brought up.
+    inCall: (device, on) => ipcRenderer.invoke("call:in-call", device, on),
+    onHost: (cb) => {
+      const listener = (_event, st) => cb(st);
+      ipcRenderer.on("call:host", listener);
+      return () => ipcRenderer.removeListener("call:host", listener);
+    },
+    showOther: () => ipcRenderer.invoke("call:show-other"),
+    // (Cluster: another app's page asked for its calls' window: its Call tab shown)
+    onWanted: (cb) => {
+      const listener = () => cb();
+      ipcRenderer.on("call:wanted", listener);
+      return () => ipcRenderer.removeListener("call:wanted", listener);
+    },
   },
 });

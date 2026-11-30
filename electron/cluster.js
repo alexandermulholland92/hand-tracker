@@ -116,6 +116,8 @@ class Cluster {
 
   save() {
     try {
+      // (Hand Tracker keeps it in Cluster's folder: there before Cluster ever ran, made then)
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
       fs.writeFileSync(this.file, JSON.stringify(this.known));
     } catch {}
   }

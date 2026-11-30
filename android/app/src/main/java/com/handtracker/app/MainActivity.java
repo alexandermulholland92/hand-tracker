@@ -12,10 +12,11 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends BridgeActivity {
     // A page of the app's own to open (a notification's: SentryWatchService.java): a computer's
-    // remote recording page, there a Sentry alert's video, or the list of computers.
+    // remote recording page, there a Sentry alert's video, or the list of computers; Hand Tracker's
+    // Cluster Call page, for a call ringing (ClusterCallService.java).
     static final String EXTRA_PAGE = "com.handtracker.app.PAGE";
     private static final Pattern PAGE = Pattern.compile(
-            "^(remote\\.html|remote-client\\.html\\?rig=[A-Za-z0-9._*%-]{1,300}(#alert=\\d{1,15}-[a-z0-9]{1,8}(&take=[A-Za-z0-9._*%-]{1,600})?)?)$");
+            "^(remote\\.html|remote-client\\.html\\?rig=[A-Za-z0-9._*%-]{1,300}(#alert=\\d{1,15}-[a-z0-9]{1,8}(&take=[A-Za-z0-9._*%-]{1,600})?)?|cluster-call\\.html\\?in=hand-tracker)$");
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -29,16 +30,22 @@ public class MainActivity extends BridgeActivity {
         // Cluster Call has only its own (ClusterCallPlugin: its calls, in its own code, so by name).
         boolean call = getResources().getBoolean(R.bool.cluster_call);
         boolean converter = getResources().getBoolean(R.bool.recording_converter) || cluster || call;
+        // (Hand Tracker itself: none of the apps of its own)
+        boolean full = !converter && !getResources().getBoolean(R.bool.remote_recording) && !getResources().getBoolean(R.bool.hand_mouse);
         registerPlugin(RemotePlugin.class);
         // (every app: full screen and picture-in-picture for its main view, a call or a camera: screen-modes.js)
         registerPlugin(ScreenPlugin.class);
-        if (call) {
+        // Cluster Call's calls (src/calls: by name): in Cluster Call, and in Cluster (its Call tab) and Hand Tracker (its
+        // Cluster Call page, at the top of its own: the user, 2026-11-29); which of them takes the phone's calls: CallHost.java.
+        if (call || cluster || full) {
             try {
                 registerPlugin(Class.forName("com.handtracker.app.ClusterCallPlugin").asSubclass(com.getcapacitor.Plugin.class));
             } catch (ClassNotFoundException ignored) {
                 // (a build without it)
             }
         }
+        // (Hand Tracker's Cluster page, at the top of its own: your devices running Cluster's service, as Cluster has them)
+        if (full) registerPlugin(ClusterPlugin.class);
         if (cluster) {
             registerPlugin(ClusterPlugin.class);
             registerPlugin(AppUpdatePlugin.class);

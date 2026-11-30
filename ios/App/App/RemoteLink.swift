@@ -665,6 +665,20 @@ public class ClusterCallPlugin: CAPPlugin, CAPBridgedPlugin {
     private var wanted = false
     private var waiting: [[String: Any]] = []
     private var startError = ""
+    // (a call page there to take signals: the page that said hello, while the app's page is still that one — Hand
+    // Tracker's own page, its camera say, isn't; in a call or ringing: told by the page)
+    private var readyPath: String?
+    private var currentPath: String?
+    private var urlWatch: NSKeyValueObservation?
+    private var watching = false // (the app's page watched: if it can't be, every page that said hello takes signals, as before)
+    private var callOn = false
+    private weak var ringAlert: UIAlertController?
+    private var ringCall = ""
+    // Hand Tracker itself (the user, 2026-11-29: "have cluster call as a tab in hand tracker", "like Cluster Call"): it
+    // takes this iPhone's calls while it's open, its Cluster Call page or not; a call coming while that page isn't there
+    // is said over whatever's showing, Answer opening the page. (Cluster Call's own app and Cluster's Call tab have theirs
+    // open from the start.) Only the app in front listens: iOS keeps only its server, so the others let go of the port.
+    private var isTracker: Bool { Bundle.main.bundleIdentifier == "com.handtracker.app" }
 
     // A call whose caller picks up what's said back about it here (pull).
     final class Pull {
@@ -680,6 +694,47 @@ public class ClusterCallPlugin: CAPPlugin, CAPBridgedPlugin {
     override public func load() {
         NotificationCenter.default.addObserver(self, selector: #selector(active), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(away), name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(wentToBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        DispatchQueue.main.async {
+            guard let web = self.bridge?.webView else { return }
+            self.urlWatch = web.observe(\.url, options: [.initial, .new]) { [weak self] web, _ in
+                guard let self = self else { return }
+                let path = web.url?.path
+                self.lock.lock()
+                self.currentPath = path
+                self.lock.unlock()
+            }
+            self.lock.lock()
+            self.watching = true
+            self.lock.unlock()
+        }
+        if isTracker {
+            queue.async {
+                self.lock.lock()
+                self.wanted = true
+                self.lock.unlock()
+                self.listen()
+            }
+        }
+    }
+
+    // (in the background: the port let go of, so the app in front — Cluster Call's own, say — can take this iPhone's
+    // calls; not during a call)
+    @objc private func wentToBackground() {
+        queue.async {
+            self.lock.lock()
+            let l = self.callOn ? nil : self.listener
+            if l != nil { self.listener = nil }
+            self.lock.unlock()
+            l?.cancel()
+        }
+    }
+
+    private func pageReady() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if !watching { return wanted }
+        return readyPath != nil && readyPath == currentPath
     }
 
     @objc private func active() {
@@ -918,15 +973,43 @@ public class ClusterCallPlugin: CAPPlugin, CAPBridgedPlugin {
             pulls[call] = Pull(address: from)
             lock.unlock()
         }
+        let pageThere = pageReady()
         lock.lock()
-        let pageThere = wanted
         if !pageThere {
             waiting.append(signal)
             if waiting.count > 20 { waiting.removeFirst() }
         }
         lock.unlock()
-        if pageThere { notifyListeners("signal", data: signal) }
+        if pageThere { notifyListeners("signal", data: signal) } else { sayRinging(signal) }
         return (200, ["ok": true])
+    }
+
+    // A call coming with no call page there (Hand Tracker's own page showing): said over it, Answer opening its Cluster
+    // Call page, where the call rings (the signals kept for it); the caller giving up takes it away.
+    private func sayRinging(_ signal: [String: Any]) {
+        let kind = signal["kind"] as? String ?? ""
+        let call = signal["call"] as? String ?? ""
+        DispatchQueue.main.async {
+            if ["cancel", "hangup", "taken"].contains(kind), call == self.ringCall, let a = self.ringAlert {
+                a.dismiss(animated: true)
+                self.ringAlert = nil
+                return
+            }
+            guard self.isTracker, kind == "offer" || kind == "knock", self.ringAlert == nil, let vc = self.bridge?.viewController else { return }
+            let from = signal["from"] as? [String: Any]
+            var who = from?["name"] as? String ?? "One of your devices"
+            if kind == "knock" { who += " (a guest)" }
+            let a = UIAlertController(title: "\(who) is calling", message: "Cluster Call", preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "Not now", style: .cancel) { _ in self.ringAlert = nil })
+            a.addAction(UIAlertAction(title: "Answer", style: .default) { _ in
+                self.ringAlert = nil
+                guard let base = self.bridge?.config.serverURL, let url = URL(string: "cluster-call.html?in=hand-tracker", relativeTo: base) else { return }
+                self.bridge?.webView?.load(URLRequest(url: url))
+            })
+            self.ringAlert = a
+            self.ringCall = call
+            vc.present(a, animated: true)
+        }
     }
 
     // A signal as it came, checked and kept to what a signal has (as electron/cluster-call.js and ClusterCallServer.java).
@@ -1005,6 +1088,7 @@ public class ClusterCallPlugin: CAPPlugin, CAPBridgedPlugin {
         queue.async {
             self.lock.lock()
             self.wanted = true
+            self.readyPath = self.currentPath
             let w = self.waiting
             self.waiting = []
             self.lock.unlock()
@@ -1090,6 +1174,9 @@ public class ClusterCallPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func inCall(_ call: CAPPluginCall) {
         let on = call.getBool("on") ?? false
+        lock.lock()
+        callOn = on
+        lock.unlock()
         DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = on }
         call.resolve()
     }

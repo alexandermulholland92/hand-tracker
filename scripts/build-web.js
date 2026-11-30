@@ -59,7 +59,9 @@ const HAND_MOUSE_FILES = [
 // Cluster on a phone (the Android app's "cluster" flavor, the iPhone's ios-variant.js cluster): its
 // page as index.html and the few files it loads, no libraries.
 const CLUSTER = process.argv.includes("--cluster");
-const CLUSTER_FILES = ["favicon.png", "apple-touch-icon.png", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "theme.css", "appearance.js"];
+const CLUSTER_FILES = ["favicon.png", "apple-touch-icon.png", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "theme.css", "appearance.js",
+  // (its Call tab: all of Cluster Call, in a frame; 2026-11-29)
+  "cluster-call.html", "cluster-call-page.js", "cluster-call-outside.js", "screen-modes.js"];
 const HAND_MOUSE_LIBRARIES = (list) => list.filter((rel) => rel.startsWith("node_modules/@mediapipe/hands/") || rel === "node_modules/@mediapipe/drawing_utils/drawing_utils.js");
 
 const LIBRARY_FILES = [

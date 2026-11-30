@@ -34,9 +34,30 @@
   const $ = (id) => document.getElementById(id);
   const params = new URLSearchParams(location.search);
   const device = Number(params.get("device")) || 0; // (which simulated device this page is, in the checks)
-  const desktop = window.desktop && window.desktop.call;
+  // Cluster's Call tab (the user, 2026-11-29: "put a call tab in cluster", all of Cluster Call in it): this page in a
+  // frame of Cluster's own page, using that app's bridge (a frame has none of its own) and telling Cluster's page when a
+  // call rings, so it shows the tab.
+  const up = (() => {
+    try {
+      return window.parent !== window && window.parent.location.origin === location.origin ? window.parent : null;
+    } catch {
+      return null;
+    }
+  })();
+  const inCluster = params.get("in") === "cluster" && !!up;
+  if (inCluster) document.documentElement.classList.add("embedded");
+  // (Hand Tracker's own Cluster Call page on a phone, opened at the top of its page in place of it: a way back, as the
+  // Recording Converter has)
+  if (params.get("in") === "hand-tracker" && window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) {
+    const back = document.createElement("a");
+    back.href = "index.html";
+    back.textContent = "← Back to tracker";
+    back.className = "back-link";
+    document.querySelector("header").before(back);
+  }
+  const desktop = (window.desktop && window.desktop.call) || (inCluster && up.desktop && up.desktop.call) || null;
   // (on a phone: the app's own plugin, ClusterCallPlugin.java; an iPhone's, ClusterCallPlugin.swift)
-  const cap = window.Capacitor;
+  const cap = (inCluster && up.Capacitor) || window.Capacitor;
   const native = !!(cap && cap.isNativePlatform && cap.isNativePlatform());
   const phone = !desktop && native && cap.Plugins && cap.Plugins.ClusterCall;
   const platform = native && cap.getPlatform ? cap.getPlatform() : "";
@@ -74,6 +95,10 @@
         onShown: (cb) => desktop.onShown(cb),
         rig: (what) => (desktop.rig ? desktop.rig(device, what) : null),
         pull: (address, call, after) => (desktop.pull ? desktop.pull(device, address, call, after) : null),
+        // (its app keeps this computer's calls while one goes on here: Cluster Call and Cluster both on it)
+        inCall: (on) => (desktop.inCall ? desktop.inCall(device, on) : null),
+        onHost: (cb) => (desktop.onHost ? desktop.onHost(cb) : null),
+        showOther: () => (desktop.showOther ? desktop.showOther() : null),
       }
     : phone
       ? {
@@ -88,6 +113,9 @@
           pull: (address, call, after) => phone.pull({ address, call, after }),
           homeAsk: (address) => phone.home({ address }),
           homeTell: (address, home) => phone.home({ address, home }),
+          // (Android: Cluster Call's own app, Cluster and Hand Tracker on one phone, one of them taking its calls)
+          onHost: (cb) => phone.addListener("host", cb),
+          showOther: () => (platform === "android" ? phone.showOther() : null),
         }
       : via
         ? webHost(`https://${via}`)
@@ -164,6 +192,22 @@
   }
 
   let shown = false; // (the window in view: told by the app; until then, a camera stays closed)
+  // (in Cluster: whether its Call tab is the one showing, told by its page; a camera opens only while it is)
+  let tabShown = !inCluster;
+  let reloadWhenIdle = false; // (this app's calls taken by the other app, or given back: started again once idle)
+  function toCluster() {
+    if (!inCluster) return;
+    try {
+      up.postMessage({ clusterCall: "mode", mode: state.mode }, "*");
+    } catch {}
+  }
+  if (inCluster) {
+    window.addEventListener("message", (e) => {
+      if (e.source !== up || !e.data || typeof e.data !== "object" || !("clusterCallTab" in e.data)) return;
+      tabShown = !!e.data.clusterCallTab;
+      if (state.mode === "idle") showPreview();
+    });
+  }
   const RING_MS = Number(params.get("ringMs")) || 45000;
   const NAMES = { windows: "Windows", linux: "Linux", macos: "Mac", android: "Android", ios: "iPhone", win32: "Windows", darwin: "Mac", guest: "Guest" };
 
@@ -438,7 +482,7 @@
     const rig = /^rig:/.test(cam); // (Hand Tracker's cameras aren't started just for this: in a call only)
     $("previewOff").hidden = cam !== "none" && !rig;
     $("previewOff").textContent = rig ? "Hand Tracker's camera: its picture in a call" : "Camera off";
-    if (cam === "none" || rig || state.mode !== "idle" || !shown) {
+    if (cam === "none" || rig || state.mode !== "idle" || !shown || !tabShown) {
       $("preview").srcObject = null;
       return previewOpening;
     }
@@ -446,7 +490,7 @@
       try {
         const s = await openMedia({ camera: cam, mic: "none", preview: true });
         // (a call started, or the window hidden, while it opened: let go at once)
-        if (turn !== previewTurn || state.mode !== "idle" || !shown) return stopMedia(s);
+        if (turn !== previewTurn || state.mode !== "idle" || !shown || !tabShown) return stopMedia(s);
         previewStream = s;
         $("preview").srcObject = s;
       } catch (e) {
@@ -736,9 +780,12 @@
 
   // ---------- Calls ----------
   function setMode(mode) {
-    // (a phone: its screen kept on, and the call over the lock screen, only while it rings or goes on)
+    // (a phone: its screen kept on, and the call over the lock screen, only while it rings or goes on; a computer's app
+    // keeps its calls meanwhile)
     if (host && host.inCall && (mode === "idle") !== (state.mode === "idle")) Promise.resolve(host.inCall(mode !== "idle")).catch(() => {});
     state.mode = mode;
+    toCluster();
+    if (mode === "idle" && reloadWhenIdle) location.reload();
     $("ringing").hidden = mode !== "ringing";
     $("calling").hidden = mode !== "calling";
     $("call").hidden = mode !== "in-call";
@@ -1376,6 +1423,23 @@
     const hello = await host.hello();
     shown = !!hello.shown;
     me = hello.me;
+    // (Cluster Call and Cluster's Call tab both on this device: the other app has its calls just now — this page points
+    // to it; started again when that changes, once no call's going on here)
+    const had = hello.host || null;
+    if (host.onHost) {
+      host.onHost((h) => {
+        const changed = !!(h && h.host) !== !!(had && had.host) || (h && h.elsewhere) !== (had && had.elsewhere) || (!(h && h.host) && !!(h && h.otherInCall) !== !!(had && had.otherInCall));
+        if (!changed) return;
+        if (state.mode === "idle") location.reload();
+        else reloadWhenIdle = true;
+      });
+    }
+    if (had && !had.host && had.elsewhere) return showElsewhere(had);
+    // (Ring when closed: said of the app this page is in — Cluster, in its Call tab)
+    if (had && had.app && had.app !== "Cluster Call") {
+      const label = $("ringClosed").closest("label");
+      label.title = label.title.replace(/Cluster Call/g, had.app);
+    }
     // (calls outside Tailscale: the app's own connection, or this page's: an iPhone's, the website's)
     if (OUT && !host.web) {
       if (desktop && desktop.outside) outside = nativeOutside({ call: (a, b) => desktop.outside(device, a, b), onChange: (cb) => desktop.onOutside(cb) });
@@ -1431,6 +1495,20 @@
     setInterval(() => {
       if (state.mode === "idle" && !document.hidden) refresh();
     }, 30000);
+  }
+
+  // The other app on this device has its calls ("Point to Cluster Call", the user's choice for both open): said, with
+  // its window a button away; nothing else here meanwhile.
+  function showElsewhere(h) {
+    const what = platform === "android" ? "phone" : "computer";
+    $("elsewhereText").textContent = h.otherInCall
+      ? `${h.elsewhere} is in a call on this ${what}: calls come here once it's over.`
+      : `${h.elsewhere} is open on this ${what}, so calls ring there.`;
+    $("elsewhereOpen").textContent = `Open ${h.elsewhere}`;
+    $("elsewhereOpen").onclick = () => Promise.resolve(host.showOther && host.showOther()).catch(() => {});
+    $("elsewhere").hidden = false;
+    document.querySelector(".home").hidden = true;
+    $("me").textContent = me && me.name ? `This device: ${me.name}` : "";
   }
 
   // (a pairing link opened in a browser: this browser named, then paired)

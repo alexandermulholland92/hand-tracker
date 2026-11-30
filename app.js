@@ -1850,6 +1850,8 @@
 
   // ---------- Startup ----------
   async function main() {
+    // (Cluster Call and Cluster at the top: Hand Tracker's, not Remote Recording's rig, which shows this page too)
+    if (/[?&]rig=1(&|$)/.test(location.search)) for (const id of ["clusterCallLink", "clusterLink"]) if (document.getElementById(id)) document.getElementById(id).hidden = true;
     videoFileInput.accept = VideoFormats.IMPORT_ACCEPT;
     setToggle(overlayToggle, overlayOn, "Overlay");
     setToggle(mirrorToggle, mirrorOn, "Mirror");
@@ -1868,6 +1870,19 @@
       if (viewerLink) {
         viewerLink.removeAttribute("target");
         viewerLink.textContent = "Recording Converter";
+      }
+      // (Cluster Call and Cluster open in place too, where this app has what each needs: its calls, and Cluster's
+      // requests to your devices)
+      const plugins = (window.Capacitor && window.Capacitor.Plugins) || {};
+      // (each with a way back to this page: ?in=hand-tracker; Cluster then without a Call tab of its own, this app's
+      // Cluster Call being beside it)
+      for (const [id, name, plugin, page] of [["clusterCallLink", "Cluster Call", "ClusterCall", "cluster-call.html"], ["clusterLink", "Cluster", "Cluster", "cluster.html"]]) {
+        const link = document.getElementById(id);
+        if (!link) continue;
+        link.removeAttribute("target");
+        link.href = `${page}?in=hand-tracker`;
+        link.textContent = name;
+        link.hidden = !plugins[plugin];
       }
       exportBtn.firstChild.textContent = "Save";
       motionExportBtn.firstChild.textContent = "Save";

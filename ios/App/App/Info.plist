@@ -67,9 +67,9 @@
 		<string>arm64</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Hand Tracker follows your hands with the camera: tracking, recording, motion capture and the hand mouse.</string>
+	<string>Hand Tracker follows your hands with the camera: tracking, recording, motion capture and the hand mouse; and sends your camera's picture in Cluster Call's calls.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Hand Tracker records sound with your videos if you choose to, listens as a baby monitor, and sends your voice when you talk to one.</string>
+	<string>Hand Tracker records sound with your videos if you choose to, listens as a baby monitor, and sends your voice when you talk to one or in Cluster Call's calls.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Hand Tracker reaches a computer's remote recording over Bluetooth when there's no network between them.</string>
 	<key>NSLocalNetworkUsageDescription</key>

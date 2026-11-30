@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand Tracker itself (the "full" flavor): Cluster Call's calls too, in its Cluster Call page at the top of its own
+     (the user, 2026-11-29: "have cluster call as a tab in hand tracker", closed "like Cluster Call"): its service that
+     keeps it ready for calls in the background (ClusterCallService.java, started again after the phone restarts:
+     ClusterCallBoot.java), and which of the phone's apps with calls takes them (CallHostProvider.java: Cluster Call's
+     own app and Cluster on the phone too, signed with the same key). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Hand Tracker's own apps with calls (signed with the same key) asking each other which takes them. -->
+    <permission
+        android:name="com.handtracker.permission.CALL_HOST"
+        android:label="Hand Tracker's apps' calls"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.handtracker.permission.CALL_HOST" />
+    <queries>
+        <package android:name="com.handtracker.clustercall" />
+        <package android:name="com.handtracker.cluster" />
+    </queries>
+    <!-- (plain HTTP, its calls' signals to your other devices' apps over Tailscale: ClusterCallServer.request() sends to
+         Tailscale addresses only, as in Cluster Call) -->
+    <application android:usesCleartextTraffic="true" tools:replace="android:usesCleartextTraffic">
+        <service
+            android:name=".ClusterCallService"
+            android:foregroundServiceType="specialUse"
+            android:exported="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Ready for video calls from the user's own devices over their Tailscale network, while the app is in the background" />
+        </service>
+        <receiver
+            android:name=".ClusterCallBoot"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <provider
+            android:name=".CallHostProvider"
+            android:authorities="${applicationId}.callhost"
+            android:exported="true"
+            android:permission="com.handtracker.permission.CALL_HOST" />
+    </application>
+</manifest>

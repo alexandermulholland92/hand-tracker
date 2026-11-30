@@ -123,7 +123,7 @@ function request(url, { method = "GET", body = null, timeout = SEND_MS } = {}) {
   });
 }
 
-function createClusterCall({ name = "", version = "", port = PORT, sim = null, web: webOpts = null, outside: outOpts = null, onSignal = () => ({ ok: true }), onOutside = () => {} } = {}) {
+function createClusterCall({ name = "", version = "", appName = "", port = PORT, sim = null, web: webOpts = null, outside: outOpts = null, onSignal = () => ({ ok: true }), onOutside = () => {} } = {}) {
   let server = null;
   let meCache = null, meAt = 0;
   const whois = new Map(); // address -> { user, host, at }
@@ -263,7 +263,8 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
     if (!mine && !(other && ["/vc/hello", "/vc/signal", "/vc/pull"].includes(url.pathname))) return reply(res, 403, { error: "Only your own devices." });
     if (req.method === "GET" && url.pathname === "/vc/hello") {
       const m = await me();
-      return reply(res, 200, { app: "cluster-call", name: name || (m && m.name) || "", version, os: process.platform, ...(mine && clients.size ? { web: webList() } : {}), ...(mine && savedHome() ? { home: true } : {}) });
+      // (by: which app has this device's calls — Cluster Call, Cluster or Hand Tracker)
+      return reply(res, 200, { app: "cluster-call", name: name || (m && m.name) || "", version, os: process.platform, ...(appName ? { by: appName } : {}), ...(mine && clients.size ? { web: webList() } : {}), ...(mine && savedHome() ? { home: true } : {}) });
     }
     if (url.pathname === "/vc/home") {
       // (your home on hand-tracker.com, between your own devices: yours, or one a phone of yours made)
@@ -352,15 +353,19 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
     return reply(res, 404, { error: "Nothing here." });
   }
 
+  // (its port taken by something else: started again later, once it's free — the other app with calls on this computer
+  // letting go of them, say: electron/call-host.js)
   async function start() {
     if (server) return;
-    server = http.createServer((req, res) => handle(req, res).catch((e) => reply(res, 500, { error: e.message })));
+    const s = http.createServer((req, res) => handle(req, res).catch((e) => reply(res, 500, { error: e.message })));
     await new Promise((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(listenPort, sim ? "127.0.0.1" : undefined, resolve);
+      s.once("error", reject);
+      s.listen(listenPort, sim ? "127.0.0.1" : undefined, resolve);
     });
+    server = s;
     if (mgr) mgr.start();
   }
+  const running = () => !!server;
 
   function stop() {
     if (server) server.close();
@@ -438,6 +443,13 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
 
   // (An address with its port when simulated, an IPv4 Tailscale address otherwise.)
   const at = (address) => (/:\d+$/.test(address) ? address : `${address}:${PORT}`);
+
+  // (who answers at this device's own address, when this app can't take its port: another of the apps with calls — an
+  // older Cluster Call, say — or something else)
+  async function atOwnAddress() {
+    const a = await ownAddress();
+    return a ? hello(a) : null;
+  }
 
   async function hello(address) {
     try {
@@ -750,7 +762,7 @@ function createClusterCall({ name = "", version = "", port = PORT, sim = null, w
     return r.json || { ok: true };
   }
 
-  return { start, stop, me, devices, send, trusted, pull, outsideDo, lookForHome, port: () => listenPort, webOn, webOff, webState: () => webState(web.error), clients: () => webList() };
+  return { start, stop, running, atOwnAddress, me, devices, send, trusted, pull, outsideDo, lookForHome, port: () => listenPort, webOn, webOff, webState: () => webState(web.error), clients: () => webList() };
 }
 
 // Bytes from a URL (a camera's picture): { status, type, data } (a Buffer).

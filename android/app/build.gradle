@@ -74,6 +74,12 @@ android {
         }
     }
     sourceSets {
+        // Cluster Call's calls (src/calls: its plugin, its service and server, its links to hand-tracker.com, which of
+        // the apps on the phone takes its calls): in Cluster Call, and in Hand Tracker and Cluster too (the user,
+        // 2026-11-29: "put a call tab in cluster", "have cluster call as a tab in hand tracker").
+        full.java.srcDirs += ["src/calls/java"]
+        cluster.java.srcDirs += ["src/calls/java"]
+        clustercall.java.srcDirs += ["src/calls/java"]
         main.assets.srcDirs = []
         full.assets.srcDirs = ["src/main/assets"]
         mouse.assets.srcDirs = ["src/mouse/assets"]

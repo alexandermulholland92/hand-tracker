@@ -11,7 +11,7 @@
      itself (http://<a Pi>:47830/) and passes its requests on to the other Pis (cluster/node/ht_cluster.py). -->
 <!-- (connect-src: 'self', the Pi that served the page in a browser; GitHub's "Latest build", which the
      iPhone app looks at for a newer build itself: cluster.js phoneApps) -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com https://*.ts.net:47835 https://cloudflareinsights.com; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com https://*.ts.net:47835 https://cloudflareinsights.com; frame-src 'self'; base-uri 'none'; form-action 'none'" />
 <title>Cluster</title>
 <!-- The look (appearance.js: Appearance in the app's settings): theme.css's colors, set before the page is drawn. -->
 <link rel="stylesheet" href="theme.css" />
@@ -33,6 +33,9 @@
   .tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; padding: 4px; border-radius: var(--radius-m); background: var(--surface); border: 1px solid var(--card-border); width: fit-content; max-width: 100%; }
   .tabs button { border-color: transparent; background: transparent; }
   .tabs button[aria-selected="true"] { background: var(--accent-bg); border-color: var(--accent); color: var(--accent-fg); }
+  /* The Call tab: Cluster Call's page in a frame, the window's height; a call ringing or going on marked on its tab */
+  #callFrame { display: block; width: 100%; height: calc(100vh - 150px); min-height: 520px; border: 0; background: transparent; }
+  #tabCall.live::after { content: " ●"; color: var(--go-fg, #2ecc71); }
   #note { font-size: 12px; color: var(--text-faint); margin: 0 0 10px; min-height: 16px; }
   #message { font-size: 13px; margin: 0 0 10px; padding: 8px 11px; border-radius: var(--radius-s); background: var(--ok-bg); color: var(--ok-fg); border: 1px solid var(--ok-border); }
   #message.err { background: var(--fail-bg); color: var(--fail-fg); border-color: var(--fail-border); }
@@ -140,6 +143,8 @@
     dialog { max-width: 94vw; padding: 14px; }
     .card { padding: 10px 11px; }
   }
+  /* Hand Tracker's Cluster on a phone: its way back (cluster.js) */
+  .back-link { display: inline-block; color: var(--accent-text); font-size: 13px; text-decoration: none; margin-bottom: 10px; }
 </style>
 </head>
 <body>
@@ -160,6 +165,7 @@
     <button role="tab" id="tabRigs" aria-selected="false">Camera rigs</button>
     <button role="tab" id="tabJobs" aria-selected="false">Jobs</button>
     <button role="tab" id="tabTransmission" aria-selected="false">Transmission</button>
+    <button role="tab" id="tabCall" aria-selected="false" hidden>Call</button>
   </div>
   <p id="note">Looking for devices over Tailscale…</p>
   <p id="message" hidden></p>
@@ -274,6 +280,11 @@
       <div id="trList"></div>
       <div class="buttons" style="margin-top:10px"><button id="trGiveBack">Give the torrents back to the window app</button></div>
     </div>
+  </section>
+  <!-- Call: all of Cluster Call (cluster-call.html in a frame; the user, 2026-11-29: "put a call tab in cluster"),
+       loaded as the page opens so a call rings in it; its tab shown when one does. -->
+  <section id="call" hidden>
+    <iframe id="callFrame" title="Cluster Call" allow="camera; microphone; fullscreen; picture-in-picture; autoplay; display-capture"></iframe>
   </section>
   <footer class="app-foot">
     <label title="How the app looks: Auto follows this device's light or dark setting. Remembered on this device.">Appearance <select id="appearanceSelect" data-appearance></select></label>

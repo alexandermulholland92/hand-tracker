@@ -147,7 +147,7 @@ async function startPhone() {
   if (!home) return null;
   const bin = (t) => path.join(home, "bin", isWin ? `${t}.exe` : t);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cluster-call-java-"));
-  const java_ = (f) => path.join(ROOT, "android/app/src/clustercall/java/com/handtracker/app", f);
+  const java_ = (f) => path.join(ROOT, "android/app/src/calls/java/com/handtracker/app", f);
   const javac = spawnSync(bin("javac"), ["-nowarn", "-encoding", "UTF-8", "-d", dir, java_("ClusterCallServer.java"), java_("OutsideLink.java"), java_("OutsideManager.java"),
     path.join(__dirname, "jvm/com/handtracker/app/ClusterCallHarness.java")], { encoding: "utf8" });
   if (javac.status !== 0) {
@@ -382,7 +382,7 @@ app.whenReady().then(async () => {
     // computer's Java has no such rule, so the run below can't show it: every signal from a real phone was refused,
     // "Cleartext HTTP traffic not permitted", 2026-11-27).
     const manifest = fs.readFileSync(path.join(ROOT, "android/app/src/clustercall/AndroidManifest.xml"), "utf8");
-    const server = fs.readFileSync(path.join(ROOT, "android/app/src/clustercall/java/com/handtracker/app/ClusterCallServer.java"), "utf8");
+    const server = fs.readFileSync(path.join(ROOT, "android/app/src/calls/java/com/handtracker/app/ClusterCallServer.java"), "utf8");
     check("The phone app may send plain HTTP (its signals), and only to devices on Tailscale",
       /<application[^>]*android:usesCleartextTraffic="true"/.test(manifest) && /onTailnet\(host\)/.test(server));
 
