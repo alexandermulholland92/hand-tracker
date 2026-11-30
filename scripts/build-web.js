@@ -156,6 +156,49 @@ for (const [from, rel] of pages) {
   write(rel, Buffer.from(text, "utf8"));
 }
 for (const rel of HAND_MOUSE ? HAND_MOUSE_LIBRARIES(LIBRARY_FILES) : CLUSTER ? [] : LIBRARY_FILES) write(vendorPath(rel), read(rel));
+
+// The website's pages name their scripts and stylesheets with a version ("?v=" and the start of the file's checksum),
+// and its scripts their workers and what those load: Cloudflare keeps a .js or .css file in a visitor's browser for 4
+// hours (hand-tracker.com's Browser Cache TTL, which wins over Pages' max-age=0), so a fix published reached a browser
+// that had opened the page earlier only hours later (the call page's iPhone fix: the other iPhone still ran the old
+// script, 2026-11-30). A page itself isn't kept, so its new names are seen at once; a file that didn't change keeps its
+// name, and the copy kept. Only the website's: the apps' pages are in the apps.
+function versionNames() {
+  const crypto = require("crypto");
+  const isFile = (rel) => {
+    try {
+      return fs.statSync(path.join(OUT, rel)).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const named = (ref) => /^[\w@./-]+\.(?:js|css)$/.test(ref) && !ref.startsWith("/") && !ref.split("/").includes("..") && isFile(ref);
+  const versions = new Map();
+  // (a script's checksum is of the file as written, the versioned names of its workers in it; a library's left as it is)
+  const version = (rel, seen) => {
+    if (versions.has(rel)) return versions.get(rel);
+    seen.add(rel);
+    let data = fs.readFileSync(path.join(OUT, rel));
+    if (rel.endsWith(".js") && !rel.startsWith("vendor/")) {
+      const name = (q, ref, whole) => (named(ref) && !seen.has(ref) ? `${q}${ref}?v=${version(ref, seen)}${q}` : whole);
+      const text = data.toString("utf8");
+      const out = text
+        .replace(/(new (?:Worker|URL)\(\s*)(["'])([^"'?#]+)\2/g, (whole, start, q, ref) => start + name(q, ref, `${q}${ref}${q}`))
+        .replace(/importScripts\(([^)]*)\)/g, (whole, list) => `importScripts(${list.replace(/(["'])([^"'?#]+)\1/g, (one, q, ref) => name(q, ref, one))})`);
+      if (out !== text) fs.writeFileSync(path.join(OUT, rel), (data = Buffer.from(out, "utf8")));
+    }
+    const v = crypto.createHash("sha256").update(data).digest("hex").slice(0, 10);
+    versions.set(rel, v);
+    return v;
+  };
+  for (const rel of fs.readdirSync(OUT).filter((f) => f.endsWith(".html"))) {
+    const text = fs.readFileSync(path.join(OUT, rel), "utf8");
+    const out = text.replace(/<(?:script|link)\b[^>]*>/g, (tag) => tag.replace(/(?<=\s)(src|href)="([^"?#]+)"/, (whole, attr, ref) => (named(ref) ? `${attr}="${ref}?v=${version(ref, new Set())}"` : whole)));
+    if (out !== text) fs.writeFileSync(path.join(OUT, rel), out);
+  }
+}
+if (arg("--website")) versionNames();
+
 if (HAND_MOUSE || CLUSTER) {
   console.log(`${path.relative(ROOT, OUT)}/ ready (${HAND_MOUSE ? "Hand Mouse" : "Cluster"}): ${count} files, ${(bytes / 1024 / 1024).toFixed(1)} MB`);
   process.exit(0);
