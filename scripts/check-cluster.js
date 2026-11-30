@@ -438,6 +438,14 @@ app.whenReady().then(async () => {
     await js("(() => { const s = document.getElementById('trOn'); s.value = 'faraway'; s.dispatchEvent(new Event('change')); })(); null");
     const choices = await until(() => js("!document.getElementById('trSplitField').hidden && !document.getElementById('trAfterField').hidden && document.getElementById('trAfterField').innerText"));
     check("...another computer chosen: whether to split it, and what happens once it's copied here", !!choices && /takes it over/.test(choices) && /keeps seeding it/.test(choices), choices);
+    // (a split: this Pi takes a share too, whenever it's free with room: the user, 2026-11-30, "when you split a
+    // download in transmission that pi is included as an option"; cluster/test_downloads.py checks the share itself)
+    const pickSplit = (v) => js(`(() => { const s = document.getElementById('trSplit'); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event('change')); })(); null`);
+    await pickSplit("files");
+    const splitNote = await until(() => js("(() => { const t = document.getElementById('trOnNote').textContent; return /^Shared out/.test(t) && t; })()"));
+    await pickSplit("");
+    check("...split chosen: shared out between the computers free with room for a share, this Pi too",
+      /^Shared out between the computers free with room for a share, \S+ too\.$/.test(splitNote || ""), splitNote);
     const farMagnet = "magnet:?xt=urn:btih:" + "c".repeat(40) + "&dn=Far+Film";
     await farBeat();
     await js(`document.getElementById('trMagnet').value = ${JSON.stringify(farMagnet)}; document.getElementById('trAdd').click(); null`);

@@ -681,8 +681,9 @@
     const st = m.status || {};
     if (m.name === "rig" && a.name === "start") return st.app === "not running";
     if (m.name === "rig" && a.name === "restart") return st.app === "running" && st.answering;
-    if (m.name === "downloads" && a.name === "getLibtorrent") return st.ready && !st.home && st.pieces === false;
-    if (m.name === "downloads" && a.name === "getTransmission") return st.ready === false && !st.home;
+    // (on the home too: it takes a share of a split as the other computers do)
+    if (m.name === "downloads" && a.name === "getLibtorrent") return st.ready && st.pieces === false;
+    if (m.name === "downloads" && a.name === "getTransmission") return st.ready === false;
     // (Hand Tracker's apps, modules/installs.py: only the ones not on that device, where it can put them in, one at a time)
     if (m.name === "installs" && a.name.startsWith("install-")) return !!st.canInstall && !st.doing && (st.apps || []).some((x) => `install-${x.slug}` === a.name && !x.here);
     return true;
@@ -1239,9 +1240,12 @@
     for (const r of document.querySelectorAll('input[name="trAfter"]')) r.checked = r.value === (prefs.after || "home");
     $("trAfterTitle").textContent = `Once it's copied to ${home.name}`;
     $("trAfterHome").textContent = `${home.name} takes it over: its Transmission checks its copy and seeds it, and the computer's copy is deleted`;
+    // (a split: shared out between the computers free with room for a share, the home among them whenever it is: the
+    // user, 2026-11-30, "when you split a download in transmission that pi is included as an option")
+    const split = away && $("trSplit").value;
     $("trOnNote").textContent = !hasDownloads(home) ? `Other computers can download too once ${home.name}'s service is updated.` :
-      on.value === "freest" ? `The least busy network right now, among the computers free with room for it: ${home.name} too, and ${home.name} first if it's about as free (nothing to copy then).` :
-      away && $("trSplit").value === "pieces" ? "Each computer needs libtorrent (Get libtorrent, under its Downloads on the Devices tab)." : "";
+      split ? `Shared out between the computers free with room for a share, ${home.name} too${split === "pieces" ? "; each needs libtorrent (Get libtorrent, under its Downloads on the Devices tab)" : ""}.` :
+      on.value === "freest" ? `The least busy network right now, among the computers free with room for it: ${home.name} too, and ${home.name} first if it's about as free (nothing to copy then).` : "";
   }
   $("trOn").onchange = () => {
     setDlPrefs({ where: $("trOn").value });
@@ -1255,6 +1259,7 @@
 
   const pct1 = (x) => `${(Math.floor((x || 0) * 1000 + 1e-6) / 10).toFixed(1)}%`;
   function partLine(home, p) {
+    const mine = p.device === home.name; // (the home's own share: put in place there, not copied over)
     let words;
     if (!p.heard) words = "not answering";
     else if (p.state === "downloading") {
@@ -1263,10 +1268,10 @@
       words = `${pct1(p.pct)}${left ? ` · ${left}` : ""} · ↓ ${rate(p.down)} ↑ ${rate(p.up)}${peers}${p.free === false ? ` (waiting: ${p.why || "busy"})` : ""}`;
     } else if (p.state === "copying" && p.turn) {
       const left = p.copyRate > 0 && p.size ? timeLeft((p.size - p.copied) / p.copyRate) : "";
-      words = `copying to ${home.name}: ${pct1(p.size ? p.copied / p.size : 0)}${p.copyRate ? ` (${rate(p.copyRate)})` : ""}${left ? ` · ${left}` : ""}`;
+      words = `${mine ? "putting it in place" : `copying to ${home.name}`}: ${pct1(p.size ? p.copied / p.size : 0)}${p.copyRate ? ` (${rate(p.copyRate)})` : ""}${left ? ` · ${left}` : ""}`;
     }
-    else if (p.state === "copied") words = `copied to ${home.name}`;
-    else words = `downloaded: waiting its turn to copy to ${home.name}${p.free === false ? ` (${p.why || "busy"})` : ""}`;
+    else if (p.state === "copied") words = mine ? "in place" : `copied to ${home.name}`;
+    else words = `downloaded: waiting its turn to ${mine ? "be put in place" : `copy to ${home.name}`}${p.free === false ? ` (${p.why || "busy"})` : ""}`;
     const what = p.files != null ? ` (${p.files} file${p.files === 1 ? "" : "s"})` : p.count != null ? ` (${p.count} piece${p.count === 1 ? "" : "s"})` :
       p.pieces ? ` (pieces ${p.pieces[0] + 1} to ${p.pieces[1]})` : "";
     return el("div", { className: "cams" }, `${p.device}${what}: ${words}${p.error ? " · ⚠ " + p.error : ""}`);
@@ -1305,7 +1310,7 @@
       downloading: allCopied ? `all copied: ${home.name} puts it together` : d.fromTr ? `split between ${who}: the pieces ${home.name}'s Transmission was missing (it had ${pct1(d.had)})` :
         d.split ? `split between ${who} (${d.split === "files" ? "by files" : "by pieces"})` : `on ${who}`,
       checking: d.fromTr ? `on ${home.name}: its Transmission checks the pieces${checks}, then goes on` : `on ${home.name}: its Transmission checks it${checks}, then seeds it`,
-      seeding: `on ${home.name}, not seeded there; ${who} ${keep} seeding it`,
+      seeding: d.parts.some((p) => p.device === home.name) ? `on ${home.name}; ${who} keep seeding their parts of it` : `on ${home.name}, not seeded there; ${who} ${keep} seeding it`,
       failed: "stopped",
     }[d.state] || d.state;
     const then = d.state === "checking" || d.state === "seeding" || d.state === "failed" ? "" : d.fromTr ? ` · then copied into ${home.name}'s files, where its Transmission goes on` :
@@ -1323,9 +1328,10 @@
   // A torrent the cluster's Transmission has begun, split between computers by the pieces it's still missing (the
   // user, 2026-11-28: "is there a way to set already downloading torrents to be split by pieces between computers?"
   // -> "yes build it"): the home says why not, where it can't be (two computers free with libtorrent that takes a list
-  // of pieces are needed).
+  // of pieces are needed). The home takes a share too whenever it can (its own share's side: c.share).
   function splitButton(home, t, key) {
-    const able = spread.computers.filter((c) => !c.home && c.heard && c.ready && c.free && c.pieces && c.sets).map((c) => c.name);
+    const able = spread.computers.filter((c) => { const w = c.home ? c.share : c; return !!(w && w.heard && w.ready && w.free && w.pieces && w.sets); })
+      .sort((a, b) => !!b.home - !!a.home).map((c) => c.name);
     return el("button", {
       textContent: "Split between computers",
       title: able.length >= 2 ? `Its missing pieces shared out between ${able.slice(0, 4).join(", ")}` : "Needs two computers free with libtorrent that takes a list of pieces",

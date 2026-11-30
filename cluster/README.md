@@ -304,6 +304,10 @@ for that Pi.
     Transmission's own files on the home, then its Transmission checks them and goes on, seeding it
     once it has all of it. **Stop splitting** deletes the parts; the Transmission checks what it has
     (the pieces copied so far too) and goes on by itself.
+  - **The home takes a share of a split too**, either kind, whenever it's free with room (for its
+    share, and all of the download, which ends up on it): as the other computers do, with its own
+    Transmission or pieces.py in its own `~/ht-cluster-downloads` (left out of **Choose a folder**),
+    its part then put in place on it in turn, nothing sent. It's never left out for another computer.
   - **Once it's copied to the home**, chosen each time too: the home **takes it over** (its
     Transmission checks its copy and seeds it; once it has all of it, the computers' copies are
     deleted), or the computers **keep seeding it** (the home has its copy, which it doesn't seed);
@@ -326,7 +330,8 @@ for that Pi.
   - **On the Pis:** its Transmission runs as your account (`ht-cluster-own-transmission`, started by
     the root helper), with its settings in `~/.local/share/ht-cluster/own-transmission`. On the PC:
     in Cluster-Linux, through `node/windows/transmission.sh own-start`. **Get libtorrent** (under
-    each computer's Downloads) puts Debian's `python3-libtorrent` there, for splitting by pieces.
+    each computer's Downloads, the home's too) puts Debian's `python3-libtorrent` there, for
+    splitting by pieces.
 
 A new module is a new file in `node/modules/` (what it needs is described in `node/ht_cluster.py`).
 It reaches every Pi with the service's own updates. The app shows a module it doesn't know yet
@@ -392,8 +397,8 @@ python3 cluster/test_downloads.py
 This checks downloads on other computers with three simulated (the home and two others): the most
 free network chosen, a download copied to the home and taken over there, splitting by files and by
 pieces (and a magnet link's file list first), a torrent the home's Transmission began split by the
-pieces it's missing, keeping on seeding then handing over, pausing, recording, removing, and what's
-refused. Its stand-in Transmissions and pieces.py "download" from
+pieces it's missing, the home's own share of each split (none while it records), keeping on
+seeding then handing over, pausing, recording, removing, and what's refused. Its stand-in Transmissions and pieces.py "download" from
 a folder at a steady pace.
 
 ```bash

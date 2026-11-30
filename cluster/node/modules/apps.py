@@ -1259,7 +1259,8 @@ def act_folders(node, args):
     if not (path == home or path.startswith(home.rstrip(os.sep) + os.sep)) or not os.path.isdir(path):
         return {"ok": False, "error": "Only folders in your home."}
     try:
-        subs = sorted(e.name for e in os.scandir(path) if e.is_dir() and not e.name.startswith("."))
+        # (not the cluster's downloads' own folder: the home's share of a split is downloaded there, downloads.py)
+        subs = sorted(e.name for e in os.scandir(path) if e.is_dir() and not e.name.startswith(".") and not (path == home and e.name == "ht-cluster-downloads"))
     except OSError as e:
         return {"ok": False, "error": str(e)}
     return {"ok": True, "path": path, "home": home, "parent": os.path.dirname(path) if path != home else None, "folders": subs[:500]}
