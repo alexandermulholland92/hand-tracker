@@ -1758,6 +1758,42 @@ function registerRemoteIpc() {
     const port = simulatedPorts.get(key);
     return { port, serial: m.serial || "", usb: m.serial ? "03e7:f63b" : (m.usb || "").split(",")[0], ports: [port] };
   });
+  // A webcam's own controls that its browser track hasn't (multi-camera.js, every USB camera's own settings,
+  // 2026-11-30): on Linux its Gain, through v4l2 (v4l2-ctl): its /dev/video node found by the USB ids in its name
+  // ("USB Camera (0c45:6366)", as Chromium names cameras there), set (changes.gain) and read -> { gain: { min, max,
+  // step, value } }, {} (it has none), or null (not here, or not found).
+  handle("remote:camera-control", (event, label, changes = {}) => {
+    const m = /\(([0-9a-f]{4}):([0-9a-f]{4})\)\s*$/i.exec(String(label || ""));
+    if (process.platform !== "linux" || !m) return null;
+    const [vid, pid] = [m[1].toLowerCase(), m[2].toLowerCase()];
+    let dev = null;
+    try {
+      const nodes = fs.readdirSync("/sys/class/video4linux").filter((n) => /^video\d+$/.test(n)).sort((a, b) => Number(a.slice(5)) - Number(b.slice(5)));
+      for (const name of nodes) {
+        try {
+          const usb = path.dirname(fs.realpathSync(`/sys/class/video4linux/${name}/device`)); // (its USB interface's device)
+          const read = (f) => fs.readFileSync(path.join(usb, f), "utf8").trim().toLowerCase();
+          const index = fs.readFileSync(`/sys/class/video4linux/${name}/index`, "utf8").trim(); // (0: its pictures; 1: its metadata)
+          if (read("idVendor") === vid && read("idProduct") === pid && index === "0") {
+            dev = `/dev/${name}`;
+            break;
+          }
+        } catch {}
+      }
+    } catch {
+      return null;
+    }
+    if (!dev) return null;
+    const v4l2 = (args) => new Promise((resolve) => require("child_process").execFile("v4l2-ctl", ["-d", dev, ...args], { timeout: 5000 }, (err, out) => resolve(err ? null : String(out || ""))));
+    return (async () => {
+      const gain = changes && typeof changes.gain === "number" && Number.isFinite(changes.gain) ? Math.round(changes.gain) : null;
+      if (gain !== null) await v4l2([`--set-ctrl=gain=${gain}`]);
+      const out = await v4l2(["--list-ctrls"]);
+      if (out === null) return null; // (no v4l2-ctl here)
+      const g = /\bgain 0x[0-9a-f]+ \(int\)\s*: min=(-?\d+) max=(-?\d+) step=(\d+) default=-?\d+ value=(-?\d+)/.exec(out);
+      return g ? { gain: { min: Number(g[1]), max: Number(g[2]), step: Number(g[3]) || 1, value: Number(g[4]) } } : {};
+    })();
+  });
   handle("remote:new-key", () => remoteRecord.newKey());
   // The takes in the remote recording folder, on this computer's own screen too: listed, and
   // their details asked for and changed (their files renamed to match: remote-record.js).

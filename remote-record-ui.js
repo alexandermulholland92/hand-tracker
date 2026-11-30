@@ -909,7 +909,9 @@
       const second = !c.id.startsWith("oak:") && cams().secondLook ? { secondLook: cams().secondLook(c.id) } : {};
       // A webcam's full screen as video (H.264 made here while a page plays it): its own switch.
       const video = !/^(oak|kinect|ps4):/.test(c.id) && cams().cameraVideo ? { video: cams().cameraVideo(c.id) } : {};
-      return { id: c.id, label: c.label, present: c.present, use: picked.includes(c.id), role, tracking, ...oak, ...second, ...video };
+      // A webcam's own settings (every USB camera's, 2026-11-30): its hand model, picture, night vision, objects and controls.
+      const webcam = !/^(oak|kinect|ps4):/.test(c.id) && cams().webcamSettings ? { webcam: cams().webcamSettings(c.id) } : {};
+      return { id: c.id, label: c.label, present: c.present, use: picked.includes(c.id), role, tracking, ...oak, ...second, ...video, ...webcam };
     });
   }
 
@@ -1402,6 +1404,17 @@
       const restarts = Object.keys(o.options || {}).some((k) => k === "size" || k === "mics" || k === "processing");
       return { ok: true, message: running ? (restarts ? `${labelOf(o.id)} starts again with its new settings (a few seconds).` : `${labelOf(o.id)}: done.`) : `Saved: ${labelOf(o.id)} starts with these.` };
     }
+    if (action === "webcam") {
+      // One webcam's own settings: remembered for it; running, it takes them as it runs (its hand model, hands, picture
+      // size or frame rate: it starts again).
+      const o = data.webcam || {};
+      if (!cams().setWebcamSettings || !o.id || /^(oak|kinect|ps4):/.test(String(o.id))) return { ok: false, message: "That camera has no such settings." };
+      if (recording) return { ok: false, message: "Stop recording first." };
+      cams().setWebcamSettings(o.id, o.options || {});
+      const running = cams().isActive() && pickedIds().includes(o.id);
+      const restarts = Object.keys(o.options || {}).some((k) => ["model", "hands", "size", "fps"].includes(k));
+      return { ok: true, message: running ? (restarts ? `${labelOf(o.id)} starts again with its new settings (a few seconds).` : `${labelOf(o.id)}: done.`) : `Saved: ${labelOf(o.id)} starts with these.` };
+    }
     if (action === "ps4") {
       // One PS4 camera's own settings: remembered for it; running, it takes them as it runs (its
       // picture size or frame rate: it starts again).
@@ -1699,10 +1712,10 @@
     remote.onWantPreviews(setPreviews);
     // (The cameras whose video a page is playing full screen: a webcam's is made only then.)
     if (remote.onVideoWant) remote.onVideoWant((ids) => cams() && cams().setVideoWant && cams().setVideoWant(ids));
-    remote.onCommand(async ({ id, action, details: d, camera, pick: p, mode, settings: st, sentry, baby, oak, kinect, ps4, plant }) => {
+    remote.onCommand(async ({ id, action, details: d, camera, pick: p, mode, settings: st, sentry, baby, oak, kinect, ps4, webcam, plant }) => {
       let result;
       try {
-        result = await carryOut(action, { details: d, camera, pick: p, mode, settings: st, sentry, baby, oak, kinect, ps4, plant });
+        result = await carryOut(action, { details: d, camera, pick: p, mode, settings: st, sentry, baby, oak, kinect, ps4, webcam, plant });
       } catch (err) {
         result = { ok: false, message: errText(err) };
       }

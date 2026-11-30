@@ -137,6 +137,7 @@ const STEPS = [
   ["live-rigs", [], ({ js }) => checkLiveRigs(js)],
   ["several-cameras", [], ({ js }) => checkSeveralCameras(js)],
   ["several-cameras-settings", [], ({ js }) => checkSeveralCamerasSettings(js)],
+  ["webcam-settings", [], ({ js }) => checkWebcamSettings(js)],
   ["several-oak-cameras", [], ({ js }) => checkSeveralOakCameras(js)],
   ["oak-tiles-far", [], ({ js }) => checkOakTilesFar(js)],
   ["oak-options", [], ({ js }) => checkOakOptions(js)],
@@ -161,6 +162,7 @@ const STEPS = [
   ["remote-video-server", [], () => checkRemoteVideoServer()],
   ["remote-video", [], ({ js }) => checkRemoteVideo(js)],
   ["remote-webcam-video", [], ({ js }) => checkRemoteWebcamVideo(js)],
+  ["remote-webcam-settings", [], ({ js }) => checkRemoteWebcamSettings(js)],
   ["remote-launcher", ["remote-recording"], ({ js }) => checkRemoteLauncher(js)], // downloads the take it saved
   ["remote-hotspot-wifi", [], () => checkRemoteHotspotWifi()],
   ["remote-settings-page", [], () => checkRemoteSettingsPage()],
@@ -3423,6 +3425,207 @@ async function checkSeveralCamerasSettings(js) {
     JSON.stringify(t));
 }
 
+// A webcam's own settings (every USB camera's: the user, 2026-11-30, "set it up with settings like the oaks have"),
+// against the test camera in a tile: Picture (Black and white) and Night vision change its picture as it runs (Night
+// vision Automatic with a stand-in dark, grey or light picture); Hand model, Hands, Picture size and Frame rate start it
+// again with them; its own controls (a stand-in for its camera's: the test camera has none) are set on its camera, a
+// time set by hand no longer automatic; Find objects finds them (a stand-in object finder) and its Show objects draws
+// them or not; all remembered for it, and its ⚙ has them.
+async function checkWebcamSettings(js) {
+  const r = await js(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const until = async (fn, ms = 20000) => { for (let t = 0; t < ms; t += 100) { let v = null; try { v = fn(); } catch {} if (v) return v; await sleep(100); } return null; };
+    const frame = () => document.querySelector("#multiCamGrid iframe");
+    const win = () => frame().contentWindow;
+    const status = () => (MultiCamera._tiles()[0] || {}).status;
+    const running = () => until(() => { const s = status(); return s && s.fps > 0 && !s.error && win().Tile && win().Tile.webcam && win().HandTracker.getTrack() ? true : null; });
+    const filter = () => win().HandTracker.getPictureFilter();
+    const saved = (id) => ((JSON.parse(localStorage.getItem("hand-tracker:prefs")) || {}).webcamOptions || {})[id] || null;
+    const showObjects = document.querySelector('[data-show="objects"]');
+    const out = {};
+    const realFinder = window.ObjectFinder;
+    let id = "", view = null, objectsWasOn = null;
+    try {
+      if (MultiCamera.isActive()) MultiCamera.close();
+      await sleep(300);
+      const cams = await HandTracker.listCameras();
+      id = cams[0].deviceId;
+      MultiCamera.setWebcamSettings(id, null); // (from scratch)
+      out.defaults = MultiCamera.webcamSettings(id);
+      view = { rotation: out.defaults.rotation, mirror: out.defaults.mirror };
+      await MultiCamera.start([id]);
+      out.started = await running();
+      const src0 = frame().src;
+      // Black and white, then Night vision on and off again: as it runs, not started again.
+      MultiCamera.setWebcamSettings(id, { picture: "mono" });
+      await sleep(300);
+      out.mono = { filter: filter(), same: frame().src === src0 };
+      MultiCamera.setWebcamSettings(id, { night: "on" });
+      out.night = { filter: await until(() => /brightness/.test(filter()) && filter(), 5000), now: !!(await until(() => MultiCamera.webcamSettings(id).nightNow, 3000)), same: frame().src === src0 };
+      MultiCamera.setWebcamSettings(id, { night: "off", picture: "color" });
+      await sleep(300);
+      out.plain = filter();
+      // Night vision Automatic: its picture as measured made dark, grey (its own infrared light on) or light and colourful.
+      const w = win(), proto = w.CanvasRenderingContext2D.prototype, realRead = proto.getImageData;
+      const fakes = { dark: [20, 20, 20], grey: [120, 120, 120], light: [200, 80, 40] };
+      proto.getImageData = function (...a) {
+        const d = realRead.apply(this, a);
+        const f = fakes[w.__picture];
+        if (f && this.canvas.width === 40 && this.canvas.height === 30) for (let i = 0; i < d.data.length; i += 4) [d.data[i], d.data[i + 1], d.data[i + 2]] = f;
+        return d;
+      };
+      try {
+        w.__picture = "light";
+        MultiCamera.setWebcamSettings(id, { night: "auto" });
+        await sleep(2500);
+        out.auto = { lightAtFirst: filter() };
+        w.__picture = "dark";
+        const t0 = Date.now();
+        out.auto.dark = await until(() => /^grayscale\\(1\\) brightness/.test(filter()) && filter(), 8000);
+        out.auto.darkAfter = Date.now() - t0;
+        await sleep(2500);
+        out.auto.gain = Number((/brightness\\(([\\d.]+)\\)/.exec(filter()) || [])[1]);
+        w.__picture = "light";
+        out.auto.light = (await until(() => filter() === "", 10000)) === null ? filter() : "";
+        w.__picture = "grey";
+        out.auto.grey = await until(() => /^grayscale\\(1\\) brightness/.test(filter()) && filter(), 8000);
+      } finally {
+        w.__picture = null;
+        proto.getImageData = realRead;
+      }
+      MultiCamera.setWebcamSettings(id, { night: "off" });
+      // Its own controls: a stand-in for its camera's (its controls as they are, changed as they're set).
+      const calls = [], now = { width: 1280, height: 720, frameRate: 30, brightness: 128, contrast: 50, exposureTime: 100, exposureMode: "continuous", whiteBalanceMode: "continuous" };
+      const caps = { width: { min: 160, max: 1280 }, height: { min: 120, max: 720 }, brightness: { min: 0, max: 255, step: 1 }, contrast: { min: 0, max: 100, step: 1 },
+        exposureTime: { min: 1, max: 5000, step: 1 }, exposureMode: ["manual", "continuous"], whiteBalanceMode: ["continuous"] };
+      const stand = { getCapabilities: () => caps, getSettings: () => ({ ...now }), applyConstraints: async (c) => { calls.push(JSON.parse(JSON.stringify(c))); for (const a of c.advanced || []) Object.assign(now, a); } };
+      const realTrack = w.HandTracker.getTrack;
+      w.HandTracker.getTrack = () => stand;
+      try {
+        await sleep(800); // (its ⚙'s picture of it: read every half second)
+        const info = MultiCamera.webcamSettings(id);
+        out.info = { sizes: info.sizes, controls: info.controls };
+        MultiCamera.setWebcamSettings(id, { controls: { brightness: 140, exposureTime: 200 } });
+        await until(() => calls.length, 3000);
+        out.controls = { calls: calls.splice(0), kept: (saved(id) || {}).controls || null };
+        await sleep(800);
+        out.controls.shown = MultiCamera.webcamSettings(id).controls;
+        MultiCamera.setWebcamSettings(id, { picture: "mono" }); // (not set again on its camera with each other change)
+        await sleep(500);
+        out.controls.notAgain = calls.length;
+        MultiCamera.setWebcamSettings(id, { picture: "color" });
+        // Its ⚙: its settings and its own controls; a slider let go there and Automatic exposure set on its camera.
+        document.querySelector("#multiCamGrid button.gear").click();
+        const panel = await until(() => { const p = document.querySelector("#multiCamGrid .multi-cam-set"); return p && !p.hidden && p.querySelector('[data-csctl="contrast"]') && p; }, 5000);
+        out.panel = { open: !!panel };
+        if (panel) {
+          out.panel.sets = [...panel.querySelectorAll('[data-cskind="webcam"][data-csset]')].map((e) => e.dataset.csset);
+          out.panel.ctls = [...panel.querySelectorAll("[data-csctl]")].map((e) => e.dataset.csctl + (e.disabled ? ":off" : ""));
+          out.panel.sizes = [...panel.querySelectorAll('select[data-csset="size"] option')].map((o) => o.value);
+          const slider = panel.querySelector('[data-csctl="contrast"]');
+          slider.value = "70";
+          slider.dispatchEvent(new Event("input", { bubbles: true }));
+          out.panel.shownValue = slider.closest(".cs-row").querySelector(".cs-val").textContent;
+          slider.dispatchEvent(new Event("change", { bubbles: true }));
+          await until(() => calls.length, 3000);
+          out.panel.slid = calls.splice(0);
+          const autoBtn = await until(() => document.querySelector('#multiCamGrid .multi-cam-set [data-csset="ctl:exposureAuto"]'), 3000);
+          out.panel.autoWas = autoBtn && autoBtn.getAttribute("aria-pressed");
+          if (autoBtn) autoBtn.click();
+          await until(() => calls.length, 3000);
+          out.panel.auto = calls.splice(0);
+          const turn = await until(() => document.querySelector('#multiCamGrid .multi-cam-set select[data-csset="rotation"]'), 3000);
+          turn.value = "90";
+          turn.dispatchEvent(new Event("change", { bubbles: true }));
+          out.panel.turned = await until(() => w.HandTracker.getRotation() === 90 && document.querySelector("#multiCamGrid button.rot").textContent, 3000);
+          const pic = await until(() => document.querySelector('#multiCamGrid .multi-cam-set select[data-csset="picture"]'), 3000);
+          pic.value = "mono";
+          pic.dispatchEvent(new Event("change", { bubbles: true }));
+          out.panel.mono = await until(() => filter() === "grayscale(1)", 3000);
+          MultiCamera.setWebcamSettings(id, { picture: "color", rotation: view.rotation });
+          document.querySelector("#multiCamGrid button.gear").click();
+        }
+      } finally {
+        w.HandTracker.getTrack = realTrack;
+      }
+      // Find objects: found by the object finder (a stand-in), drawn while its Show objects is on, whatever the main
+      // window's Show → Objects; none once Find objects is off.
+      let asked = 0;
+      window.ObjectFinder = { ...realFinder, find: async () => { asked++; return [{ label: "person", score: 0.9, box: [0.1, 0.1, 0.5, 0.9] }]; } };
+      objectsWasOn = showObjects.classList.contains("active") || showObjects.getAttribute("aria-pressed") === "true";
+      if (objectsWasOn) showObjects.click(); // (the main window's off)
+      MultiCamera.setWebcamSettings(id, { detect: true });
+      out.found = { shown: !!(await until(() => { const o = win().Tile.objects(); return o && o.length === 1 && o[0].label === "person"; }, 6000)),
+        drawnAnyway: win().Tile.options().display.objects === true };
+      MultiCamera.setWebcamSettings(id, { showObjects: false });
+      await sleep(1200);
+      out.found.hidden = win().Tile.objects() === null;
+      MultiCamera.setWebcamSettings(id, { showObjects: true, detect: false });
+      await sleep(1200);
+      out.found.off = win().Tile.objects() === null;
+      const askedThen = asked;
+      await sleep(1200);
+      out.found.stopped = asked === askedThen && asked > 0;
+      window.ObjectFinder = realFinder;
+      // Hand model, Hands, Picture size and Frame rate: started again with them (its camera asked for that size and rate).
+      MultiCamera.setWebcamSettings(id, { size: "640x480", hands: 1, fps: 15, model: "lite" });
+      out.restart = { src: await until(() => /size=640x480/.test(frame().src) && frame().src, 8000) };
+      out.restart.back = await running();
+      out.restart.hands = win().HandTracker.getMaxHands();
+      out.restart.asked = win().HandTracker.getTrack().getConstraints();
+      out.restart.settings = MultiCamera.webcamSettings(id);
+      // Remembered for it: started with them next time.
+      MultiCamera.close();
+      await sleep(500);
+      out.kept = saved(id);
+      await MultiCamera.start([id]);
+      out.again = (await running()) && frame().src;
+    } catch (err) {
+      out.error = String((err && err.stack) || err);
+    } finally {
+      window.ObjectFinder = realFinder;
+      if (objectsWasOn && !(showObjects.classList.contains("active") || showObjects.getAttribute("aria-pressed") === "true")) showObjects.click();
+      if (MultiCamera.isActive()) MultiCamera.close();
+      await sleep(300);
+      if (id) {
+        MultiCamera.setWebcamSettings(id, null);
+        if (view) MultiCamera.setWebcamSettings(id, { rotation: view.rotation, mirror: view.mirror });
+        MultiCamera.setWebcamSettings(id, null); // (its turn and flip kept; its own settings forgotten again)
+      }
+    }
+    return out;
+  })()`).catch((err) => ({ error: String((err && err.message) || err) }));
+  const only = (calls) => (Array.isArray(calls) && calls.length === 1 && calls[0] && Array.isArray(calls[0].advanced) && calls[0].advanced.length === 1 ? calls[0].advanced[0] : null);
+  const sameAs = (o, want) => !!o && Object.keys(o).length === Object.keys(want).length && Object.keys(want).every((k) => o[k] === want[k]);
+  const ideal = (v) => (typeof v === "number" ? v : v && v.ideal); // (Chromium gives { ideal: 640 } back as 640)
+  const d = r.defaults || {}, m = r.mono || {}, n = r.night || {}, a = r.auto || {}, info = r.info || {}, c = r.controls || {}, p = r.panel || {}, f = r.found || {}, rs = r.restart || {};
+  check("A webcam's own settings to start: Hand model (the main window's), both hands, Automatic picture size and frame rate, Colour, Night vision off, Find objects off, Show objects on",
+    !r.error && ["lite", "full"].includes(d.model) && d.hands === 2 && d.size === "auto" && d.fps === 0 && d.picture === "color" && d.night === "off" && d.detect === false && d.showObjects === true &&
+      d.running === false && r.started === true, JSON.stringify(r));
+  check("A webcam's Picture and Night vision change its picture as it runs (not started again): Black and white; Night vision On: black and white and brightened (said under its ⚙); Off: as it was",
+    m.filter === "grayscale(1)" && m.same && /^grayscale\(1\) brightness\([\d.]+\) contrast\(1\.15\)$/.test(n.filter || "") && n.now && n.same && r.plain === "", JSON.stringify({ mono: m, night: n, plain: r.plain }));
+  check("A webcam's Night vision Automatic: on a few seconds after its picture goes dark, brightened to see by; off again once it's light and colourful; on when it's grey (its own infrared light on)",
+    a.lightAtFirst === "" && !!a.dark && a.darkAfter >= 1500 && a.gain > 1.5 && a.light === "" && !!a.grey, JSON.stringify(a));
+  check("A webcam's own controls, as its camera has them (and the picture sizes it can give): set on its camera as they're changed, an exposure time set by hand no longer automatic; kept for it; not set again with each other change",
+    info.sizes && info.sizes.join() === "1280x720,800x600,640x480,352x288,320x240" && info.controls && info.controls.brightness && info.controls.brightness.max === 255 && info.controls.exposureAuto === true &&
+      !("whiteBalanceAuto" in info.controls) && sameAs(only(c.calls), { brightness: 140, exposureTime: 200, exposureMode: "manual" }) &&
+      c.kept && c.kept.brightness === 140 && c.kept.exposureTime === 200 && c.kept.exposureAuto === false && c.shown && c.shown.exposureAuto === false && c.shown.exposureTime.value === 200 && c.notAgain === 0,
+    JSON.stringify({ info, controls: c }));
+  check("A webcam's ⚙: Hand model, Hands, Picture size (those its camera gives), Frame rate, Picture, Turned, Mirrored, Night vision, Find and Show objects, and its own controls; changed there, they're set (a slider as it's let go, Automatic exposure, its turn, Black and white)",
+    p.open && (p.sets || []).join() === "model,hands,size,fps,picture,rotation,mirror,night,detect,showObjects,ctl:exposureAuto" && (p.ctls || []).join() === "brightness,contrast,exposureTime" &&
+      (p.sizes || []).join() === "auto,1280x720,800x600,640x480,352x288,320x240" && p.shownValue === "70" &&
+      sameAs(only(p.slid), { contrast: 70 }) && p.autoWas === "false" && sameAs(only(p.auto), { exposureMode: "continuous" }) &&
+      /90/.test(p.turned || "") && p.mono === true, JSON.stringify(p));
+  check("A webcam's Find objects: found in its picture by the object finder here, drawn while its own Show objects is on (whatever the main window's Show → Objects), none once Find objects is off",
+    f.shown && f.drawnAnyway && f.hidden && f.off && f.stopped, JSON.stringify(f));
+  check("A webcam's Hand model, Hands, Picture size and Frame rate start it again with them (its camera asked for that size and rate, one hand looked for); remembered for it and started with them next time",
+    !!rs.src && /[?&]size=640x480/.test(rs.src) && /[?&]hands=1/.test(rs.src) && /[?&]fps=15/.test(rs.src) && /[?&]model=0/.test(rs.src) && rs.back === true && rs.hands === 1 &&
+      rs.asked && ideal(rs.asked.width) === 640 && ideal(rs.asked.height) === 480 && rs.asked.frameRate && rs.asked.frameRate.max === 15 &&
+      rs.settings && rs.settings.size === "640x480" && rs.settings.hands === 1 && rs.settings.fps === 15 && rs.settings.model === "lite" &&
+      r.kept && r.kept.size === "640x480" && r.kept.fps === 15 && typeof r.again === "string" && /[?&]size=640x480/.test(r.again) && /[?&]fps=15/.test(r.again),
+    JSON.stringify({ restart: rs, kept: r.kept, again: r.again }));
+}
+
 // Far-away hands with OAK cameras in tiles: it runs on the camera, so turning it on (or off)
 // starts each OAK camera again in that mode; their hands carry on afterwards.
 async function checkOakTilesFar(js) {
@@ -4304,6 +4507,147 @@ async function checkRemoteWebcamVideo(js) {
     check("A webcam's full screen as video, where this computer can't make H.264: its switch on, full screen shows its pictures as before",
       !out.error && out.listedOn === true && p.img && fps(p.rate) > 0, JSON.stringify(out));
   }
+}
+
+// A webcam's own settings on remote recording's page (every USB camera's, 2026-11-30): under its ⚙ there (not an OAK
+// camera's, which has its own), sent to the computer (which refuses anything else) and remembered for it; it starts with
+// them; changed as it runs (Night vision there and then; Picture size starts it again, as the page says).
+async function checkRemoteWebcamSettings(js) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const out = {};
+  let win = null, wasOn = true, base = "", key = "", web = "";
+  const post = (action, extra = {}) => fetch(base + "/api/command", { method: "POST", headers: { "X-Key": key, "Content-Type": "application/json" }, body: JSON.stringify({ action, ...extra }) });
+  const state = async () => (await fetch(base + "/api/state", { headers: { "X-Key": key } })).json();
+  const camOf = (st, id) => ((st.available && st.available.cameras) || []).find((c) => c.id === id);
+  const tile = () => js(`(() => { const f = document.querySelector("#multiCamGrid iframe"); let filter = null; try { filter = f.contentWindow.HandTracker.getPictureFilter(); } catch {} const t = MultiCamera._tiles()[0];
+    return { src: f ? f.src : "", filter, fps: t && t.status ? t.status.fps : 0 }; })()`);
+  try {
+    const setup = await js(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      if (MultiCamera.isActive()) MultiCamera.close();
+      await sleep(500);
+      let s = await desktop.remote.status();
+      const wasOn = s.on;
+      if (!s.on) document.getElementById("remoteToggle").click();
+      for (let i = 0; i < 50 && !s.on; i++) { await sleep(100); s = await desktop.remote.status(); }
+      return { status: s, wasOn };
+    })()`);
+    wasOn = setup.wasOn;
+    const keyed = (setup.status.urls || []).find((u) => u.keyed);
+    key = keyed ? new URL(keyed.url).hash.replace("#k=", "") : "";
+    base = `http://127.0.0.1:${setup.status.port}`;
+    await post("scan");
+    let st = null;
+    for (let i = 0; i < 100 && !(st && st.available && st.available.at && !st.available.scanning); i++) {
+      await sleep(200);
+      st = await state();
+    }
+    const webcam = st.available.cameras.find((c) => c.present && !/^(oak|kinect|ps4):/.test(c.id));
+    web = webcam ? webcam.id : "";
+    await js(`(() => { MultiCamera.setWebcamSettings(${JSON.stringify(web)}, null); return true; })()`); // (from scratch)
+    for (const c of st.available.cameras) await post("pick", { pick: { id: c.id, use: c.id === web } });
+    await post("mode", { mode: "freeform" });
+    st = await state();
+    out.listed = { webcam: (camOf(st, web) || {}).webcam, oak: (st.available.cameras.find((c) => c.id.startsWith("oak:")) || {}).webcam };
+    // The computer refuses anything else.
+    out.refused = [
+      (await post("webcam", { webcam: { id: web, options: { size: "999x999" } } })).status,
+      (await post("webcam", { webcam: { id: "oak:SIMULATED-OAK-A", options: { picture: "mono" } } })).status,
+      (await post("webcam", { webcam: { id: web, options: { hands: 3, night: "sideways", controls: { brightness: "bright" } } } })).status,
+      (await post("webcam", { webcam: { id: web } })).status,
+    ];
+
+    win = new BrowserWindow({ show: false, width: 420, height: 900, webPreferences: { partition: "check-webcam-settings", backgroundThrottling: false } });
+    await win.loadURL(`${base}/#k=${key}`);
+    const pjs = (code) => withLimit(win.webContents.executeJavaScript(code), "the remote page, a webcam's settings");
+    const PAGE = `
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const $ = (id) => document.getElementById(id);
+      const until = async (fn, ms = 15000) => { for (let t = 0; t < ms; t += 100) { const v = fn(); if (v) return v; await sleep(100); } return null; };
+      const ID = ${JSON.stringify(web)};
+      const gear = () => document.querySelector('[data-oakopen="' + CSS.escape(ID) + '"]');
+      const block = () => document.getElementById("oakset-" + ID.replace(/[^A-Za-z0-9_-]/g, "_")); // (remote-client.js's setId)
+      const pick = (k) => block() && block().querySelector('[data-camset="' + k + '"]');
+      const open = async () => { if (!block()) { gear().focus(); gear().click(); } return !!(await until(() => pick("night"))); };
+      const choose = async (k, v) => { const el = await until(() => pick(k) && !pick(k).disabled && pick(k)); el.value = String(v); el.dispatchEvent(new Event("change", { bubbles: true })); await sleep(600); };
+      const flip = async (k) => { const el = await until(() => pick(k) && !pick(k).disabled && pick(k)); el.click(); await sleep(600); };
+    `;
+    // Set on the page with the camera off.
+    out.page = await pjs(`(async () => {
+      ${PAGE}
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+      await until(() => /Remote Recording on/.test($("title").textContent) && gear());
+      if ($("camBody").hidden) $("camsShow").click();
+      const out = { opened: await open() };
+      out.rows = out.opened ? [...block().querySelectorAll("[data-camset]")].map((e) => e.dataset.camset) : [];
+      out.note = out.opened && block().textContent.includes("Its own controls show here while it runs.");
+      await choose("picture", "mono");
+      await choose("night", "on");
+      await choose("hands", 1);
+      await flip("detect");
+      out.message = $("message").textContent;
+      return out;
+    })()`);
+    for (let i = 0; i < 30; i++) {
+      st = await state();
+      const o = (camOf(st, web) || {}).webcam || {};
+      if (o.picture === "mono" && o.night === "on" && o.hands === 1 && o.detect === true) break;
+      await sleep(200);
+    }
+    out.set = (camOf(st, web) || {}).webcam;
+    // Started: with them.
+    await post("cameras");
+    let t = null;
+    for (let i = 0; i < 150; i++) {
+      t = await tile();
+      if (t.fps > 0 && /brightness/.test(t.filter || "")) break;
+      await sleep(200);
+    }
+    out.started = t;
+    // Changed as it runs: Night vision there and then (not started again), Picture size starting it again.
+    out.running = await pjs(`(async () => {
+      ${PAGE}
+      await open();
+      await choose("night", "off");
+      return { message: $("message").textContent };
+    })()`);
+    for (let i = 0; i < 30 && (t = await tile()).filter !== "grayscale(1)"; i++) await sleep(200);
+    out.nightOff = t;
+    out.running.size = (await pjs(`(async () => {
+      ${PAGE}
+      await open();
+      await choose("size", "640x480");
+      return { message: $("message").textContent };
+    })()`)).message;
+    for (let i = 0; i < 150; i++) {
+      t = await tile();
+      if (/[?&]size=640x480/.test(t.src) && t.fps > 0 && t.filter === "grayscale(1)") break;
+      await sleep(200);
+    }
+    out.restarted = t;
+    out.kept = (camOf(await state(), web) || {}).webcam;
+  } catch (err) {
+    out.error = String((err && err.message) || err);
+  } finally {
+    if (win) win.destroy();
+    if (base) await post("close").catch(() => {});
+    await js(`(async () => {
+      if (${JSON.stringify(web)}) MultiCamera.setWebcamSettings(${JSON.stringify(web)}, null);
+      if (!${wasOn} && (await desktop.remote.status()).on) document.getElementById("remoteToggle").click();
+      return true;
+    })()`).catch(() => {});
+  }
+  const l = out.listed || {}, w0 = l.webcam || {}, page = out.page || {}, set = out.set || {}, s0 = out.started || {}, run = out.running || {}, off = out.nightOff || {}, re = out.restarted || {};
+  check("Remote recording's page: a webcam's own settings under its ⚙ (an OAK camera has its own), the computer refusing anything else; set there, they're kept for it and it starts with them",
+    !out.error && !!web && w0.size === "auto" && w0.night === "off" && w0.picture === "color" && w0.running === false && l.oak === undefined &&
+      (out.refused || []).length === 4 && out.refused.every((s) => s === 400) && page.opened && (page.rows || []).join() === "model,hands,size,fps,picture,rotation,mirror,night,detect,showObjects" &&
+      page.note && /starts with these/.test(page.message || "") && set.picture === "mono" && set.night === "on" && set.hands === 1 && set.detect === true &&
+      /[?&]hands=1/.test(s0.src || "") && /[?&]picture=mono/.test(s0.src || "") && /[?&]night=on/.test(s0.src || "") && /^grayscale\(1\) brightness/.test(s0.filter || "") && s0.fps > 0,
+    JSON.stringify(out));
+  check("Remote recording's page: a webcam's settings changed as it runs, Night vision there and then (not started again), its Picture size starting it again as the page says; kept for it",
+    off.filter === "grayscale(1)" && off.src === s0.src && /done/.test(run.message || "") && /starts again/.test(run.size || "") &&
+      /[?&]size=640x480/.test(re.src || "") && re.fps > 0 && re.filter === "grayscale(1)" && out.kept && out.kept.size === "640x480" && out.kept.night === "off" && out.kept.running === true,
+    JSON.stringify({ running: run, nightOff: off, restarted: re, kept: out.kept }));
 }
 
 async function checkRemoteRecording(js) {
@@ -6014,6 +6358,8 @@ function checkCameraSettingsTables() {
     kinectChoices: same(take(page, "KINECT_CHOICES"), here.KINECT_CHOICES), kinectSwitches: same(take(page, "KINECT_SWITCHES"), here.KINECT_SWITCHES),
     oakChoices: same(take(page, "OAK_CHOICES"), here.OAK_CHOICES), oakSwitches: same(take(page, "OAK_SWITCHES"), here.OAK_SWITCHES),
     ps4Choices: same(take(page, "PS4_CHOICES"), here.PS4_CHOICES), ps4Switches: same(take(page, "PS4_SWITCHES"), here.PS4_SWITCHES),
+    webcamChoices: same(take(page, "WEBCAM_CHOICES"), here.WEBCAM_CHOICES), webcamSwitches: same(take(page, "WEBCAM_SWITCHES"), here.WEBCAM_SWITCHES),
+    webcamControls: same(take(page, "WEBCAM_CONTROLS"), here.WEBCAM_CONTROLS), webcamAuto: same(take(page, "WEBCAM_AUTO"), here.WEBCAM_AUTO),
   };
   out.secondLook = !!take(page, "SECOND_LOOK") && same(take(page, "SECOND_LOOK"), take(read("camera-settings.js"), "SECOND_LOOK"));
   // (A Kinect for Xbox 360's own sizes and save-colour label are the same settings, "size" and "saveColor", to the rig.)
@@ -6024,6 +6370,11 @@ function checkCameraSettingsTables() {
   const rigPs4 = take(rig, "PS4_CHOICES") || {}, rigPs4Switches = take(rig, "PS4_SWITCHES") || [];
   out.rigPs4Choices = same(Object.keys(rigPs4), Object.keys(here.PS4_CHOICES)) && Object.entries(here.PS4_CHOICES).every(([k, [, options]]) => same(rigPs4[k], options.map(([v]) => v)));
   out.rigPs4Switches = same([...rigPs4Switches].sort(), Object.keys(here.PS4_SWITCHES).sort());
+  // (a webcam's own: every USB camera's, 2026-11-30)
+  const rigWebcam = take(rig, "WEBCAM_CHOICES") || {}, rigWebcamSwitches = take(rig, "WEBCAM_SWITCHES") || [], rigWebcamControls = take(rig, "WEBCAM_CONTROLS") || {};
+  out.rigWebcamChoices = same(Object.keys(rigWebcam), Object.keys(here.WEBCAM_CHOICES)) && Object.entries(here.WEBCAM_CHOICES).every(([k, [, options]]) => same(rigWebcam[k], options.map(([v]) => v)));
+  out.rigWebcamSwitches = same([...rigWebcamSwitches].sort(), Object.keys(here.WEBCAM_SWITCHES).sort());
+  out.rigWebcamControls = same(Object.keys(rigWebcamControls).sort(), [...Object.keys(here.WEBCAM_CONTROLS), ...Object.keys(here.WEBCAM_AUTO)].sort());
   check("A camera's own settings: remote recording's page, this computer's pages and what the rig takes have the same choices and switches", Object.values(out).every(Boolean), JSON.stringify(out));
 }
 

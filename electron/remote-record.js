@@ -62,7 +62,8 @@
  * camera's photo as a take starts),
  * "sentry" (Sentry mode's settings, boxes and on/off: cleanSentry), "baby" (the baby monitor's: cleanBaby),
  * "oak" (one OAK camera's own
- * settings: cleanOak), "kinect" (one Kinect's own settings: cleanKinect) or "ps4" (one PS4 camera's
+ * settings: cleanOak), "kinect" (one Kinect's own settings: cleanKinect), "webcam" (one webcam's own settings:
+ * cleanWebcam) or "ps4" (one PS4 camera's
  * own settings: cleanPs4).
  * onWantPreviews({ on, focus, light }): a page is (or stopped) looking at the previews; focus: the
  * camera one is looking at full screen (null for none), which then comes bigger
@@ -130,7 +131,7 @@ function beingUpdated() {
     return false;
   }
 }
-const ACTIONS = new Set(["cameras", "record", "stop", "close", "details", "camera", "scan", "pick", "mode", "settings", "wifi", "deleteTakes", "takeDetails", "editTake", "sentry", "baby", "oak", "kinect", "ps4", "resetCameras", "restartCamera", "reboot", "powerOff", "restartApp", "upright", "forward", "timing", "plantName"]);
+const ACTIONS = new Set(["cameras", "record", "stop", "close", "details", "camera", "scan", "pick", "mode", "settings", "wifi", "deleteTakes", "takeDetails", "editTake", "sentry", "baby", "oak", "kinect", "ps4", "webcam", "resetCameras", "restartCamera", "reboot", "powerOff", "restartApp", "upright", "forward", "timing", "plantName"]);
 const DETAILS = ["contributor", "location", "task"];
 const DETAIL_CHARS = 200;
 const ROLES = ["", "head", "chest", "wrist_left", "wrist_right", "north", "south", "east", "west"]; // (camera-roles.js's)
@@ -233,6 +234,25 @@ function cleanKinect(o) {
 const PS4_CHOICES = { picture: ["side", "merged", "anaglyph", "blend", "left", "right", "depth", "depth-blend", "depth-side"], night: ["auto", "on", "off"], model: ["lite", "full"], hands: [1, 2],
   size: ["1280x800", "640x400"], fps: [15, 30, 60, 120] };
 const PS4_SWITCHES = ["depth"];
+// A webcam's own settings (multi-camera.js's WEBCAM_OWN, every USB camera's, 2026-11-30): its hand model, hands,
+// picture size, frame rate, picture, turn and mirror, night vision, finding and showing objects, and its own controls.
+const WEBCAM_CHOICES = { model: ["lite", "full"], hands: [1, 2], size: ["auto", "1920x1080", "1280x1024", "1280x960", "1280x720", "1024x768", "800x600", "640x480", "352x288", "320x240"],
+  fps: [0, 30, 15], picture: ["color", "mono"], rotation: [0, 90, 180, 270], night: ["auto", "on", "off"] };
+const WEBCAM_SWITCHES = ["mirror", "detect", "showObjects"];
+const WEBCAM_CONTROLS = { brightness: "number", contrast: "number", sharpness: "number", gain: "number", exposureTime: "number", colorTemperature: "number", exposureAuto: "boolean", whiteBalanceAuto: "boolean" };
+function cleanWebcam(o) {
+  if (!o || typeof o !== "object" || typeof o.id !== "string" || !PICK_ID.test(o.id) || /^(oak|kinect|ps4):/.test(o.id) || !o.options || typeof o.options !== "object") return null;
+  const options = {};
+  for (const [k, allowed] of Object.entries(WEBCAM_CHOICES)) if (allowed.includes(o.options[k])) options[k] = o.options[k];
+  for (const k of WEBCAM_SWITCHES) if (typeof o.options[k] === "boolean") options[k] = o.options[k];
+  const c = o.options.controls;
+  if (c && typeof c === "object") {
+    const controls = {};
+    for (const [k, type] of Object.entries(WEBCAM_CONTROLS)) if (typeof c[k] === type && (type !== "number" || (Number.isFinite(c[k]) && Math.abs(c[k]) < 1e6))) controls[k] = c[k];
+    if (Object.keys(controls).length) options.controls = controls;
+  }
+  return Object.keys(options).length ? { id: o.id, options } : null;
+}
 function cleanPs4(o) {
   if (!o || typeof o !== "object" || typeof o.id !== "string" || !/^ps4:[0-9]{1,3}-[0-9.]{1,24}$/.test(o.id) || !o.options || typeof o.options !== "object") return null;
   const options = {};
@@ -1524,7 +1544,7 @@ class RemoteRecordServer extends EventEmitter {
         body += chunk;
         if (body.length > 8192) return this.send(res, 413, { error: "Too long" });
       }
-      let action = "", details = null, camera = null, pick = null, mode = null, settings = null, wifi = null, takes = null, take = null, sentry = null, oak = null, kinect = null, ps4 = null, baby = null, plant = null;
+      let action = "", details = null, camera = null, pick = null, mode = null, settings = null, wifi = null, takes = null, take = null, sentry = null, oak = null, kinect = null, ps4 = null, webcam = null, baby = null, plant = null;
       try {
         const msg = JSON.parse(body);
         action = String(msg.action || "");
@@ -1541,6 +1561,7 @@ class RemoteRecordServer extends EventEmitter {
         oak = cleanOak(msg.oak);
         kinect = cleanKinect(msg.kinect);
         ps4 = cleanPs4(msg.ps4);
+        webcam = cleanWebcam(msg.webcam);
         plant = cleanPlant(msg.plant);
       } catch {
         return this.send(res, 400, { error: "Not JSON" });
@@ -1556,6 +1577,7 @@ class RemoteRecordServer extends EventEmitter {
       if (action === "oak" && !oak) return this.send(res, 400, { error: "Which OAK camera setting?" });
       if (action === "kinect" && !kinect) return this.send(res, 400, { error: "Which Kinect setting?" });
       if (action === "ps4" && !ps4) return this.send(res, 400, { error: "Which PS4 camera setting?" });
+      if (action === "webcam" && !webcam) return this.send(res, 400, { error: "Which camera setting?" });
       if (action === "plantName" && !plant) return this.send(res, 400, { error: "Which camera?" });
       // Takes this page has safely: deleted here (checked file by file).
       if (action === "deleteTakes") {
@@ -1592,6 +1614,7 @@ class RemoteRecordServer extends EventEmitter {
       if (oak) extra.oak = oak;
       if (kinect) extra.kinect = kinect;
       if (ps4) extra.ps4 = ps4;
+      if (webcam) extra.webcam = webcam;
       if (plant) extra.plant = plant;
       const result = await this.ask(action, extra);
       return this.send(res, 200, result || { ok: true });

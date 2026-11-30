@@ -264,7 +264,6 @@
     els.dialog.hidden = true;
     els.card.hidden = false;
     els.grid.className = "multi-cam-grid";
-    const model = modelOf();
     const ids = deviceIds.slice(0, MAX_CAMERAS);
     const saved = prefs.multiCameraRoles || {};
     const roles = CameraRoles.assign(ids.map((id) => ({ name: labelOf(id), saved: saved[id] })));
@@ -292,9 +291,10 @@
           ? `camera-tile.html?kinect=${encodeURIComponent(id.slice(7))}&${look}&model=${k.model === "lite" ? 0 : 1}&name=${encodeURIComponent(name)}&bodies=${k.bodies ? 1 : 0}&people=${k.people}&faces=${k.faces ? 1 : 0}&view=${k.picture}`
           : isPs4(id)
             ? `camera-tile.html?ps4=${encodeURIComponent(id.slice(4))}&${look}&model=${ps4SettingsOf(id).model === "lite" ? 0 : 1}&name=${encodeURIComponent(name)}`
-            : `camera-tile.html?device=${encodeURIComponent(deviceOf(id))}&label=${encodeURIComponent(labelOf(id))}&${look}&model=${model}&name=${encodeURIComponent(name)}`;
+            : webcamSrc(id, name, look, deviceOf(id), labelOf(id));
       els.grid.appendChild(el);
-      return { name, deviceId: id, role: roles[i], view, label: labelOf(id), frame, el, oak: isOak(id) ? id.slice(4) : null, oakState: "", kinect: isKinect(id) ? id.slice(7) : null, ps4: isPs4(id) ? id.slice(4) : null };
+      return { name, deviceId: id, role: roles[i], view, label: labelOf(id), frame, el, oak: isOak(id) ? id.slice(4) : null, oakState: "", kinect: isKinect(id) ? id.slice(7) : null, ps4: isPs4(id) ? id.slice(4) : null,
+        webcamWith: isOak(id) || k || isPs4(id) ? null : webcamFixed(id), camDevice: deviceOf(id), camLabel: labelOf(id) };
     });
     tiles.forEach(showView);
     tiles.forEach(applyOptions);
@@ -308,6 +308,11 @@
     els.note.textContent = "Each camera has its own hand tracker. With several cameras each one runs slower than a single camera would.";
     clearInterval(statusTimer);
     statusTimer = setInterval(() => {
+      for (const t of tiles) {
+        const api = isWebcam(t) ? tileApi(t) : null;
+        if (api && api.webcamInfo) t.webcamInfo = api.webcamInfo();
+      }
+      findWebcamObjects();
       showStatus();
       checkFrozen();
       for (const t of tiles) if (t.settingsOpen) drawSettings(t, false);
@@ -386,11 +391,12 @@
     if (!tiles.includes(t)) return;
     const { paused, ...rest } = tileOptions;
     api.setOptions(forTile(t, { ...(paused ? tileOptions : rest), tracking: tracking(t) }));
+    if (isWebcam(t)) applyWebcam(t);
   }
   // An OAK camera's objects are drawn by its own Show objects (its found objects are left out where
   // that's off), not the main window's Show → Objects, which is the one camera's view's (2026-11-15:
-  // pi's was off, so no camera there drew any).
-  const forTile = (t, o) => (t.oak && o.display ? { ...o, display: { ...o.display, objects: true } } : o);
+  // pi's was off, so no camera there drew any). A webcam's (its Find objects') likewise.
+  const forTile = (t, o) => ((t.oak || isWebcam(t)) && o.display ? { ...o, display: { ...o.display, objects: true } } : o);
   function setOptions(o = {}) {
     tileOptions = { ...tileOptions, ...o };
     for (const t of tiles) {
@@ -777,6 +783,149 @@
     if (api && api.kinectStatus) api.kinectStatus(s);
   }
 
+  // ---------- webcams' own settings (the user, 2026-11-30: "set it up with settings like the oaks have", for every USB
+  // camera; their answers: hand model and hands, frame rate, find and show objects, night vision, picture size, Picture
+  // (colour or black and white, and its flip and turn) and its own controls) ----------
+  // Each webcam's, set under its ⚙ (here or on remote recording's page) and remembered by its id: hand model, hands,
+  // picture size and frame rate (a change starts it again), Picture, Night vision (black and white and brightened in the
+  // dark; off until turned on), Find objects (found here by the object finder, ObjectFinder, a picture at a time) and
+  // Show objects, and its own controls as its camera has them (kept, and set again each time it starts). Its turn and
+  // mirror are its tile's ⟳ and Flip (multiCameraView), under its ⚙ too.
+  const WEBCAM_SIZES = ["auto", "1920x1080", "1280x1024", "1280x960", "1280x720", "1024x768", "800x600", "640x480", "352x288", "320x240"];
+  const WEBCAM_OWN = {
+    model: (v) => ["lite", "full"].includes(v), hands: (v) => [1, 2].includes(v), size: (v) => WEBCAM_SIZES.includes(v), fps: (v) => [0, 15, 30].includes(v),
+    picture: (v) => ["color", "mono"].includes(v), night: (v) => ["auto", "on", "off"].includes(v), detect: (v) => typeof v === "boolean", showObjects: (v) => typeof v === "boolean",
+  };
+  const WEBCAM_CONTROLS = { brightness: "number", contrast: "number", sharpness: "number", exposureTime: "number", colorTemperature: "number", gain: "number",
+    exposureAuto: "boolean", whiteBalanceAuto: "boolean" };
+  const webcamOwn = (id) => ((prefs && prefs.webcamOptions) || {})[id] || {};
+  function webcamSettingsOf(id) {
+    const o = { model: modelOf() === 1 ? "full" : "lite", hands: 2, size: "auto", fps: 0, picture: "color", night: "off", detect: false, showObjects: true };
+    const own = webcamOwn(id);
+    for (const k of Object.keys(WEBCAM_OWN)) if (WEBCAM_OWN[k](own[k])) o[k] = own[k];
+    return o;
+  }
+  // What its ⚙ shows: its settings, its turn and mirror, and once it runs, the sizes and controls its camera says it has
+  // (each control as it is now) and whether Night vision is on now.
+  function webcamSettings(id) {
+    const t = tiles.find((x) => x.deviceId === id);
+    const v = t ? t.view : viewOf(id);
+    const info = t && t.webcamInfo ? t.webcamInfo : null;
+    const controls = { ...((info && info.controls) || {}) };
+    if (t && t.gain) controls.gain = { ...t.gain };
+    return { ...webcamSettingsOf(id), rotation: v.rotation, mirror: v.mirror, sizes: (info && info.sizes) || [], controls, running: !!t, nightNow: !!(info && info.night) };
+  }
+  // Its tile's page, with its settings (those that start it again are kept as t.webcamWith).
+  const webcamFixed = (id) => JSON.stringify((({ model, hands, size, fps }) => ({ model, hands, size, fps }))(webcamSettingsOf(id)));
+  function webcamSrc(id, name, look, device, label) {
+    const o = webcamSettingsOf(id);
+    return `camera-tile.html?device=${encodeURIComponent(device)}&label=${encodeURIComponent(label)}&${look}&model=${o.model === "lite" ? 0 : 1}&hands=${o.hands}` +
+      `${o.size !== "auto" ? `&size=${o.size}` : ""}${o.fps ? `&fps=${o.fps}` : ""}&picture=${o.picture}&night=${o.night}&name=${encodeURIComponent(name)}`;
+  }
+  // (changes null: its own settings forgotten, the defaults again)
+  function setWebcamSettings(id, changes = {}) {
+    if (!id || /^(oak|kinect|ps4):/.test(String(id)) || (changes !== null && typeof changes !== "object")) return null;
+    const all = { ...((prefs && prefs.webcamOptions) || {}) };
+    let ctl = null;
+    if (changes === null) delete all[id];
+    else {
+      const own = { ...webcamOwn(id) };
+      for (const k of Object.keys(WEBCAM_OWN)) if (k in changes && WEBCAM_OWN[k](changes[k])) own[k] = changes[k];
+      if (changes.controls && typeof changes.controls === "object") {
+        ctl = {};
+        for (const [k, type] of Object.entries(WEBCAM_CONTROLS)) if (typeof changes.controls[k] === type && (type !== "number" || Number.isFinite(changes.controls[k]))) ctl[k] = changes.controls[k];
+        // (a time or a warmth set by hand: no longer automatic)
+        if (typeof ctl.exposureTime === "number") ctl.exposureAuto = false;
+        if (typeof ctl.colorTemperature === "number") ctl.whiteBalanceAuto = false;
+        own.controls = { ...(own.controls || {}), ...ctl };
+      }
+      all[id] = own;
+    }
+    setPref("webcamOptions", all);
+    const i = tiles.findIndex((x) => x.deviceId === id);
+    changes = changes || {};
+    const turn = typeof changes.rotation === "number" ? { rotation: changes.rotation } : {}, flip = typeof changes.mirror === "boolean" ? { mirror: changes.mirror } : {};
+    if (Object.keys({ ...turn, ...flip }).length) {
+      if (i >= 0) setView(i, { ...turn, ...flip });
+      else {
+        const was = viewOf(id);
+        const r = "rotation" in turn ? (((Math.round(Number(turn.rotation) / 90) * 90) % 360) + 360) % 360 : was.rotation;
+        setPref("multiCameraView", { ...(prefs.multiCameraView || {}), [id]: { rotation: r, mirror: "mirror" in flip ? flip.mirror : was.mirror } });
+      }
+    }
+    const t = tiles[i];
+    if (t && isWebcam(t)) {
+      if (t.webcamWith !== webcamFixed(id)) restartWebcam(t);
+      else applyWebcam(t, ctl || {});
+    }
+    return webcamSettings(id);
+  }
+  // Started again with its new hand model, hands, picture size or frame rate (startOver: its page as it is now).
+  function restartWebcam(t) {
+    t.webcamInfo = null;
+    return startOver(t, "Starting the camera again with its new settings…");
+  }
+  // Its Picture, Night vision and objects as it runs; its own controls (all of them kept for it, as it starts; or those
+  // just changed), Gain through this computer where its camera's browser control has none (Linux: its v4l2 control).
+  async function applyWebcam(t, ctl = null) {
+    const api = tileApi(t);
+    if (!api || !api.webcam) return;
+    const o = webcamSettingsOf(t.deviceId);
+    api.webcam({ picture: o.picture, night: o.night });
+    if (api.setObjects) api.setObjects(o.detect && o.showObjects ? t.objects || null : null);
+    const controls = ctl || webcamOwn(t.deviceId).controls || {};
+    if (!Object.keys(controls).length) return;
+    await api.ready.catch(() => {});
+    if (!tiles.includes(t)) return;
+    const { gain, ...rest } = controls;
+    if (Object.keys(rest).length && api.setControls) await api.setControls(rest).catch(() => {});
+    if (typeof gain === "number" && global.desktop && desktop.remote && desktop.remote.cameraControl) {
+      const r = await desktop.remote.cameraControl(t.camLabel || "", { gain }).catch(() => null);
+      if (r && r.gain) t.gain = r.gain;
+    }
+  }
+  // A webcam's Gain where this computer sets it (Linux): read once it runs, for its ⚙.
+  async function readGain(t) {
+    if (t.gainRead || !global.desktop || !desktop.remote || !desktop.remote.cameraControl) return;
+    t.gainRead = true;
+    const r = await desktop.remote.cameraControl(t.camLabel || "", {}).catch(() => null);
+    if (r && r.gain) t.gain = r.gain;
+  }
+  // Its objects (its Find objects): found here, a picture at a time from each webcam that has it on, by the object
+  // finder (its model downloaded the first time); drawn on its picture while its Show objects is on.
+  let finding = null;
+  async function findWebcamObjects() {
+    for (const t of tiles) if (isWebcam(t) && t.webcamInfo) readGain(t);
+    if (finding || !global.ObjectFinder) return;
+    const want = tiles.filter((t) => isWebcam(t) && webcamSettingsOf(t.deviceId).detect);
+    for (const t of tiles) {
+      if (!isWebcam(t) || want.includes(t) || !t.objects) continue;
+      t.objects = null;
+      const api = tileApi(t);
+      if (api && api.setObjects) api.setObjects(null);
+    }
+    if (!want.length) return;
+    const mine = (finding = {});
+    try {
+      for (const t of want) {
+        const frame = tileFrame(t);
+        if (!frame || !(frame.width || frame.videoWidth)) continue;
+        let found;
+        try {
+          found = await ObjectFinder.find(frame);
+        } catch {
+          continue; // (still loading: looked for again next time)
+        }
+        if (finding !== mine || !tiles.includes(t)) return;
+        t.objects = found;
+        const api = tileApi(t);
+        if (api && api.setObjects) api.setObjects(webcamSettingsOf(t.deviceId).showObjects ? found : null);
+      }
+    } finally {
+      if (finding === mine) finding = null;
+    }
+  }
+
   // ---------- PS4 cameras in tiles ----------
   // Each PS4 camera's own settings, set under its ⚙ (here or on remote recording's page) and
   // remembered by its USB port ("ps4:<port>"): the rest are the main window's (its hand model).
@@ -895,7 +1044,8 @@
   // ---------- a tile's own settings (its ⚙) ----------
   // The ones remote recording's page has under the camera's ⚙ (camera-settings.js): its hand
   // tracking, and an OAK camera's or a Kinect's own; not while recording.
-  const cameraOf = (t) => ({ id: t.deviceId, tracking: ownTracking(t.deviceId), ...(t.oak ? { oak: oakSettings(t.deviceId) } : t.kinect ? { kinect: kinectSettings(t.deviceId) } : t.ps4 ? { ps4: ps4Settings(t.deviceId) } : {}) });
+  const cameraOf = (t) => ({ id: t.deviceId, tracking: ownTracking(t.deviceId), ...(t.oak ? { oak: oakSettings(t.deviceId) } : t.kinect ? { kinect: kinectSettings(t.deviceId) } : t.ps4 ? { ps4: ps4Settings(t.deviceId) }
+    : { webcam: webcamSettings(t.deviceId) }) });
   function drawSettings(t, force) {
     const panel = t.el.querySelector(".multi-cam-set"), gear = t.el.querySelector("button.gear");
     if (!panel || !global.CameraSettings) return;
@@ -911,13 +1061,15 @@
         else if (kind === "oak") setOakSettings(data.id, data.options);
         else if (kind === "kinect") setKinectSettings(data.id, data.options);
         else if (kind === "ps4") setPs4Settings(data.id, data.options);
+        else if (kind === "webcam") setWebcamSettings(data.id, data.options);
         else if (kind === "ps4firmware") return choosePs4Firmware(t);
         else if (kind === "kinectfirmware") return chooseKinectFirmware(t);
         drawSettings(t, true);
       });
     }
     const html = CameraSettings.html({ ...cameraOf(t), ...(t.oak ? {} : { secondLook: ownSecondLook(t.deviceId) }) }, recording);
-    const using = document.activeElement && document.activeElement.tagName === "SELECT" && panel.contains(document.activeElement);
+    // (not while one of its menus or sliders is in use)
+    const using = document.activeElement && ["SELECT", "INPUT"].includes(document.activeElement.tagName) && panel.contains(document.activeElement);
     if ((force || html !== t.settingsShown) && !using) {
       t.settingsShown = html;
       panel.innerHTML = html;
@@ -1265,6 +1417,11 @@
     }
     if (t.ps4) return stopped ? startPs4Tiles([t]) : restartPs4(t, message);
     if (!stopped) await letGo(t);
+    // (a webcam's page as it is now: its turn and mirror, and its own settings; it came back as it started, before)
+    if (isWebcam(t)) {
+      t.src = webcamSrc(t.deviceId, t.name, `mirror=${t.view.mirror ? 1 : 0}&rot=${t.view.rotation}${phone ? "&phone=1" : ""}`, t.camDevice || t.deviceId, t.camLabel || "");
+      t.webcamWith = webcamFixed(t.deviceId);
+    }
     t.frame.src = t.src || t.frame.src;
     await applyOptions(t);
   }
@@ -1438,6 +1595,7 @@
   function close(keepOak) {
     if (recording) stopRecording(false);
     clearInterval(statusTimer);
+    finding = null; // (a look under way when they close: its answer let go)
     const hadOak = tiles.some((t) => t.oak);
     for (const t of tiles) if (t.plantView) t.plantView.close(); // (its plant namer's looks stop)
     for (const t of tiles) t.el.remove(); // a tile's page going away releases its camera
@@ -1884,7 +2042,7 @@
 
   global.MultiCamera = {
     init, openPicker, start, close, keyOf, setOptions, options: () => ({ ...tileOptions }), startRecording, stopRecording, remoteState, setUpright, setForward, tracking: ownTracking, setTracking, timingCheck, timingState, previewSources, sentryViews, setRole, setView, setScreenPictures, screenPictures, setPreviewWant,
-    cameraVideo: ownVideo, setCameraVideo, setVideoWant,
+    cameraVideo: ownVideo, setCameraVideo, setVideoWant, webcamSettings, setWebcamSettings,
     oakSettings, setOakSettings, kinectSettings, setKinectSettings, saveKinect, kinectAvailable, ps4Settings, setPs4Settings, restartCamera, plantName,
     _restart: RESTART, // (the checks shorten its wait)
     isActive: () => tiles.length > 0, runningIds: () => tiles.map((t) => t.deviceId), isRecording: () => recording, isTracking: () => tiles.some((t) => tracking(t)),

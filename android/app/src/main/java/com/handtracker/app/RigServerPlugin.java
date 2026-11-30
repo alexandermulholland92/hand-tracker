@@ -105,7 +105,8 @@ public class RigServerPlugin extends Plugin {
     private static final int TALK_MAX_CHARS = 10700;
     private static final Pattern TALK_BASE64 = Pattern.compile("^[A-Za-z0-9+/]+={0,2}$");
     private static final Set<String> ACTIONS = new HashSet<>(java.util.Arrays.asList(
-            "cameras", "record", "stop", "close", "details", "camera", "scan", "pick", "mode", "settings", "sentry", "baby", "timing", "restartApp", "upright", "forward", "plantName"));
+            "cameras", "record", "stop", "close", "details", "camera", "scan", "pick", "mode", "settings", "sentry", "baby", "timing", "restartApp", "upright", "forward", "plantName",
+            "webcam"));
     private static final Set<String> ROLES = new HashSet<>(java.util.Arrays.asList("", "head", "chest", "wrist_left", "wrist_right", "north", "south", "east", "west"));
     private static final Set<String> MODES = new HashSet<>(java.util.Arrays.asList("ego", "stereo", "freeform"));
     // A picked camera's id: "cam:" and its name here ("cam:camera 0, facing back"), any printable
@@ -1069,6 +1070,10 @@ public class RigServerPlugin extends Plugin {
                 cmd.put("pick", pick);
             }
             if (msg.opt("mode") instanceof String && MODES.contains(msg.optString("mode"))) cmd.put("mode", msg.optString("mode"));
+            // A camera's own settings (each of a phone's is a webcam: multi-camera.js's WEBCAM_OWN), checked as the
+            // computer checks them (cleanWebcam in electron/remote-record.js).
+            JSObject webcam = cleanWebcam(msg.optJSONObject("webcam"));
+            if (webcam != null) cmd.put("webcam", webcam);
             JSONObject cm = msg.optJSONObject("camera");
             if (cm != null && cm.opt("index") instanceof Integer && cm.optInt("index") >= 0 && cm.optInt("index") <= 3) {
                 JSObject camera = new JSObject();
@@ -1102,7 +1107,8 @@ public class RigServerPlugin extends Plugin {
                     : action.equals("mode") && !cmd.has("mode") ? "Which mode?"
                     : action.equals("settings") && !cmd.has("settings") ? "Which setting?"
                     : action.equals("sentry") && !cmd.has("sentry") ? "Which Sentry setting?"
-                    : action.equals("baby") && !cmd.has("baby") ? "Which baby monitor setting?" : null;
+                    : action.equals("baby") && !cmd.has("baby") ? "Which baby monitor setting?"
+                    : action.equals("webcam") && !cmd.has("webcam") ? "Which camera setting?" : null;
             if (missingPart != null) {
                 json(out, 400, error(missingPart));
                 return;
@@ -1174,6 +1180,49 @@ public class RigServerPlugin extends Plugin {
         if (Boolean.TRUE.equals(s.opt("test"))) out.put("test", true);
         return out.length() > 0 ? out : null;
     }
+    // A webcam's own settings (cleanWebcam in electron/remote-record.js): its hand model, hands, picture size, frame
+    // rate, picture, turn and mirror, night vision, objects, and its own controls.
+    private static final java.util.Map<String, java.util.List<?>> WEBCAM_CHOICES = new java.util.HashMap<>();
+    static {
+        WEBCAM_CHOICES.put("model", java.util.Arrays.asList("lite", "full"));
+        WEBCAM_CHOICES.put("hands", java.util.Arrays.asList(1, 2));
+        WEBCAM_CHOICES.put("size", java.util.Arrays.asList("auto", "1920x1080", "1280x1024", "1280x960", "1280x720", "1024x768", "800x600", "640x480", "352x288", "320x240"));
+        WEBCAM_CHOICES.put("fps", java.util.Arrays.asList(0, 15, 30));
+        WEBCAM_CHOICES.put("picture", java.util.Arrays.asList("color", "mono"));
+        WEBCAM_CHOICES.put("rotation", java.util.Arrays.asList(0, 90, 180, 270));
+        WEBCAM_CHOICES.put("night", java.util.Arrays.asList("auto", "on", "off"));
+    }
+
+    private static JSObject cleanWebcam(JSONObject o) {
+        if (o == null || !(o.opt("id") instanceof String) || !o.optString("id").matches(PICK_ID) || o.optString("id").matches("^(oak|kinect|ps4):.*")) return null;
+        JSONObject in = o.optJSONObject("options");
+        if (in == null) return null;
+        JSObject options = new JSObject();
+        for (java.util.Map.Entry<String, java.util.List<?>> c : WEBCAM_CHOICES.entrySet()) {
+            Object v = in.opt(c.getKey());
+            if ((v instanceof String || v instanceof Integer) && c.getValue().contains(v)) options.put(c.getKey(), v);
+        }
+        for (String k : new String[] { "mirror", "detect", "showObjects" }) if (in.opt(k) instanceof Boolean) options.put(k, in.optBoolean(k));
+        JSONObject c = in.optJSONObject("controls");
+        if (c != null) {
+            JSObject controls = new JSObject();
+            for (String k : new String[] { "brightness", "contrast", "sharpness", "gain", "exposureTime", "colorTemperature" }) {
+                Object v = c.opt(k);
+                if (v instanceof Number && !(v instanceof Boolean)) {
+                    double d = ((Number) v).doubleValue();
+                    if (!Double.isNaN(d) && !Double.isInfinite(d) && Math.abs(d) < 1e6) controls.put(k, d);
+                }
+            }
+            for (String k : new String[] { "exposureAuto", "whiteBalanceAuto" }) if (c.opt(k) instanceof Boolean) controls.put(k, c.optBoolean(k));
+            if (controls.length() > 0) options.put("controls", controls);
+        }
+        if (options.length() == 0) return null;
+        JSObject out = new JSObject();
+        out.put("id", o.optString("id"));
+        out.put("options", options);
+        return out;
+    }
+
     static JSObject cleanSentry(JSONObject s) {
         if (s == null) return null;
         JSObject out = new JSObject();

@@ -197,6 +197,7 @@
   // crop: the part of the picture to track, as fractions { x, y, w, h }.
   let cameraOpts = { deviceId: null, width: 1280, height: 720, facing: null, desktopSourceId: null, desktopName: "", stream: null, streamName: "", crop: null };
   let frameCanvas = null; // the cropped or flipped picture, when MediaPipe doesn't see the video as it is
+  let pictureFilter = ""; // (a webcam's picture made black and white, or brightened for the dark: a canvas filter, setPictureFilter)
   let lastFrame = null; // the picture MediaPipe was last given
   let fileMirrored = false; // the video file was recorded mirrored: flip it back (see "Mirrored videos")
   let restartTracking = false; // the picture changed abruptly: forget the hands MediaPipe was following
@@ -787,6 +788,7 @@
         width: { ideal: cameraOpts.width },
         height: { ideal: cameraOpts.height },
       };
+      if (cameraOpts.frameRate) video.frameRate = { ideal: cameraOpts.frameRate, max: cameraOpts.frameRate };
       if (cameraOpts.deviceId) video.deviceId = { exact: cameraOpts.deviceId };
       else video.facingMode = "user";
       stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
@@ -826,7 +828,8 @@
   function frameImage() {
     const c = cropPixels();
     const flip = source === "file" && fileMirrored;
-    if (!c && !flip && !rotation) return videoEl;
+    const filter = source === "camera" ? pictureFilter : "";
+    if (!c && !flip && !rotation && !filter) return videoEl;
     const sw = c ? c.w : videoEl.videoWidth; // the picture before turning
     const sh = c ? c.h : videoEl.videoHeight;
     const { w, h } = frameSize();
@@ -837,6 +840,7 @@
     }
     const fctx = frameCanvas.getContext("2d");
     fctx.save();
+    fctx.filter = filter || "none";
     turnContext(fctx, w, h);
     if (flip) {
       fctx.translate(sw, 0);
@@ -1590,6 +1594,7 @@
       deviceId: options.deviceId || null,
       width: options.width || 1280,
       height: options.height || 720,
+      frameRate: Number(options.frameRate) > 0 ? Number(options.frameRate) : 0, // (0: the camera's own)
     };
     if (canvasEl) ctx = canvasEl.getContext("2d");
     videoEl.addEventListener("ended", () => {
@@ -1839,6 +1844,11 @@
     sourceToCanvas,
     getFeatures,
     getFrameImage: () => lastFrame || videoEl,
+    // A camera's picture through a canvas filter ("grayscale(1) brightness(1.6)", say; "" for none), as it's tracked
+    // and shown: a webcam's Black and white and Night vision (camera-tile.js). Its video track (its own controls).
+    setPictureFilter: (f) => (pictureFilter = String(f || "")),
+    getPictureFilter: () => pictureFilter,
+    getTrack: () => (stream && stream.getVideoTracks ? stream.getVideoTracks()[0] || null : null),
     setSquareCrop,
     isSquareCrop: () => squareCrop,
     setGloves,

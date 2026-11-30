@@ -80,6 +80,9 @@
   .oakset .row .grow { flex: 1 1 auto; }
   .oakset select { font: inherit; font-size: 14px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 5px 6px; }
   .oakset .sub { font-size: 13px; color: var(--muted); margin: 2px 0 4px; }
+  /* (a webcam's own controls: a slider each, its value beside its name) */
+  .oakset input[type="range"] { flex: 0 1 46%; min-width: 110px; }
+  .oakset .val { color: var(--text); font-variant-numeric: tabular-nums; margin-left: 4px; }
   .details label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 9px; }
   .details input { display: block; width: 100%; margin-top: 3px; font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; }
   .details input:focus { outline: 2px solid var(--accent); outline-offset: 0; }

@@ -3,7 +3,8 @@
  * (camera-tile.html, shown in a tile): its own hand tracker, so each camera has its own
  * left and right hand, its own smoothing and its own motion capture.
  *
- * Settings come from the page's address: ?device=<camera id>&label=<its name>&mirror=1|0&rot=0|90|180|270&model=0|1&name=<tile name>,
+ * Settings come from the page's address: ?device=<camera id>&label=<its name>&mirror=1|0&rot=0|90|180|270&model=0|1&name=<tile name>
+ * (a webcam's own too: &hands=1|2&size=<w>x<h>&fps=<n>&picture=color|mono&night=auto|on|off),
  * or ?oak=<OAK camera id> for a Luxonis OAK camera: its hands are found on the camera, and the
  * page showing the tile passes its frames in (oakHands, then oakPicture now and then; oakStatus),
  * or ?kinect=<Kinect id>&bodies=1|0&people=<1-6>&view=<color|depth|blend|side> for a Kinect: the page
@@ -46,6 +47,15 @@
  *                                             (Annex B), hands: [{ lm: [[x, y]] 0-1 of the camera's own picture,
  *                                             unturned, label }] }); false where it can't be made here
  *   Tile.stopVideo()                          no more of it
+ *   Tile.webcam({ picture, night })           a webcam's picture: Colour or Black and white, and Night vision
+ *                                             (black and white and brightened in the dark: "auto" when it's dark,
+ *                                             or its own infrared light makes it so; "on"; "off")
+ *   Tile.webcamInfo()                         -> { sizes: ["1920x1080", ...], controls: { brightness, contrast, sharpness,
+ *                                             exposureTime, colorTemperature: { min, max, step, value }, exposureAuto,
+ *                                             whiteBalanceAuto }, night: on now }: what its camera says it has
+ *   await Tile.setControls({ brightness, exposureAuto, exposureTime, ... })   its own controls (applyConstraints)
+ *   Tile.setObjects(list)                     a webcam's objects (found by the page showing the tile: its Find
+ *                                             objects), drawn while its Show objects is on (null: none)
  *   Tile.setView({ rotation, mirror })        turn the picture (and its tracking) clockwise by 0, 90, 180
  *                                             or 270 degrees, and show it mirrored or not (just the look:
  *                                             Left stays the person's left)
@@ -101,7 +111,7 @@
     return t ? t.samples : [];
   }
 
-  function drawTags(hands, objs = objects) {
+  function drawTags(hands, objs = objects || look.objects) {
     if (options.overlay) overlay.draw(hands, { display: options.display, far: options.far && !oak, gestureOf: (h) => gestures.of(h), objects: objs });
   }
   // An OAK camera's side-by-side picture (its colour half, then its depth): the hands and
@@ -264,6 +274,89 @@
       lookingAway: b.face.lookingAway, engaged: b.face.engaged, box: b.face.box, shapes: b.face.shapes } } : {}),
   });
 
+  // ---------- a webcam's own picture: its size, Black and white, Night vision, its controls, its objects ----------
+  // (the user, 2026-11-30, for every USB camera: "set it up with settings like the oaks have")
+  const sizeParam = /^(\d{2,5})x(\d{2,5})$/.exec(params.get("size") || "");
+  const size = sizeParam ? [Number(sizeParam[1]), Number(sizeParam[2])] : null;
+  const SIZES = [[1920, 1080], [1280, 1024], [1280, 960], [1280, 720], [1024, 768], [800, 600], [640, 480], [352, 288], [320, 240]];
+  const look = { picture: params.get("picture") === "mono" ? "mono" : "color", night: ["auto", "on"].includes(params.get("night")) ? params.get("night") : "off",
+    dark: false, darkFor: 0, lightFor: 0, gain: 1, timer: 0, objects: null };
+  const tiny = typeof document !== "undefined" ? Object.assign(document.createElement("canvas"), { width: 40, height: 30 }) : null;
+  // How dark its picture is (its mean brightness 0-255) and how grey (its mean colour, 0-1: its own infrared light on
+  // makes it grey), from a small copy of the camera's own picture.
+  function measure() {
+    if (!tiny || !video || video.readyState < 2) return null;
+    const c = tiny.getContext("2d", { willReadFrequently: true });
+    c.drawImage(video, 0, 0, tiny.width, tiny.height);
+    const d = c.getImageData(0, 0, tiny.width, tiny.height).data;
+    let y = 0, sat = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2], hi = Math.max(r, g, b), lo = Math.min(r, g, b);
+      y += 0.299 * r + 0.587 * g + 0.114 * b;
+      sat += hi ? (hi - lo) / hi : 0;
+    }
+    const n = d.length / 4;
+    return { y: y / n, sat: sat / n };
+  }
+  // Its picture's filter now: Night vision's (black and white, brightened to a middle grey, a little more contrast)
+  // while it's on, or plain black and white, or none.
+  function webcamLook() {
+    if (oak || kinect || ps4Id) return;
+    clearInterval(look.timer);
+    look.timer = 0;
+    const apply = () => {
+      const m = look.night === "off" ? null : measure();
+      if (look.night === "auto") {
+        // (dark, or grey with some light: its infrared light on; in after 3 s, out after 5 s of a light colour picture)
+        const night = !!m && (m.y < 50 || (m.sat < 0.06 && m.y < 200));
+        look.darkFor = night ? look.darkFor + 1 : 0;
+        look.lightFor = night || !m ? 0 : look.lightFor + 1;
+        if (!look.dark && look.darkFor >= 3) look.dark = true;
+        else if (look.dark && look.lightFor >= 5 && m.y > 70 && m.sat > 0.1) look.dark = false;
+      } else look.dark = look.night === "on";
+      if (look.dark && m) look.gain += (Math.max(1, Math.min(4, 115 / Math.max(m.y, 8))) - look.gain) * 0.5;
+      const f = look.dark ? `grayscale(1) brightness(${look.gain.toFixed(2)}) contrast(1.15)` : look.picture === "mono" ? "grayscale(1)" : "";
+      if (HandTracker.getPictureFilter() !== f) HandTracker.setPictureFilter(f);
+    };
+    apply();
+    if (look.night !== "off") look.timer = setInterval(apply, 1000);
+  }
+  const CONTROLS = ["brightness", "contrast", "sharpness", "exposureTime", "colorTemperature"];
+  function webcamInfo() {
+    const track = !oak && !kinect && !ps4Id && HandTracker.getTrack ? HandTracker.getTrack() : null;
+    let caps = {}, set = {};
+    try {
+      caps = (track && track.getCapabilities && track.getCapabilities()) || {};
+      set = (track && track.getSettings && track.getSettings()) || {};
+    } catch {
+      // (its controls unknown)
+    }
+    const controls = {};
+    for (const k of CONTROLS) {
+      const c = caps[k];
+      if (c && typeof c.min === "number" && typeof c.max === "number" && c.max > c.min) controls[k] = { min: c.min, max: c.max, step: c.step || 1, value: typeof set[k] === "number" ? set[k] : c.min };
+    }
+    const both = (modes) => Array.isArray(modes) && modes.includes("manual") && modes.includes("continuous");
+    if (both(caps.exposureMode)) controls.exposureAuto = set.exposureMode !== "manual";
+    if (both(caps.whiteBalanceMode)) controls.whiteBalanceAuto = set.whiteBalanceMode !== "manual";
+    const W = caps.width && caps.width.max, H = caps.height && caps.height.max;
+    return { sizes: W && H ? SIZES.filter(([w, h]) => w <= W && h <= H).map(([w, h]) => `${w}x${h}`) : [], controls, width: set.width || 0, height: set.height || 0,
+      fps: set.frameRate || 0, night: !!look.dark };
+  }
+  async function setControls(changes = {}) {
+    const track = !oak && !kinect && !ps4Id && HandTracker.getTrack ? HandTracker.getTrack() : null;
+    if (!track || !track.applyConstraints) return false;
+    const want = {};
+    if (typeof changes.exposureAuto === "boolean") want.exposureMode = changes.exposureAuto ? "continuous" : "manual";
+    if (typeof changes.whiteBalanceAuto === "boolean") want.whiteBalanceMode = changes.whiteBalanceAuto ? "continuous" : "manual";
+    for (const k of CONTROLS) if (typeof changes[k] === "number" && Number.isFinite(changes[k])) want[k] = changes[k];
+    if (typeof changes.exposureTime === "number" && !("exposureMode" in want)) want.exposureMode = "manual"; // (a time set: set by hand)
+    if (typeof changes.colorTemperature === "number" && !("whiteBalanceMode" in want)) want.whiteBalanceMode = "manual";
+    if (!Object.keys(want).length) return true;
+    await track.applyConstraints({ advanced: [want] });
+    return true;
+  }
+
   async function start() {
     if (kinect) {
       await HandTracker.init({ videoEl: video, canvasEl: stage, overlay: true, mirror: params.get("mirror") !== "0", maxNumHands: 2,
@@ -309,14 +402,16 @@
         canvasEl: stage,
         overlay: true,
         mirror: params.get("mirror") !== "0",
-        maxNumHands: 2,
+        maxNumHands: params.get("hands") === "1" ? 1 : 2,
         modelComplexity: params.get("model") === "0" ? 0 : 1,
         deviceId: (await cameraId()) || null,
         exactCamera: true, // another camera instead would be a copy of one already in a tile
-        width: 1280,
-        height: 720,
+        width: size ? size[0] : 1280,
+        height: size ? size[1] : 720,
+        frameRate: Number(params.get("fps")) || 0,
       });
       HandTracker.setRotation(Number(params.get("rot")) || 0);
+      webcamLook();
       message.hidden = true;
       HandTracker.onHandLandmarks(({ hands, timestamp }) => {
         latest = hands;
@@ -437,7 +532,7 @@
     ready,
     name: params.get("name") || "Camera",
     hands: () => latest,
-    objects: () => objects,
+    objects: () => objects || look.objects, // (an OAK camera's, or a webcam's found by its Find objects)
     status: () => {
       const cam = error ? { width: 0, height: 0 } : HandTracker.getCamera();
       return { fps: error ? 0 : HandTracker.getFPS(), width: cam.width, height: cam.height, hands: latest.map((h) => h.handedness), recording: RobotMotion.isRecording(), error, pictures, tracking: HandTracker.isTracking(),
@@ -553,6 +648,18 @@
     setView: ({ rotation, mirror } = {}) => {
       if (rotation !== undefined) HandTracker.setRotation(rotation);
       if (mirror !== undefined) HandTracker.setMirror(!!mirror);
+    },
+    webcam: ({ picture, night } = {}) => {
+      if (picture === "color" || picture === "mono") look.picture = picture;
+      if (["auto", "on", "off"].includes(night)) look.night = night;
+      look.darkFor = look.lightFor = 0;
+      webcamLook();
+    },
+    webcamInfo: () => webcamInfo(),
+    setControls: (changes) => setControls(changes),
+    setObjects: (list) => {
+      if (oak) return;
+      look.objects = Array.isArray(list) ? list : null;
     },
     startRecording: () => {
       if (kin) kin.recording = [];

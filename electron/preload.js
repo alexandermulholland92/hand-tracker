@@ -398,6 +398,8 @@ contextBridge.exposeInMainWorld("desktop", {
     // -> { ok, message, how, others: [{ dev, serial, usb }] } (the other cameras switched with it)
     resetCamera: (match) => ipcRenderer.invoke("remote:reset-camera", match),
     cameraUsb: (match) => ipcRenderer.invoke("remote:camera-usb", match),
+    // A webcam's own controls its browser track hasn't (Linux: its Gain, through v4l2), set and read by its name.
+    cameraControl: (label, changes) => ipcRenderer.invoke("remote:camera-control", label, changes),
     // The room left where takes are saved, and whether it has a battery (electron/storage.js):
     // -> { free, total, battery }
     storage: () => ipcRenderer.invoke("remote:storage"),

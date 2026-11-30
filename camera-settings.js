@@ -7,10 +7,11 @@
  *     ticked or not, its role and its ⚙, as remote recording's Cameras box has them.
  *
  *   CameraSettings.html(camera, disabled)   // a camera as remote recording lists it
- *                                           //   ({ id, tracking, oak? , kinect?, ps4? }): its settings
+ *                                           //   ({ id, tracking, oak? , kinect?, ps4?, webcam? }): its settings
  *   CameraSettings.wire(el, change)         // its switches and menus -> change(action, data), as
  *                                           //   remote recording's commands: "pick" { id, tracking },
- *                                           //   "oak" { id, options }, "kinect" { id, options }, "ps4" { id, options };
+ *                                           //   "oak" { id, options }, "kinect" { id, options }, "ps4" { id, options },
+ *                                           //   "webcam" { id, options } (its own controls: options.controls);
  *                                           //   and "ps4firmware" { id }: its firmware file to choose here
  *   CameraSettings.initCard({ remote, card, rows, note, refresh })   // the main page's Cameras card
  *                                           //   (remote: RemoteRecordUI's cameras/changeCamera/scanCameras)
@@ -68,6 +69,27 @@
   };
   const PS4_SWITCHES = { depth: "Depth (each hand's distance)" };
   const PS4_NUMBERS = new Set(["hands", "fps"]);
+  // A webcam's own (every USB camera's: the user, 2026-11-30, "set it up with settings like the oaks have"; their
+  // answers: hand model and hands, frame rate, find and show objects, night vision, picture size, Picture (colour or
+  // black and white, turned, mirrored), and its own controls as its camera has them).
+  const WEBCAM_CHOICES = {
+    model: ["Hand model", [["lite", "Lite"], ["full", "Full"]]],
+    hands: ["Hands", [[1, "One"], [2, "Two"]]],
+    size: ["Picture size", [["auto", "Automatic"], ["1920x1080", "1920 × 1080"], ["1280x1024", "1280 × 1024"], ["1280x960", "1280 × 960"], ["1280x720", "1280 × 720"], ["1024x768", "1024 × 768"],
+      ["800x600", "800 × 600"], ["640x480", "640 × 480"], ["352x288", "352 × 288"], ["320x240", "320 × 240"]]],
+    fps: ["Frame rate", [[0, "Automatic"], [30, "30"], [15, "15"]]],
+    picture: ["Picture", [["color", "Colour"], ["mono", "Black and white"]]],
+    rotation: ["Turned", [[0, "Not turned"], [90, "90° clockwise"], [180, "180°"], [270, "90° anticlockwise"]]],
+    night: ["Night vision", [["auto", "Automatic"], ["on", "On"], ["off", "Off"]]],
+  };
+  const WEBCAM_SWITCHES = { mirror: "Mirrored", detect: "Find objects", showObjects: "Show objects" };
+  const WEBCAM_CONTROLS = { brightness: "Brightness", contrast: "Contrast", sharpness: "Sharpness", gain: "Gain", exposureTime: "Exposure", colorTemperature: "White balance (warmth)" };
+  const WEBCAM_AUTO = { exposureAuto: "Automatic exposure", whiteBalanceAuto: "Automatic white balance" };
+  const WEBCAM_NUMBERS = new Set(["hands", "fps", "rotation"]);
+  const WEBCAM_NOTE = "Hand model, Hands, Picture size and Frame rate start it again (a few seconds); the rest change as it runs. Night vision: its picture made black and white and brightened " +
+    "in the dark (Automatic: once it's dark, or once its own infrared light makes it grey). Find objects: people, animals and things found in its picture by this device's processor, " +
+    "slower than an OAK camera finds them on its own chip.";
+  const num = (v) => (Number.isInteger(v) ? String(v) : Number(v).toFixed(Math.abs(v) < 10 ? 2 : 1));
 
   // ---------- one camera's settings ----------
   function html(c, disabled = false) {
@@ -122,7 +144,29 @@
       out += `<div class="cs-row"><span class="cs-grow">Its firmware (Sony's firmware.bin, sent each time it's plugged in)</span><button type="button" class="small" data-csfirmware="${id}"${dis}>Choose…</button></div>`;
       out += '<div class="cs-sub">The hands are found on its left lens\'s picture; Merged and the depth pictures work the depth out too. ' +
         "Night vision: it has no light of its own, so in the dark its pictures are made black and white and brightened. Picture size and Frame rate start it again (a few seconds); the rest change as it runs.</div>";
-    } else out += '<div class="cs-sub">Off: a take records this camera\'s video, without its hands.</div>';
+    } else {
+      out += '<div class="cs-sub">Off: a take records this camera\'s video, without its hands.</div>';
+      if (c.webcam) {
+        const o = c.webcam, ctl = o.controls || {};
+        const sizes = Array.isArray(o.sizes) && o.sizes.length ? WEBCAM_CHOICES.size[1].filter(([v]) => v === "auto" || v === o.size || o.sizes.includes(v)) : WEBCAM_CHOICES.size[1];
+        for (const k of ["model", "hands"]) out += choice("webcam", k, WEBCAM_CHOICES[k], o[k]);
+        out += choice("webcam", "size", [WEBCAM_CHOICES.size[0], sizes], o.size) + choice("webcam", "fps", WEBCAM_CHOICES.fps, o.fps) + choice("webcam", "picture", WEBCAM_CHOICES.picture, o.picture) +
+          choice("webcam", "rotation", WEBCAM_CHOICES.rotation, o.rotation) + sw("webcam", "mirror", WEBCAM_SWITCHES.mirror, o.mirror) + choice("webcam", "night", WEBCAM_CHOICES.night, o.night) +
+          sw("webcam", "detect", WEBCAM_SWITCHES.detect, o.detect) + sw("webcam", "showObjects", WEBCAM_SWITCHES.showObjects, o.showObjects);
+        // (its own controls, as its camera says it has them: a slider each; a time or warmth only while not automatic)
+        const range = (k) => {
+          const r = ctl[k];
+          if (!r || typeof r.min !== "number") return "";
+          const off = dis || (k === "exposureTime" && ctl.exposureAuto === true) || (k === "colorTemperature" && ctl.whiteBalanceAuto === true) ? " disabled" : "";
+          return `<div class="cs-row"><span class="cs-grow">${WEBCAM_CONTROLS[k]} <span class="cs-val">${num(r.value)}</span></span><input type="range" min="${r.min}" max="${r.max}" step="${r.step || 1}" ` +
+            `value="${r.value}" data-csid="${id}" data-cskind="webcam" data-csctl="${k}"${off} /></div>`;
+        };
+        const auto = (k) => (typeof ctl[k] === "boolean" ? sw("webcam", "ctl:" + k, WEBCAM_AUTO[k], ctl[k]) : "");
+        const own = ["brightness", "contrast", "sharpness", "gain"].map(range).join("") + auto("exposureAuto") + range("exposureTime") + auto("whiteBalanceAuto") + range("colorTemperature");
+        out += own ? '<div class="cs-sub">Its own controls:</div>' + own : `<div class="cs-sub">${o.running ? "Its camera has no controls of its own here." : "Its own controls show here while it runs."}</div>`;
+        out += `<div class="cs-sub">${WEBCAM_NOTE}${o.nightNow ? " Night vision is on now." : ""}</div>`;
+      }
+    }
     // (An OAK camera's animals always have a second look.)
     if (!c.oak && typeof c.secondLook === "boolean") out += sw("pick", "secondLook", SECOND_LOOK[0], c.secondLook) + `<div class="cs-sub">${SECOND_LOOK[1]}</div>`;
     return out;
@@ -138,14 +182,24 @@
       const b = e.target.closest && e.target.closest("button[data-csset]");
       if (!b || b.disabled) return;
       const id = b.dataset.csid, kind = b.dataset.cskind, k = b.dataset.csset, v = b.getAttribute("aria-pressed") !== "true";
+      if (k.startsWith("ctl:")) return change(kind, { id, options: { controls: { [k.slice(4)]: v } } }); // (a webcam's automatic exposure or white balance)
       change(kind, kind === "pick" ? { id, [k]: v } : { id, options: { [k]: v } });
     });
     el.addEventListener("change", (e) => {
       const s = e.target;
+      // (a webcam's own control, its slider let go)
+      if (s.dataset && s.dataset.csctl && s.tagName === "INPUT") return change("webcam", { id: s.dataset.csid, options: { controls: { [s.dataset.csctl]: Number(s.value) } } });
       if (!s.dataset || !s.dataset.csset || s.tagName !== "SELECT") return;
       const kind = s.dataset.cskind, k = s.dataset.csset;
-      const number = (kind === "kinect" ? KINECT_NUMBERS : kind === "ps4" ? PS4_NUMBERS : OAK_NUMBERS).has(k);
+      const number = (kind === "kinect" ? KINECT_NUMBERS : kind === "ps4" ? PS4_NUMBERS : kind === "webcam" ? WEBCAM_NUMBERS : OAK_NUMBERS).has(k);
       change(kind, { id: s.dataset.csid, options: { [k]: number ? Number(s.value) : s.value } });
+    });
+    // (a slider's value beside its name as it's moved)
+    el.addEventListener("input", (e) => {
+      const s = e.target;
+      if (!s.dataset || !s.dataset.csctl) return;
+      const v = s.closest(".cs-row") && s.closest(".cs-row").querySelector(".cs-val");
+      if (v) v.textContent = num(Number(s.value));
     });
   }
 
@@ -183,7 +237,7 @@
       const list = remote.cameras();
       const busy = !!(st.running || st.recording || st.pending), fixed = !!st.recording;
       const sig = JSON.stringify(list) + busy + fixed + [...open].join() + message + (st.scanning ? 1 : 0);
-      const using = document.activeElement && document.activeElement.tagName === "SELECT" && rows.contains(document.activeElement);
+      const using = document.activeElement && ["SELECT", "INPUT"].includes(document.activeElement.tagName) && document.activeElement.type !== "checkbox" && rows.contains(document.activeElement);
       if ((!force && sig === shown) || using) return;
       shown = sig;
       const roles = (role) => (global.CameraRoles ? CameraRoles.options(role) : "");
@@ -241,5 +295,6 @@
     draw(true);
   }
 
-  global.CameraSettings = { html, wire, initCard, OAK_CHOICES, OAK_SWITCHES, KINECT_CHOICES, KINECT_SWITCHES, KINECT_NUMBERS, KINECT_LINUX, PS4_CHOICES, PS4_SWITCHES, PS4_NUMBERS };
+  global.CameraSettings = { html, wire, initCard, OAK_CHOICES, OAK_SWITCHES, KINECT_CHOICES, KINECT_SWITCHES, KINECT_NUMBERS, KINECT_LINUX, PS4_CHOICES, PS4_SWITCHES, PS4_NUMBERS,
+    WEBCAM_CHOICES, WEBCAM_SWITCHES, WEBCAM_CONTROLS, WEBCAM_AUTO, WEBCAM_NUMBERS };
 })(window);

@@ -325,7 +325,49 @@
     const video = typeof c.video === "boolean"
       ? `<div class="row"><span class="grow">${CAM_VIDEO[0]}</span><button type="button" class="small${v ? " on" : ""}" data-camvideo="${id}" aria-pressed="${v}"${disabled ? " disabled" : ""}>${v ? "On" : "Off"}</button></div><div class="sub">${CAM_VIDEO[1]}</div>`
       : "";
-    return `<div class="oakset" id="${setId(c.id)}">${track}<div class="sub">Off: a take records this camera's video, without its hands.</div>${video}</div>`;
+    return `<div class="oakset" id="${setId(c.id)}">${track}<div class="sub">Off: a take records this camera's video, without its hands.</div>${video}${c.webcam ? webcamSettingsHtml(c, disabled) : ""}</div>`;
+  }
+  // A webcam's own settings (camera-settings.js has the same tables; every USB camera's: the user, 2026-11-30, "set it
+  // up with settings like the oaks have"): hand model and hands, picture size and frame rate (those start it again),
+  // Picture, its turn and mirror, Night vision, Find and Show objects, and its own controls as its camera has them.
+  const WEBCAM_CHOICES = {
+    model: ["Hand model", [["lite", "Lite"], ["full", "Full"]]],
+    hands: ["Hands", [[1, "One"], [2, "Two"]]],
+    size: ["Picture size", [["auto", "Automatic"], ["1920x1080", "1920 × 1080"], ["1280x1024", "1280 × 1024"], ["1280x960", "1280 × 960"], ["1280x720", "1280 × 720"], ["1024x768", "1024 × 768"],
+      ["800x600", "800 × 600"], ["640x480", "640 × 480"], ["352x288", "352 × 288"], ["320x240", "320 × 240"]]],
+    fps: ["Frame rate", [[0, "Automatic"], [30, "30"], [15, "15"]]],
+    picture: ["Picture", [["color", "Colour"], ["mono", "Black and white"]]],
+    rotation: ["Turned", [[0, "Not turned"], [90, "90° clockwise"], [180, "180°"], [270, "90° anticlockwise"]]],
+    night: ["Night vision", [["auto", "Automatic"], ["on", "On"], ["off", "Off"]]],
+  };
+  const WEBCAM_SWITCHES = { mirror: "Mirrored", detect: "Find objects", showObjects: "Show objects" };
+  const WEBCAM_CONTROLS = { brightness: "Brightness", contrast: "Contrast", sharpness: "Sharpness", gain: "Gain", exposureTime: "Exposure", colorTemperature: "White balance (warmth)" };
+  const WEBCAM_AUTO = { exposureAuto: "Automatic exposure", whiteBalanceAuto: "Automatic white balance" };
+  const WEBCAM_NUMBERS = new Set(["hands", "fps", "rotation"]);
+  const WEBCAM_NOTE = "Hand model, Hands, Picture size and Frame rate start it again (a few seconds); the rest change as it runs. Night vision: its picture made black and white and brightened " +
+    "in the dark (Automatic: once it's dark, or once its own infrared light makes it grey). Find objects: people, animals and things found in its picture by this device's processor, " +
+    "slower than an OAK camera finds them on its own chip.";
+  const num = (v) => (Number.isInteger(v) ? String(v) : Number(v).toFixed(Math.abs(v) < 10 ? 2 : 1));
+  function webcamSettingsHtml(c, disabled) {
+    const o = c.webcam, ctl = o.controls || {}, id = esc(c.id), dis = disabled ? " disabled" : "";
+    const choice = (k, options = WEBCAM_CHOICES[k][1]) => `<div class="row"><span class="grow">${WEBCAM_CHOICES[k][0]}</span><select data-camid="${id}" data-camset="${k}"${dis}>` +
+      options.map(([v, t]) => `<option value="${v}"${String(o[k]) === String(v) ? " selected" : ""}>${t}</option>`).join("") + "</select></div>";
+    const sw = (k, label, on, attr = `data-camset="${k}"`) => `<div class="row"><span class="grow">${label}</span><button type="button" class="small${on ? " on" : ""}" data-camid="${id}" ${attr} ` +
+      `aria-pressed="${!!on}"${dis}>${on ? "On" : "Off"}</button></div>`;
+    const sizes = Array.isArray(o.sizes) && o.sizes.length ? WEBCAM_CHOICES.size[1].filter(([v]) => v === "auto" || v === o.size || o.sizes.includes(v)) : WEBCAM_CHOICES.size[1];
+    let out = choice("model") + choice("hands") + choice("size", sizes) + choice("fps") + choice("picture") + choice("rotation") + sw("mirror", WEBCAM_SWITCHES.mirror, o.mirror) + choice("night") +
+      sw("detect", WEBCAM_SWITCHES.detect, o.detect) + sw("showObjects", WEBCAM_SWITCHES.showObjects, o.showObjects);
+    const range = (k) => {
+      const r = ctl[k];
+      if (!r || typeof r.min !== "number") return "";
+      const off = disabled || (k === "exposureTime" && ctl.exposureAuto === true) || (k === "colorTemperature" && ctl.whiteBalanceAuto === true) ? " disabled" : "";
+      return `<div class="row"><span class="grow">${WEBCAM_CONTROLS[k]} <span class="val">${num(r.value)}</span></span><input type="range" min="${r.min}" max="${r.max}" step="${r.step || 1}" ` +
+        `value="${r.value}" data-camid="${id}" data-camctl="${k}"${off} /></div>`;
+    };
+    const auto = (k) => (typeof ctl[k] === "boolean" ? sw(k, WEBCAM_AUTO[k], ctl[k], `data-camauto="${k}"`) : "");
+    const own = ["brightness", "contrast", "sharpness", "gain"].map(range).join("") + auto("exposureAuto") + range("exposureTime") + auto("whiteBalanceAuto") + range("colorTemperature");
+    out += own ? '<div class="sub">Its own controls:</div>' + own : `<div class="sub">${o.running ? "Its camera has no controls of its own here." : "Its own controls show here while it runs."}</div>`;
+    return out + `<div class="sub">${WEBCAM_NOTE}${o.nightNow ? " Night vision is on now." : ""}</div>`;
   }
   // A webcam's full screen as video: its switch and what it does.
   const CAM_VIDEO = ["Full screen as video", "Full screen plays this camera as video (smoother, up to its own rate) on a phone or app that can, its hands drawn there. The video is made on the computer while it's played, which takes some of its processor (a Raspberry Pi has no chip for it). OAK cameras send their own, always."];
@@ -435,9 +477,22 @@
       command("kinect", { kinect: { id: b.dataset.kinid, options: { [b.dataset.kinset]: b.getAttribute("aria-pressed") !== "true" } } });
     } else if (b.dataset.ps4set) {
       command("ps4", { ps4: { id: b.dataset.ps4id, options: { [b.dataset.ps4set]: b.getAttribute("aria-pressed") !== "true" } } });
+    } else if (b.dataset.camset) {
+      command("webcam", { webcam: { id: b.dataset.camid, options: { [b.dataset.camset]: b.getAttribute("aria-pressed") !== "true" } } });
+    } else if (b.dataset.camauto) {
+      command("webcam", { webcam: { id: b.dataset.camid, options: { controls: { [b.dataset.camauto]: b.getAttribute("aria-pressed") !== "true" } } } });
     }
   });
   $("camRows").addEventListener("change", (e) => {
+    if (e.target.dataset.camset && e.target.tagName === "SELECT") {
+      const k = e.target.dataset.camset, v = e.target.value;
+      command("webcam", { webcam: { id: e.target.dataset.camid, options: { [k]: WEBCAM_NUMBERS.has(k) ? Number(v) : v } } });
+      return;
+    }
+    if (e.target.dataset.camctl) {
+      command("webcam", { webcam: { id: e.target.dataset.camid, options: { controls: { [e.target.dataset.camctl]: Number(e.target.value) } } } });
+      return;
+    }
     if (e.target.dataset.ps4set) {
       const k = e.target.dataset.ps4set, v = e.target.value;
       command("ps4", { ps4: { id: e.target.dataset.ps4id, options: { [k]: PS4_NUMBERS.has(k) ? Number(v) : v } } });
@@ -457,6 +512,11 @@
     if (!id) return;
     if (e.target.matches("input[type=checkbox]")) command("pick", { pick: { id, use: e.target.checked } }, { quiet: true });
     else if (e.target.matches("select")) command("pick", { pick: { id, role: e.target.value } }, { quiet: true });
+  });
+  $("camRows").addEventListener("input", (e) => {
+    if (!e.target.dataset.camctl) return;
+    const v = e.target.closest(".row") && e.target.closest(".row").querySelector(".val");
+    if (v) v.textContent = num(Number(e.target.value));
   });
   // Folded away to one line (which are ticked) until wanted; open or not is remembered on this device.
   let camsOpen = (() => {
@@ -518,7 +578,8 @@
     const sig = JSON.stringify(list) + busy + fixed + [...openOak].join();
     // (Not while one of its menus is open under a finger; a button tapped there, ⚙ say, has the
     // focus too, and mustn't hold it back.)
-    const using = document.activeElement && document.activeElement.tagName === "SELECT" && $("camRows").contains(document.activeElement);
+    const using = document.activeElement && (document.activeElement.tagName === "SELECT" || (document.activeElement.tagName === "INPUT" && document.activeElement.type === "range")) &&
+      $("camRows").contains(document.activeElement);
     if (sig !== shownRows && !using) {
       shownRows = sig;
       // One ticked that isn't plugged in can be unticked (it's then off the list) while the others

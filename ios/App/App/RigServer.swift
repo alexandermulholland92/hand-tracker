@@ -59,7 +59,8 @@ public class RigServerPlugin: CAPPlugin, CAPBridgedPlugin {
     static let nextWait: TimeInterval = 0.4 // a preview request waits this long for that camera's next picture
     static let viewerGone: TimeInterval = 10, answerTime: TimeInterval = 30
     static let headBytes = 16 * 1024, bodyBytes = 8192
-    static let actions: Set<String> = ["cameras", "record", "stop", "close", "details", "camera", "scan", "pick", "mode", "settings", "sentry", "baby", "timing", "restartApp", "upright", "forward", "plantName"]
+    static let actions: Set<String> = ["cameras", "record", "stop", "close", "details", "camera", "scan", "pick", "mode", "settings", "sentry", "baby", "timing", "restartApp", "upright", "forward", "plantName",
+                                       "webcam"]
     // The baby monitor's sound, live (baby-monitor.js): the last listenKeep tenths of a second kept; wanted while a
     // page asked in the last listenWantedFor; a request waits this long for more.
     static let listenKeep = 30
@@ -891,6 +892,29 @@ public class RigServerPlugin: CAPPlugin, CAPBridgedPlugin {
         return d == d.rounded() && abs(d) < 1e9 ? Int(d) : nil
     }
 
+    // A webcam's own settings (cleanWebcam in electron/remote-record.js).
+    static let webcamStrings: [String: [String]] = ["model": ["lite", "full"], "picture": ["color", "mono"], "night": ["auto", "on", "off"],
+                                                    "size": ["auto", "1920x1080", "1280x1024", "1280x960", "1280x720", "1024x768", "800x600", "640x480", "352x288", "320x240"]]
+    static let webcamInts: [String: [Int]] = ["hands": [1, 2], "fps": [0, 15, 30], "rotation": [0, 90, 180, 270]]
+
+    private static func cleanWebcam(_ v: Any?) -> [String: Any]? {
+        guard let o = v as? [String: Any], let id = o["id"] as? String, matches(id, pickId), !id.hasPrefix("oak:"), !id.hasPrefix("kinect:"), !id.hasPrefix("ps4:"),
+              let input = o["options"] as? [String: Any] else { return nil }
+        var options: [String: Any] = [:]
+        for (k, allowed) in webcamStrings { if let s = input[k] as? String, allowed.contains(s) { options[k] = s } }
+        for (k, allowed) in webcamInts { if let n = int(input[k]), allowed.contains(n) { options[k] = n } }
+        for k in ["mirror", "detect", "showObjects"] { if let b = bool(input[k]) { options[k] = b } }
+        if let c = input["controls"] as? [String: Any] {
+            var controls: [String: Any] = [:]
+            for k in ["brightness", "contrast", "sharpness", "gain", "exposureTime", "colorTemperature"] {
+                if let n = c[k] as? NSNumber, !isBool(n), n.doubleValue.isFinite, abs(n.doubleValue) < 1e6 { controls[k] = n.doubleValue }
+            }
+            for k in ["exposureAuto", "whiteBalanceAuto"] { if let b = bool(c[k]) { controls[k] = b } }
+            if !controls.isEmpty { options["controls"] = controls }
+        }
+        return options.isEmpty ? nil : ["id": id, "options": options]
+    }
+
     private static func clean(_ v: Any?, _ max: Int) -> String {
         var s = v is NSNull || v == nil ? "" : (v as? String) ?? (v as? NSNumber).map { "\($0)" } ?? ""
         s = s.replacingOccurrences(of: "[\\u0000-\\u001f\\u007f]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
@@ -1098,6 +1122,9 @@ public class RigServerPlugin: CAPPlugin, CAPBridgedPlugin {
             cmd["pick"] = pick
         }
         if let mode = msg["mode"] as? String, Self.modes.contains(mode) { cmd["mode"] = mode }
+        // A camera's own settings (each of a phone's is a webcam: multi-camera.js's WEBCAM_OWN), checked as the computer
+        // checks them (cleanWebcam in electron/remote-record.js).
+        if let webcam = Self.cleanWebcam(msg["webcam"]) { cmd["webcam"] = webcam }
         if let cm = msg["camera"] as? [String: Any], let index = Self.int(cm["index"]), index >= 0, index <= 3 {
             var camera: [String: Any] = ["index": index]
             if let role = cm["role"] as? String, Self.roles.contains(role) { camera["role"] = role }
@@ -1121,7 +1148,8 @@ public class RigServerPlugin: CAPPlugin, CAPBridgedPlugin {
             : action == "mode" && cmd["mode"] == nil ? "Which mode?"
             : action == "settings" && cmd["settings"] == nil ? "Which setting?"
             : action == "sentry" && cmd["sentry"] == nil ? "Which Sentry setting?"
-            : action == "baby" && cmd["baby"] == nil ? "Which baby monitor setting?" : nil
+            : action == "baby" && cmd["baby"] == nil ? "Which baby monitor setting?"
+            : action == "webcam" && cmd["webcam"] == nil ? "Which camera setting?" : nil
         if let m = missingPart { return Self.error(400, m) }
         let p = Pending()
         lock.lock()

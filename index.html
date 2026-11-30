@@ -264,6 +264,9 @@
   .cs-grow { flex: 1; }
   .cs-row button.on { background: var(--on-bg); color: var(--on-fg); border-color: var(--on-border); }
   .cs-sub { font-size: 12px; opacity: 0.75; margin-top: 6px; }
+  /* (a webcam's own controls: a slider each, its value beside its name) */
+  .cs-row input[type="range"] { flex: 0 1 46%; min-width: 120px; }
+  .cs-val { opacity: 0.7; font-variant-numeric: tabular-nums; margin-left: 4px; }
   #multiCamMissing:empty { display: none; }
   .multi-cam-caption { font-size: 12px; opacity: 0.85; margin-top: 4px; }
   .multi-cam-tile.no-picture iframe { opacity: 0.35; }
