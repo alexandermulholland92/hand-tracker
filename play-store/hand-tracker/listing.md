@@ -25,9 +25,9 @@ Hand tracking and motion capture by camera, plus touch-free phone control.
 Hand Tracker follows your hands with your phone's camera: 21 points on each hand, both hands at once, as you move. Use it to capture hand motion for animation, robotics and research, to control your phone or computer without touching it, and to run camera rigs from your phone.
 
 TRACK YOUR HANDS
-• Both hands at once, each with its skeleton, its gesture and how far away it is.
+• Both hands at once, each with its skeleton and its gesture.
 • Gestures: pinch, OK, thumbs up and down, fist, open palm, peace, point, rock on, call me, finger counting and more, plus your own.
-• Far-away hands (up to about 5 m), black gloves, square crop and turning the picture for a camera on its side.
+• Far-away hands (up to about 5 m), black gloves, square crop, zoom (the camera's, or just your view) and turning the picture for a camera on its side.
 • A 3D view of each hand at its real size.
 
 MOTION CAPTURE
