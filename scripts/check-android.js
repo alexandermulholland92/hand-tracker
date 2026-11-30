@@ -286,6 +286,8 @@ async function run() {
   }
   // npm run check:android -- --only own: just Hand Mouse's, Remote Recording's and Recording Converter's checks.
   if (/own/i.test(only)) return checkOwnApps();
+  // (... -- --only tracker: just Hand Tracker's Cluster Call and Cluster pages)
+  if (/tracker/i.test(only)) return checkTrackerPages();
 
   // Phone-sized window (a typical 412×915 dp Android screen).
   const win = new BrowserWindow({
@@ -876,6 +878,72 @@ async function run() {
   await checkIphoneApp();
   await checkIphoneRemote();
   await checkOwnApps();
+  await checkTrackerPages();
+}
+
+// Hand Tracker on Android: Cluster Call and Cluster at the top of its page (the user, 2026-11-29: "add a page for cluster
+// and cluster call in hand tracker both the site and the app the same way as recording converter and remote recording"),
+// each opening in place with a way back, as the Recording Converter does; Cluster there without a Call tab of its own.
+async function checkTrackerPages() {
+  const win = new BrowserWindow({
+    show: false, width: 412, height: 915, useContentSize: true,
+    webPreferences: { preload: path.join(__dirname, "fake-capacitor.js"), contextIsolation: false, sandbox: false, backgroundThrottling: false },
+  });
+  const errors = [];
+  win.webContents.on("console-message", (...args) => {
+    const d = args[0] && typeof args[0].message === "string" ? args[0] : { level: args[1], message: args[2] };
+    if (d.level === "error" || d.level === 3) errors.push(String(d.message).slice(0, 200));
+  });
+  win.webContents.on("preload-error", (_e, _p, err) => errors.push(String(err)));
+  const js = (code) => win.webContents.executeJavaScript(code, true);
+  const lands = (part) => new Promise((resolve) => {
+    const done = () => {
+      if (!win.webContents.getURL().includes(part)) return;
+      win.webContents.off("did-finish-load", done);
+      resolve(true);
+    };
+    win.webContents.on("did-finish-load", done);
+    setTimeout(() => resolve(false), 15000);
+  });
+  const out = {};
+  try {
+    await win.loadURL(`app://${HOST}/index.html`);
+    await sleep(2500);
+    const link = (id) => `(() => { const a = document.getElementById(${JSON.stringify(id)}); return a && { shown: !a.hidden, href: a.getAttribute("href"), target: a.getAttribute("target"), text: a.textContent.trim() }; })()`;
+    out.links = { call: await js(link("clusterCallLink")), cluster: await js(link("clusterLink")) };
+    const back = `(() => { const b = document.querySelector("a.back-link"); return b ? { href: b.getAttribute("href"), text: b.textContent.trim() } : null; })()`;
+    let landed = lands("cluster-call.html");
+    await js('document.getElementById("clusterCallLink").click(); true');
+    out.callOpened = await landed;
+    await sleep(2000);
+    out.call = await js(`({ at: location.pathname + location.search, back: ${back}, mode: window.__clusterCall ? window.__clusterCall.state().mode : null, me: document.getElementById("me").textContent, elsewhere: !document.getElementById("elsewhere").hidden })`);
+    landed = lands("index.html");
+    await js('document.querySelector("a.back-link").click(); true');
+    out.callBack = await landed;
+    await sleep(1500);
+    landed = lands("cluster.html");
+    await js('document.getElementById("clusterLink").click(); true');
+    out.clusterOpened = await landed;
+    await sleep(2000);
+    out.cluster = await js(`({ at: location.pathname + location.search, back: ${back}, callTab: !document.getElementById("tabCall").hidden, title: document.querySelector("main > header h1").textContent })`);
+    landed = lands("index.html");
+    await js('document.querySelector("a.back-link").click(); true');
+    out.clusterBack = await landed;
+  } catch (err) {
+    out.error = String((err && err.message) || err);
+  } finally {
+    win.destroy();
+  }
+  out.errors = errors;
+  const l = out.links || {}, c = out.call || {}, k = out.cluster || {};
+  const tracker = { href: "index.html", text: "← Back to tracker" };
+  check("Hand Tracker (Android): Cluster Call and Cluster at the top open in place (as the Recording Converter does), each with a way back to the tracker; Cluster there without a Call tab of its own (Hand Tracker's Cluster Call is beside it)",
+    !out.error && l.call && l.call.shown && l.call.target === null && l.call.href === "cluster-call.html?in=hand-tracker" && l.call.text === "Cluster Call" &&
+      l.cluster && l.cluster.shown && l.cluster.target === null && l.cluster.href === "cluster.html?in=hand-tracker" && l.cluster.text === "Cluster" &&
+      out.callOpened && c.at === "/cluster-call.html?in=hand-tracker" && JSON.stringify(c.back) === JSON.stringify(tracker) && c.mode === "idle" && c.me === "This device: Phone" && !c.elsewhere && out.callBack &&
+      out.clusterOpened && k.at === "/cluster.html?in=hand-tracker" && JSON.stringify(k.back) === JSON.stringify(tracker) && !k.callTab && k.title === "Cluster" && out.clusterBack &&
+      !errors.length,
+    JSON.stringify(out));
 }
 
 // The plant namer (a beta: plant-namer.js) on a phone: its model and names downloaded by the app's own request (Capacitor's

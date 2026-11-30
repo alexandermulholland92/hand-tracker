@@ -714,7 +714,32 @@
       return data === null ? { status: 404, data: "" } : { status: 200, data };
     },
   };
-  const androidPlugins = { Filesystem, Share, NatNet, Remote, Udp, PhoneControl, RigServer, SentryWatch, BtHid, BtLink };
+  // Cluster Call's calls and Cluster's way to your devices, in Hand Tracker itself too (MainActivity.java: its Cluster Call
+  // and Cluster pages at the top, 2026-11-29): this phone alone, none of your devices known, no one to call.
+  const ClusterCall = {
+    hello: async () => (calls.push(["clustercall.hello"]), {
+      me: { name: "Phone", ips: ["100.100.1.2"] }, waiting: [], settings: { ringWhenClosed: true }, shown: true, error: "",
+      host: { host: true, app: "Hand Tracker", elsewhere: null, otherInCall: false, taken: false },
+    }),
+    devices: async () => ({ devices: [], announcedAt: 0 }),
+    send: async () => ({ ok: false, error: "No one's here." }),
+    settings: async () => ({ ringWhenClosed: true }),
+    inCall: async () => {},
+    pull: async () => ({ error: "No one's here." }),
+    home: async () => ({ error: "No one's here." }),
+    outside: async ({ action }) => (action === "status" ? { mode: "none", invites: [], people: [], paired: [], guestOf: [], ring: false } : { ok: false, error: "No one's here." }),
+    showOther: async () => ({ ok: false }),
+    addListener: async () => ({ remove: async () => {} }),
+  };
+  const Cluster = {
+    request: async () => {
+      throw new Error("No device here.");
+    },
+    save: async () => {
+      throw new Error("No device here.");
+    },
+  };
+  const androidPlugins = { Filesystem, Share, NatNet, Remote, Udp, PhoneControl, RigServer, SentryWatch, BtHid, BtLink, ...(fakeApp === "full" ? { ClusterCall, Cluster } : {}) };
   if (fakeApp === "mouse" || fakeApp === "converter") for (const k of ["NatNet", "RigServer", "SentryWatch", "BtLink"]) delete androidPlugins[k];
   if (fakeApp === "remote" || fakeApp === "converter") for (const k of ["Udp", "PhoneControl", "BtHid"]) delete androidPlugins[k];
   // (The self-test too: Remote Recording's goes from its first page to its rig, which runs it;
