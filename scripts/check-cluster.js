@@ -526,6 +526,28 @@ app.whenReady().then(async () => {
     await js(`[...${card("t1")}.querySelectorAll('button')].find((b) => b.textContent === 'Split between computers').click(); null`);
     const splitSaid = await until(() => js("document.getElementById('message').textContent"));
     check("...asks the home to split it, and says its answer", /list of files|torrent file|computers/.test(splitSaid || ""), splitSaid);
+    // A torrent's files and their priorities (the user, 2026-11-30: "view the files in a torrent and change their
+    // priority levels"; their answers: a Files drop-down beside Traffic, one flat list, each file set on its own and all
+    // at once, High, Normal, Low and Don't download): t1's, from the stand-in Transmission (it keeps what's set)
+    const filesOf = `${card("t1")}.querySelector('details.files')`;
+    await js(`${filesOf}.open = true; null`);
+    const fileRows = () => js(`[...${filesOf}.querySelectorAll('.file-row')].map((r) => [r.querySelector('.file-name').textContent, r.querySelector('.file-size').textContent, r.querySelector('select').value])`);
+    const rows = await until(async () => {
+      const r = await fileRows();
+      return r.length === 3 && r;
+    });
+    check("A torrent's Files, beside Traffic: each file by its path in its folder, its size and how far it's got, and its priority (one it doesn't want: Don't download)",
+      !!rows && rows.map((r) => r[0]).join() === "one.mkv,two.mkv,notes.txt" && /47\.3%/.test(rows[0][1]) && rows.map((r) => r[2]).join() === "normal,normal,skip", rows);
+    const keptFiles = () => Object.values(fakeState().files || {})[0];
+    await js(`(() => { const s = ${filesOf}.querySelectorAll('.file-row select')[1]; s.value = 'high'; s.dispatchEvent(new Event('change')); })(); null`);
+    const high = await until(async () => keptFiles() && keptFiles().prio.join() === "0,1,0" && (await fileRows()).map((r) => r[2]).join() === "normal,high,skip");
+    check("...one given High: Transmission told, and the list says so", !!high, [keptFiles(), await fileRows()]);
+    if (process.env.HT_CLUSTER_SHOT) await js(`${filesOf}.scrollIntoView({ block: "center" }); null`);
+    await shot("6c-transmission-files");
+    await js(`(() => { const s = ${filesOf}.querySelector('.files-head select'); s.value = 'skip'; s.dispatchEvent(new Event('change')); })(); null`);
+    const none = await until(async () => keptFiles() && keptFiles().wanted.every((w) => !w) && (await fileRows()).every((r) => r[2] === "skip"));
+    check("...Set all: every file at once (here Don't download)", !!none, [keptFiles(), await fileRows(), await js("document.getElementById('message').textContent")]);
+    await js(`${filesOf}.open = false; null`);
 
     // On a phone: the same page through the app's Cluster plugin (here fake-cluster-plugin.js): the
     // Pi found by its Tailscale name, a command job over a file picked on the phone, its results as one zip

@@ -85,6 +85,13 @@ def torrents():
 def queue(s, ids):
     kept = [i for i in s.get("order") or [] if i in ids]
     return kept + [i for i in ids if i not in kept]
+# (each torrent's files: three, the third not wanted at first; their priorities as set)
+SIZES = [1200000, 800000, 4000]
+def files_of(s, t):
+    f = (s.get("files") or {}).get(t["hashString"]) or {"wanted": [True, True, False], "prio": [0, 0, 0]}
+    done = [int(SIZES[0] * t["percentDone"]), int(SIZES[1] * t["percentDone"]), 0]
+    return {"files": [{"name": t["name"] + "/" + n, "length": z, "bytesCompleted": d} for n, z, d in zip(("one.mkv", "two.mkv", "notes.txt"), SIZES, done)],
+            "fileStats": [{"bytesCompleted": d, "wanted": w, "priority": p} for d, w, p in zip(done, f["wanted"], f["prio"])]}
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_POST(self):
@@ -119,7 +126,21 @@ class H(http.server.BaseHTTPRequestHandler):
             elif m == "session-stats":
                 res = {"torrentCount": len(torrents()), "downloadSpeed": 1000, "uploadSpeed": 500, "who": who}
             elif m == "torrent-get":
-                res = {"torrents": torrents()}
+                got = torrents()
+                if a.get("ids"):
+                    got = [t for t in got if t["id"] in a["ids"] or t["hashString"] in a["ids"]]
+                res = {"torrents": [dict(t, **files_of(s, t)) for t in got]}
+            elif m == "torrent-set" and any(k.startswith(("files-", "priority-")) for k in a):
+                for t in [t for t in torrents() if t["id"] in (a.get("ids") or []) or t["hashString"] in (a.get("ids") or [])]:
+                    f = s.setdefault("files", {}).setdefault(t["hashString"], {"wanted": [True, True, False], "prio": [0, 0, 0]})
+                    for k, v in (("files-wanted", True), ("files-unwanted", False)):
+                        for i in (a[k] or range(3)) if k in a else []:
+                            f["wanted"][i] = v
+                    for k, v in (("priority-high", 1), ("priority-normal", 0), ("priority-low", -1)):
+                        for i in (a[k] or range(3)) if k in a else []:
+                            f["prio"][i] = v
+                save(s)
+                res = {}
             elif m == "torrent-add":
                 name = a.get("filename", "file")[-12:]
                 s["added"].append({"name": name, "dir": a.get("download-dir")}); save(s)

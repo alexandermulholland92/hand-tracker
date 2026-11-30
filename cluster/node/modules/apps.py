@@ -1252,6 +1252,73 @@ def act_torrent(node, args):
     return {"ok": True, "message": "Done."}
 
 
+# A torrent's files and their priorities (the user, 2026-11-30: "view the files in a torrent and change their priority
+# levels"; their answers: High, Normal and Low, plus Don't download; one flat list, each file set on its own, and all of
+# them at once). Transmission's priorities: 1 high, 0 normal, -1 low; a file not wanted isn't downloaded.
+LEVELS = ("high", "normal", "low", "skip")
+
+
+def torrent_ref(args):
+    """The torrent asked about: its hash (as Transmission takes it for an id), else its number."""
+    h = str(args.get("hash") or "").lower()
+    if re.match(r"^[0-9a-f]{40}$", h):
+        return h
+    return int(args["id"]) if str(args.get("id") or "").isdigit() else None
+
+
+def act_files(node, args):
+    """-> {files: [{i, name, size, done, level}]}: a torrent's files, each by its path in the torrent."""
+    ref = torrent_ref(args)
+    if ref is None:
+        return {"ok": False, "error": "Which torrent?"}
+    try:
+        got = ask_tr(node, "torrent-get", {"ids": [ref], "fields": ["id", "hashString", "name", "files", "fileStats", "metadataPercentComplete"]}, timeout=15)
+    except (RuntimeError, OSError) as e:
+        return {"ok": False, "error": str(e)}
+    t = (got.get("torrents") or [None])[0]
+    if not t:
+        return {"ok": False, "error": "That torrent isn't there any more."}
+    files, stats = t.get("files") or [], t.get("fileStats") or []
+    out = []
+    for i, f in enumerate(files):
+        s = stats[i] if i < len(stats) else {}
+        out.append({"i": i, "name": f.get("name") or "", "size": f.get("length") or 0, "done": f.get("bytesCompleted") or 0,
+                    "level": "skip" if s.get("wanted") is False else {1: "high", -1: "low"}.get(s.get("priority"), "normal")})
+    # (a torrent split between computers just now: the computers' parts are told too, downloads.py; a file whose part is
+    # copied here already, or being copied, stays as it is)
+    dl = node.modules.get("downloads")
+    h = str(t.get("hashString") or "").lower()
+    if dl and hasattr(dl.mod, "split_of") and dl.mod.split_of(node, h):
+        fixed = dl.mod.fixed_tr(node, h)
+        for f in out:
+            f["fixed"] = f["i"] in fixed
+        return {"ok": True, "files": out, "name": t.get("name"), "split": True}
+    return {"ok": True, "files": out, "name": t.get("name"), "meta": (t.get("metadataPercentComplete") or 0) >= 1}
+
+
+def act_file_priority(node, args):
+    """Files of a torrent given a priority: files (their numbers, or "all") and level (high, normal, low or skip: not
+    downloaded). Where the torrent's split between computers just now, the computers' parts are told too."""
+    ref = torrent_ref(args)
+    level = args.get("level")
+    files = args.get("files")
+    if ref is None or level not in LEVELS:
+        return {"ok": False, "error": "Which torrent, and which priority?"}
+    if files != "all" and not (isinstance(files, list) and files and all(isinstance(i, int) and i >= 0 for i in files)):
+        return {"ok": False, "error": "Which files?"}
+    dl = node.modules.get("downloads")
+    if dl and hasattr(dl.mod, "split_of") and isinstance(ref, str) and dl.mod.split_of(node, ref):
+        return dl.mod.act_file_priority(node, {"hash": ref, "files": files, "level": level, "tr": True})
+    which = [] if files == "all" else sorted(set(files))  # (Transmission: an empty list is every file)
+    change = {"ids": [ref], "files-unwanted": which} if level == "skip" else {"ids": [ref], "files-wanted": which, "priority-" + level: which}
+    try:
+        ask_tr(node, "torrent-set", change)
+    except (RuntimeError, OSError) as e:
+        return {"ok": False, "error": str(e)}
+    n = "every file" if files == "all" else "%d file%s" % (len(which), "" if len(which) == 1 else "s")
+    return {"ok": True, "message": "%s: %s." % (n[0].upper() + n[1:], "not downloaded" if level == "skip" else level + " priority")}
+
+
 def act_folders(node, args):
     """Folders in your home, for choosing where a new download goes."""
     home = os.path.normpath(home_dir())
@@ -1315,6 +1382,8 @@ ACTIONS = {
     "limits": {"run": act_limits, "hidden": True},
     "folders": {"run": act_folders, "hidden": True},
     "add": {"run": act_add, "hidden": True},
+    "files": {"run": act_files, "hidden": True},
+    "filePriority": {"run": act_file_priority, "hidden": True},
 }
 
 

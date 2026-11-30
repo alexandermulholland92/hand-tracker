@@ -19,6 +19,10 @@ stand-in pieces.py does a part by pieces the same way. Checked:
   its Transmission checks them and goes on;
 - pi taking a share of each split too (the user, 2026-11-30: "when you split a download in transmission that pi is
   included as an option"): with its own Transmission or pieces.py, its part put in place on it; none while it records;
+- a torrent's files and their priorities (2026-11-30: "view the files in a torrent and change their priority levels"):
+  the cluster's Transmission's (a split one's sent to its parts too), and a download's on other computers, sent to the
+  devices downloading them (their own Transmissions' priorities, their parts' pieces'), how far each file has got, and a
+  file not downloaded left out on pi, which takes it over with the same priorities;
 - pausing and going on; a computer that's recording waits; a download removed (the copies deleted);
 - what's refused (the same torrent twice, a folder outside the home, a name pi already has, a piece out of turn);
 - pi itself chosen when its own network's the least busy (straight into its Transmission).
@@ -139,7 +143,8 @@ def parse(raw):
 
 # A stand-in Transmission: torrents from a .torrent's bytes or a magnet link (its file list from the swarm a second
 # later), each wanted file "downloaded" from the swarm at RATE (as Transmission does: <name>.part until it's all there),
-# files wanted or not, paused or not, removed (its files too, if asked), and checked against the swarm when asked.
+# the high-priority files first and the low ones last, files wanted or not, paused or not, removed (its files too, if
+# asked), and checked against the swarm when asked.
 FAKE_TR = BDECODE + r'''
 import base64, http.server, json, os, sys, threading, time, urllib.parse
 port, config, who, swarm = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
@@ -211,12 +216,14 @@ def advance(s):
                 raw = open(tf, "rb").read()
                 _, name, files, pl = parse(raw)
                 open(os.path.join(config, "torrents", h + ".torrent"), "wb").write(raw)
-                t.update(meta=True, name=name, files=files, wanted=[True] * len(files), done=[0] * len(files), status=4, pl=pl)
+                t.update(meta=True, name=name, files=files, wanted=[True] * len(files), done=[0] * len(files), status=4, pl=pl, prio=[0] * len(files))
             continue
         if t["status"] != 4:
             continue
         budget = int(RATE * dt)
-        for i, (rel, ln) in enumerate(t["files"]):
+        prio = t.get("prio") or [0] * len(t["files"])
+        for i in sorted(range(len(t["files"])), key=lambda i: (-prio[i], i)):
+            rel, ln = t["files"][i]
             if not t["wanted"][i] or t["done"][i] >= ln and os.path.exists(local(t, rel)):
                 continue
             n = min(budget, ln - t["done"][i])
@@ -246,6 +253,8 @@ def view(t):
             "peersConnected": 3, "errorString": "", "metadataPercentComplete": 1 if t["meta"] else 0,
             "torrentFile": os.path.join(config, "torrents", t["hash"] + ".torrent") if t["meta"] else "",
             "wanted": [bool(w) for w in t["wanted"]], "files": [{"name": r, "length": ln, "bytesCompleted": t["done"][i]} for i, (r, ln) in enumerate(t["files"])],
+            "priorities": list(t.get("prio") or [0] * len(t["files"])),
+            "fileStats": [{"bytesCompleted": t["done"][i], "wanted": bool(t["wanted"][i]), "priority": (t.get("prio") or [0] * len(t["files"]))[i]} for i in range(len(t["files"]))],
             "uploadedEver": 5000, "downloadedEver": have, "addedDate": int(t["added"]), "queuePosition": t["id"], "recheckProgress": 0.5 if t.get("checkUntil") else 0}
 def pick(s, ids):
     if ids is None:
@@ -260,6 +269,11 @@ def files_set(t, a):
     if "files-unwanted" in a:
         for i in (a["files-unwanted"] or range(n)):
             t["wanted"][i] = False
+    for level, v in (("priority-high", 1), ("priority-normal", 0), ("priority-low", -1)):
+        if level in a:
+            t["prio"] = t.get("prio") or [0] * n
+            for i in (a[level] or range(n)):
+                t["prio"][i] = v
     if t["status"] == 6 and not complete(t):
         t["status"] = 4
 class H(http.server.BaseHTTPRequestHandler):
@@ -335,10 +349,11 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
 '''
 
 # The stand-in pieces.py: the pieces from FIRST up to END (only those STATE/want.txt lists, where it lists any)
-# "downloaded" from the swarm, in four steps, into the files where the torrent puts them; then it seeds them until it's
-# stopped.
+# "downloaded" from the swarm, a few at a time (the highest priority first, as STATE/prio.txt says, read again as it
+# changes: 0 not downloaded), into the files where the torrent puts them; then it seeds them until it's stopped. Its
+# status says which pieces it has ("bits", as pieces.py's).
 FAKE_PIECES = BDECODE + r'''
-import json, os, sys, time
+import base64, json, os, sys, time
 args = sys.argv[1:]
 if "--port" in args:
     i = args.index("--port"); del args[i:i + 2]
@@ -347,21 +362,39 @@ raw = open(tfile, "rb").read()
 h, name, files, pl = parse(raw)
 swarm = os.environ["HT_TEST_SWARM"]
 total = sum(ln for _, ln in files)
-chosen = list(range(first, end))
+n = (total + pl - 1) // pl
+part = list(range(first, end))
 try:
     runs = [l.split() for l in open(os.path.join(state, "want.txt")).read().split("\n") if len(l.split()) == 2]
     listed = sorted({k for a, b in runs for k in range(max(int(a), first), min(int(b), end))})
     if listed:
-        chosen = listed
+        part = listed
 except OSError:
     pass
+def levels():
+    out = {}
+    try:
+        for l in open(os.path.join(state, "prio.txt")).read().split("\n"):
+            b = l.split()
+            if len(b) == 3:
+                for k in range(int(b[0]), int(b[1])):
+                    out[k] = int(b[2])
+    except OSError:
+        pass
+    return out
 def control():
     try:
         return json.load(open(os.path.join(state, "control.json")))
     except Exception:
         return {}
-def status(**k):
-    json.dump(dict(k, of=len(chosen), down=500000, up=0, peers=2, error=""), open(os.path.join(state, "status.json.new"), "w"))
+got = set()
+def status(chosen):
+    bits = bytearray((n + 7) // 8)
+    for k in got:
+        bits[k >> 3] |= 0x80 >> (k & 7)
+    have = len([k for k in chosen if k in got])
+    json.dump({"have": have, "of": len(chosen), "done": bool(chosen) and have == len(chosen), "down": 500000, "up": 0, "peers": 2, "error": "",
+               "bits": base64.b64encode(bytes(bits)).decode()}, open(os.path.join(state, "status.json.new"), "w"))
     os.replace(os.path.join(state, "status.json.new"), os.path.join(state, "status.json"))
 def put(lo, hi):
     pos = 0
@@ -375,21 +408,16 @@ def put(lo, hi):
             with open(path, "r+b" if os.path.exists(path) else "wb") as f:
                 f.seek(s - pos); f.write(data)
         pos += ln
-steps, k, got = 4, 0, 0
-while k < steps:
-    c = control()
-    if c.get("stop"):
-        sys.exit(0)
-    if not c.get("paused"):
-        for p in chosen[len(chosen) * k // steps:len(chosen) * (k + 1) // steps]:
-            put(p * pl, min((p + 1) * pl, total))
-            got += 1
-        k += 1
-    status(have=got, done=False)
-    time.sleep(0.6)
+step = max(1, len(part) // 4)
 while not control().get("stop"):
-    status(have=len(chosen), done=True)
-    time.sleep(1)
+    lv = levels()
+    chosen = [k for k in part if lv.get(k, 4) > 0]
+    if not control().get("paused"):
+        for k in sorted((k for k in chosen if k not in got), key=lambda k: (-lv.get(k, 4), k))[:step]:
+            put(k * pl, min((k + 1) * pl, total))
+            got.add(k)
+    status(chosen)
+    time.sleep(0.6)
 '''
 
 FAKE_HELPER = r'''
@@ -682,21 +710,97 @@ def main():
         back = wait_for(lambda: home_share().get("free") is True, 30)
         check("...and is free to take its share again after", bool(back), home_share())
 
+        # 4d. A download's files and their priorities (the user, 2026-11-30: "view the files in a torrent and change their
+        # priority levels"; downloads on other computers too, "each file's priority sent to the device downloading it"):
+        # split by files, paused at once; one file high, one not downloaded; then it goes on
+        raw10, h10, files10 = make_torrent(swarm, "Prio Show", [("p1.mkv", 3000000), ("p2.mkv", 2600000), ("p3.mkv", 2200000), ("p4.srt", 30000)])
+        code, a = dl(pi, "add", {"torrent": b64(raw10), "folder": shows, "where": "freest", "split": "files", "after": "home"})
+        e10 = entry(a.get("id")) if code == 200 else {}
+        dl(pi, "pause", {"id": e10.get("id"), "paused": True})
+        code_f, f10 = dl(pi, "files", {"id": e10.get("id")})
+        check("A download's files: each by its path, with its size and its priority (Normal at first)",
+              code == 200 and code_f == 200 and [f["name"] for f in f10.get("files", [])] == [r for r, _ in files10] and all(f["level"] == "normal" for f in f10["files"])
+              and [f["size"] for f in f10["files"]] == [ln for _, ln in files10], f10)
+        c1, s1 = dl(pi, "filePriority", {"id": e10.get("id"), "files": [0], "level": "high"})
+        c2, s2 = dl(pi, "filePriority", {"id": e10.get("id"), "files": [2], "level": "skip"})
+        # (p1 on pi, p2 on rhubarb, p3 and p4 on pie: each device's own Transmission told)
+        told = wait_for(lambda: (own_has("pi", h10) or {}).get("priorities") == [1, 0, 0, 0] and (own_has("pie", h10) or {}).get("wanted") == [False, False, False, True], 30)
+        check("...one file given High and one Don't download: each device downloading them told (its own Transmission's priority, its file not wanted)",
+              c1 == 200 and c2 == 200 and "high priority" in s1.get("message", "") and "not downloaded" in s2.get("message", "") and bool(told),
+              (s1, s2, own_has("pi", h10), own_has("pie", h10)))
+        dl(pi, "pause", {"id": e10.get("id"), "paused": False})
+        progress = wait_for(lambda: any((f.get("done") or 0) > 0 for f in dl(pi, "files", {"id": e10["id"]})[1].get("files", [])), 40)
+        check("...how far each file has got, as the devices say it while its files are looked at", bool(progress), dl(pi, "files", {"id": e10.get("id")})[1])
+        done10 = wait_for(lambda: entry(e10["id"]) is None and (cluster_has(h10) or {}).get("percentDone") == 1, 120)
+        t10 = next((t for t in (tr_ask(pi_tr, "torrent-get", {"fields": ["hashString", "wanted", "priorities"]}) or {}).get("torrents", []) if t["hashString"] == h10), {})
+        p3 = os.path.join(shows, "Prio Show", "p3.mkv")
+        check("...copied to pi and taken over without it: the others byte for byte, it not there, pi's Transmission with the same priorities",
+              bool(done10) and all(same(os.path.join(shows, *r.split("/")), os.path.join(swarm, h10, *r.split("/"))) for r, _ in files10 if not r.endswith("p3.mkv"))
+              and not os.path.exists(p3) and not os.path.exists(p3 + ".part") and t10.get("wanted") == [True, True, False, True] and (t10.get("priorities") or [0])[0] == 1,
+              (entry(e10.get("id")), t10, os.listdir(os.path.join(shows, "Prio Show")) if os.path.isdir(os.path.join(shows, "Prio Show")) else None))
+
+        # ...and split by pieces: a file not downloaded, another High (each part's pieces given their files' priorities)
+        raw11, h11, files11 = make_torrent(swarm, "Prio Film", [("q1.mkv", 900000), ("q2.mkv", 1200000), ("q3.mkv", 800000)], pl=65536)
+        code, a = dl(pi, "add", {"torrent": b64(raw11), "folder": movies, "where": "freest", "split": "pieces", "after": "home"})
+        e11 = entry(a.get("id")) if code == 200 else {}
+        dl(pi, "pause", {"id": e11.get("id"), "paused": True})
+        dl(pi, "filePriority", {"id": e11.get("id"), "files": [1], "level": "skip"})
+        dl(pi, "filePriority", {"id": e11.get("id"), "files": [2], "level": "high"})
+
+        def levels11():
+            out = {}
+            for n in ("pi", "pie", "rhubarb"):
+                f = os.path.join(tmp, n + "-downloads", e11["id"] + ".p", ".pieces", "prio.txt")
+                if os.path.exists(f):
+                    for line in open(f).read().split("\n"):
+                        b = line.split()
+                        if len(b) == 3:
+                            out.update({k: int(b[2]) for k in range(int(b[0]), int(b[1]))})
+            return out
+        # (45 pieces: q2 is in 13 to 32, sharing 13 with q1 (normal) and 32 with q3 (high))
+        lv11 = wait_for(lambda: (lambda lv: lv if all(lv.get(k) == 0 for k in range(14, 32)) and all(lv.get(k) == 7 for k in range(32, 45)) and 13 not in lv else None)(levels11()), 30)
+        check("Split by pieces: the parts' pieces given their files' priorities (a piece only in the file not downloaded: none; one shared with another file: that one's)",
+              code == 200 and bool(lv11), (a, levels11()))
+        dl(pi, "pause", {"id": e11.get("id"), "paused": False})
+        done11 = wait_for(lambda: entry(e11["id"]) is None and (cluster_has(h11) or {}).get("percentDone") == 1, 120)
+        t11 = next((t for t in (tr_ask(pi_tr, "torrent-get", {"fields": ["hashString", "wanted", "priorities"]}) or {}).get("torrents", []) if t["hashString"] == h11), {})
+        q2 = os.path.join(movies, "Prio Film", "q2.mkv")
+        check("...copied to pi and taken over without it: q1 and q3 byte for byte, q2 not there, pi's Transmission with the same priorities",
+              bool(done11) and all(same(os.path.join(movies, "Prio Film", f), os.path.join(swarm, h11, "Prio Film", f)) for f in ("q1.mkv", "q3.mkv"))
+              and not os.path.exists(q2) and not os.path.exists(q2 + ".part") and t11.get("wanted") == [True, False, True] and t11.get("priorities") == [0, 0, 1],
+              (entry(e11.get("id")), t11))
+
         # 8. A torrent the cluster's Transmission has begun, split between computers by the pieces it's missing (the
         # user, 2026-11-28: "is there a way to set already downloading torrents to be split by pieces between computers?")
         raw8, h8, files8 = make_torrent(swarm, "Begun", [("a.mkv", 1400000), ("b.mkv", 500000), ("c.mkv", 1800000)], pl=65536)
         tr_ask(pi_tr, "torrent-add", {"metainfo": b64(raw8), "download-dir": movies, "files-unwanted": [1]})
         begun = wait_for(lambda: 0.1 < ((cluster_has(h8) or {}).get("percentDone") or 0) < 0.35, 30, 0.05)
+        # (its files on its card in the Transmission list: the cluster's Transmission's own, a file given High there)
+        trdo = lambda action, args: ask(pi, "POST", "/api/action", {"module": "apps", "action": action, "args": args})
+        ca, fa = trdo("files", {"hash": h8})
+        cb, sb = trdo("filePriority", {"hash": h8, "files": [0], "level": "high"})
+        tr8 = lambda: next((t for t in (tr_ask(pi_tr, "torrent-get", {"fields": ["hashString", "priorities", "wanted"]}) or {}).get("torrents", []) if t["hashString"] == h8), {})
+        check("The cluster's Transmission's torrents: their files listed (one it doesn't want: Don't download), and one given High there",
+              ca == 200 and [f["level"] for f in fa.get("files", [])] == ["normal", "skip", "normal"] and [f["name"] for f in fa["files"]] == ["Begun/a.mkv", "Begun/b.mkv", "Begun/c.mkv"]
+              and cb == 200 and tr8().get("priorities") == [1, 0, 0], (fa, sb, tr8()))
         code, a = dl(pi, "split", {"hash": h8})
         e8 = entry(a.get("id")) if code == 200 else None
+        # (split just now: a priority set on its card goes to the computers' parts too, and its Transmission keeps it)
+        cc, sc = trdo("filePriority", {"hash": h8, "files": [2], "level": "low"})
+        low8 = wait_for(lambda: dl(pi, "files", {"id": e8["id"]})[1]["files"][2]["level"] == "low" and tr8().get("priorities") == [1, 0, -1] and any(
+            any(line.split()[2:] == ["1"] for line in open(f).read().split("\n") if line.strip()) for f in
+            (os.path.join(tmp, n + "-downloads", e8["id"] + ".p", ".pieces", "prio.txt") for n in ("pi", "pie", "rhubarb")) if os.path.exists(f)), 30) if e8 else None
+        check("...split just now: a file given Low on its card is sent to the computers' parts (their pieces' priorities) and kept by its Transmission",
+              cc == 200 and bool(low8), (sc, e8 and dl(pi, "files", {"id": e8["id"]})[1], tr8()))
         t8 = cluster_has(h8) or {}
         parts8 = (e8 or {}).get("parts", [])
         # (57 pieces; 22 to 27 only in b.mkv, which isn't wanted: never asked for; nor the pieces pi has)
         check("A torrent pi's Transmission began, split between computers: paused there, only the pieces it's missing shared out between pi (pieces.py), rhubarb and pie",
               bool(begun) and code == 200 and e8 and e8.get("fromTr") and t8.get("status") == 0 and [p["device"] for p in parts8] == ["pi", "rhubarb", "pie"]
               and 0 < (e8.get("had") or 0) < 0.5 and 20 < sum(p["count"] or 0 for p in parts8) <= 51, (a, e8, t8))
+        # (the parts together fewer pieces than from their first to their last: b.mkv's own ones, at least, left out)
         check("...each part a list of pieces: those pi has, and those only in the file it doesn't want, left out",
-              any(p["count"] < p["pieces"][1] - p["pieces"][0] for p in parts8), parts8)
+              bool(parts8) and sum(p["count"] or 0 for p in parts8) < max(p["pieces"][1] for p in parts8) - min(p["pieces"][0] for p in parts8), parts8)
         done8 = wait_for(lambda: entry(e8["id"]) is None and (cluster_has(h8) or {}).get("percentDone") == 1, 120) if e8 else None
         check("...their pieces copied into its own files on pi, then its Transmission checks them and goes on: every file it wants, byte for byte",
               bool(done8) and all(same(os.path.join(movies, "Begun", f), os.path.join(swarm, h8, "Begun", f)) for f in ("a.mkv", "c.mkv")),

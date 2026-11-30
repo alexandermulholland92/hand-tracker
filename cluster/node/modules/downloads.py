@@ -320,7 +320,7 @@ def own(node, method, args=None, timeout=10):
 
 
 FIELDS = ["id", "hashString", "name", "percentDone", "status", "rateDownload", "rateUpload", "eta", "sizeWhenDone", "leftUntilDone",
-          "peersConnected", "errorString", "metadataPercentComplete", "torrentFile", "wanted", "uploadedEver", "downloadedEver"]
+          "peersConnected", "errorString", "metadataPercentComplete", "torrentFile", "wanted", "priorities", "uploadedEver", "downloadedEver"]
 
 
 # ----- this computer: free, room, network -----
@@ -601,24 +601,36 @@ def own_torrents(node, fields=FIELDS):
         return None
 
 
+def wanted_files(w, n):
+    """The files (of n) its own Transmission should download: those this computer was given, but for those not
+    downloaded (their priority Don't download)."""
+    files = w.get("files")
+    mine = set(range(n)) if files is None else set(files) if isinstance(files, list) else set()
+    return mine - set(w.get("skip") or [])
+
+
 def wanted_ok(w, t):
     """Whether its own Transmission downloads just the files this computer was given."""
     files = w.get("files")
     flags = [bool(x) for x in (t.get("wanted") or [])]
-    if files is None:
+    if files is None and not w.get("skip"):
         return all(flags)
-    if not isinstance(files, list) or not flags:
+    if not isinstance(files, (list, type(None))) or not flags:
         return False
-    mine = set(files)
+    mine = wanted_files(w, len(flags))
     return all(f == (i in mine) for i, f in enumerate(flags))
 
 
-def report(t, w):
-    return {"hash": t["hashString"].lower(), "name": t.get("name"), "pct": t.get("percentDone") or 0, "status": t.get("status"),
-            "down": t.get("rateDownload") or 0, "up": t.get("rateUpload") or 0, "eta": t.get("eta"), "size": t.get("sizeWhenDone") or 0,
-            "left": t.get("leftUntilDone"), "peers": t.get("peersConnected"), "error": t.get("errorString") or "",
-            "meta": t.get("metadataPercentComplete"), "upEver": t.get("uploadedEver") or 0, "downEver": t.get("downloadedEver") or 0,
-            "wantedOk": wanted_ok(w, t) if w else None}
+def report(t, w, done=None):
+    """Its torrent as the home hears it (done: how far each of its files has got, where the home asked)."""
+    out = {"hash": t["hashString"].lower(), "name": t.get("name"), "pct": t.get("percentDone") or 0, "status": t.get("status"),
+           "down": t.get("rateDownload") or 0, "up": t.get("rateUpload") or 0, "eta": t.get("eta"), "size": t.get("sizeWhenDone") or 0,
+           "left": t.get("leftUntilDone"), "peers": t.get("peersConnected"), "error": t.get("errorString") or "",
+           "meta": t.get("metadataPercentComplete"), "upEver": t.get("uploadedEver") or 0, "downEver": t.get("downloadedEver") or 0,
+           "wantedOk": wanted_ok(w, t) if w else None}
+    if done is not None:
+        out["fileDone"] = done
+    return out
 
 
 def device_tick(node):
@@ -642,9 +654,18 @@ def device_tick(node):
     _dev["free"] = (ok, why)
     have_room, reserve = room(node)
     busy, mbit = net_busy(node)
+    # (how far each file has got, for the torrents whose files are looked at in the app just now)
+    done = {}
+    asked = [h for h, w in wants.items() if w.get("stats") and not w.get("pieces") and any(t["hashString"].lower() == h for t in torrents)]
+    if asked:
+        try:
+            for t in own(node, "torrent-get", {"ids": asked, "fields": ["hashString", "fileStats"]}, timeout=15).get("torrents") or []:
+                done[t["hashString"].lower()] = [int(s.get("bytesCompleted") or 0) for s in t.get("fileStats") or []]
+        except (RuntimeError, OSError):
+            pass
     words = {"worker": node.name, "ready": ready(node), "free": ok, "why": why, "room": have_room, "reserve": reserve, "net": busy,
              "mbit": mbit, "pieces": pieces_ready(node), "sets": piece_sets(node), "running": running, "error": _dev["error"],
-             "torrents": [report(t, wants.get(t["hashString"].lower())) for t in torrents],
+             "torrents": [report(t, wants.get(t["hashString"].lower()), done.get(t["hashString"].lower())) for t in torrents],
              "copying": {"what": _copy["what"], "rate": _copy["rate"], "error": _copy["error"]} if _copy["what"] or _copy["error"] else None}
     words["torrents"] += pieces_reports(node, wants)
     # (what the home asked for at its last word: each new torrent's own file, its files as Transmission names them)
@@ -700,12 +721,16 @@ def reconcile(node, home, a, torrents, running, ok):
                     if any(t.get("wanted") or []):
                         own(node, "torrent-set", {"ids": [t["id"]], "files-unwanted": []})  # (an empty list: every file)
                 elif not wanted_ok(w, t) and n:
-                    want = set(range(n)) if files is None else set(files)
-                    args = {"ids": [t["id"]], "files-wanted": sorted(want)}
+                    want = wanted_files(w, n)
+                    args = {"ids": [t["id"]]}
+                    if want:  # (none: not sent, as an empty list is every file to Transmission)
+                        args["files-wanted"] = sorted(want)
                     left = sorted(set(range(n)) - want)
                     if left:
                         args["files-unwanted"] = left
                     own(node, "torrent-set", args)
+                if files != "none" and n:
+                    set_own_priorities(node, w, t, n)
             stopped = t.get("status") == 0
             if (w.get("paused") or not ok) and not stopped:
                 own(node, "torrent-stop", {"ids": [t["id"]]})
@@ -738,15 +763,33 @@ def reconcile(node, home, a, torrents, running, ok):
         stop_own(node, "no downloads for a while")
 
 
+def set_own_priorities(node, w, t, n):
+    """Its own Transmission's priorities for this computer's files of a torrent, as the home says (high, low; the rest
+    normal), where they aren't so already."""
+    want = {i: 1 for i in w.get("high") or []}
+    want.update({i: -1 for i in w.get("low") or []})
+    files = w.get("files")
+    mine = [i for i in (range(n) if files is None else files if isinstance(files, list) else []) if i < n]
+    now = t.get("priorities") or []
+    if all((now[i] if i < len(now) else 0) == want.get(i, 0) for i in mine):
+        return
+    args = {"ids": [t["id"]]}
+    for level, v in (("high", 1), ("low", -1), ("normal", 0)):
+        these = [i for i in mine if want.get(i, 0) == v]
+        if these:  # (an empty list is every file, to Transmission: not sent)
+            args["priority-" + level] = these
+    own(node, "torrent-set", args)
+
+
 def add_own(node, w, ok):
     folder = os.path.join(downloads_dir(node), w["id"])
     os.makedirs(folder, exist_ok=True)
     args = {"download-dir": to_linux(node, folder), "paused": bool(w.get("paused") or not ok)}
     if w.get("meta"):
         args["metainfo"] = w["meta"]
-        files, n = w.get("files"), w.get("fileCount")
-        if isinstance(files, list) and n:
-            left = sorted(set(range(n)) - set(files))
+        n = w.get("fileCount")
+        if n and (isinstance(w.get("files"), list) or w.get("skip")):
+            left = sorted(set(range(n)) - wanted_files(w, n))
             if left:
                 args["files-unwanted"] = left
     elif w.get("magnet"):
@@ -887,6 +930,9 @@ def pieces_reports(node, wants):
                         "peers": st.get("peers"), "error": st.get("error") or "", "meta": 1, "upEver": st.get("upEver") or 0,
                         "downEver": st.get("downEver") or 0, "wantedOk": True, "pieces": True,
                         "alive": bool(_procs.get(w["id"]) and _procs[w["id"]].poll() is None)})
+            # (which pieces it has, as a bitfield in base64, for how far each file has got: asked for while they're looked at)
+            if w.get("stats") and isinstance(st.get("bits"), str):
+                out[-1]["bits"] = st["bits"]
     return out
 
 
@@ -900,6 +946,22 @@ def pieces_reconcile(node, home, wants, ok):
         with open(os.path.join(ctl, "control.json.new"), "w", encoding="utf-8") as f:
             json.dump({"paused": bool(w.get("paused") or not ok)}, f)
         os.replace(os.path.join(ctl, "control.json.new"), os.path.join(ctl, "control.json"))
+        # (its pieces' priorities, where they aren't normal: "first end level" a line, read again by the part as it changes;
+        # level 0, a piece only in files not downloaded, isn't fetched)
+        prio = os.path.join(ctl, "prio.txt")
+        lines = "".join("%d %d %d\n" % (int(a), int(b), int(v)) for a, b, v in w.get("prio") or [])
+        try:
+            with open(prio, "r", encoding="utf-8") as f:
+                same = f.read() == lines
+        except OSError:
+            same = not lines
+        if not same:
+            if lines:
+                with open(prio + ".new", "w", encoding="utf-8") as f:
+                    f.write(lines)
+                os.replace(prio + ".new", prio)
+            else:
+                os.remove(prio)
         if alive or not pieces_ready(node):
             continue
         tfile = os.path.join(ctl, "it.torrent")
@@ -976,11 +1038,105 @@ def meta_b64(node, did):
         return None
 
 
+# ----- each file's priority (the user, 2026-11-30: "view the files in a torrent and change their priority levels";
+# their answers: High, Normal and Low, plus Don't download; for downloads on other computers too, "each file's
+# priority sent to the device downloading it") -----
+LEVEL_PIECE = {"high": 7, "normal": 4, "low": 1, "skip": 0}  # (as libtorrent's piece priorities: 0 isn't downloaded)
+WATCH_S = 30  # (a download's files looked at lately: its computers say how far each file has got)
+_watch = {}  # (the home) download id -> when its files were last looked at
+_levels_cache = {}  # (the home) (download id, part, its priorities' version) -> that part's pieces' runs
+
+
+def levels_of(e):
+    """A download's files' priorities where they aren't normal: {file: "high" | "low" | "skip"}."""
+    out = {}
+    for k, v in (e.get("prio") or {}).items():
+        if str(k).isdigit() and v in ("high", "low", "skip"):
+            out[int(k)] = v
+    return out
+
+
+def skipped(e):
+    return {i for i, v in levels_of(e).items() if v == "skip"}
+
+
+def part_ranges(e, p):
+    """What a part copies: its ranges as they were when its copying began (so a priority changed after can't move
+    where it's got to), else as they are now."""
+    return p["ranges"] if p.get("ranges") is not None else ranges_of(e, p)
+
+
+def part_pieces(e, p):
+    """A part by pieces: its pieces, as runs [first, end)."""
+    return [list(r) for r in (p.get("want") or [p["pieces"]])]
+
+
+def file_spans(e):
+    """Each file's first byte in the torrent, and the pieces it's in: [(start, first piece, last piece)]."""
+    pl, pos, out = e["pieceLength"], 0, []
+    for _, ln in e["files"]:
+        out.append((pos, pos // pl, (pos + ln - 1) // pl if ln else pos // pl - 1))
+        pos += ln
+    return out
+
+
+def piece_levels(e, idx, p):
+    """A part by pieces: its pieces' priorities where they aren't normal, as runs [first, end, level] (libtorrent's: 7
+    high, 1 low, 0 not downloaded), each piece taking its files' highest; [] where all are normal."""
+    lv = levels_of(e)
+    if not lv or not e.get("files"):
+        return []
+    key = (e["id"], idx, e.get("prioVer", 0))
+    if key in _levels_cache:
+        return _levels_cache[key]
+    pads = set(e.get("pads") or [])
+    best = {}  # piece -> its highest file's level (only the pieces of files that aren't normal)
+    spans = file_spans(e)
+    for i, (_, a, b) in enumerate(spans):
+        if i not in pads and b >= a and i in lv:
+            v = LEVEL_PIECE[lv[i]]
+            for k in range(a, b + 1):
+                best[k] = max(best.get(k, -1), v)
+    # (a piece one of those shares with a normal file: normal at least; only a file's first and last pieces are shared)
+    for i, (_, a, b) in enumerate(spans):
+        if i not in pads and b >= a and i not in lv:
+            for k in (a, b):
+                if k in best:
+                    best[k] = max(best[k], 4)
+    runs = []
+    for lo, hi in part_pieces(e, p):
+        for k in range(lo, hi):
+            v = best.get(k, 4)
+            if v == 4:
+                continue
+            if runs and runs[-1][1] == k and runs[-1][2] == v:
+                runs[-1][1] = k + 1
+            else:
+                runs.append([k, k + 1, v])
+    if len(_levels_cache) > 200:
+        _levels_cache.clear()
+    _levels_cache[key] = runs
+    return runs
+
+
+def file_lists(e, p):
+    """A part's files by priority, where they aren't normal: {"skip": [...], "high": [...], "low": [...]}."""
+    lv = levels_of(e)
+    idx = p.get("files")
+    mine = range(len(e.get("files") or [])) if idx is None else idx if isinstance(idx, list) else []
+    out = {"skip": [], "high": [], "low": []}
+    for i in mine:
+        if lv.get(i) in out:
+            out[lv[i]].append(i)
+    return out
+
+
 def ranges_of(e, p):
     """A part's ranges of the download's files: [[file, from, to]] (bytes in that file), in order. Never a padding
-    file's (a v2 hybrid's: only zeros, which libtorrent doesn't even write; the home makes them as it finishes)."""
+    file's (a v2 hybrid's: only zeros, which libtorrent doesn't even write; the home makes them as it finishes), nor
+    one of a file not downloaded (its priority Don't download)."""
     files = e.get("files") or []
-    pads = set(e.get("pads") or [])
+    pads = set(e.get("pads") or []) | skipped(e)
     if p.get("pieces"):
         pl = e["pieceLength"]
         starts, pos = [], 0
@@ -1005,7 +1161,7 @@ def ranges_of(e, p):
 
 
 def part_size(e, p):
-    return sum(t - s for _, s, t in ranges_of(e, p)) if e.get("files") else 0
+    return sum(t - s for _, s, t in part_ranges(e, p)) if e.get("files") else 0
 
 
 def fresh(name, now=None):
@@ -1363,12 +1519,20 @@ def wants_for(node, mem, worker, reps):
                 continue
             w = {"id": e["id"], "part": idx, "hash": e["hash"], "name": e["name"], "paused": bool(e.get("paused")),
                  "files": p.get("files"), "fileCount": len(e["files"]) if e.get("files") else None, "pieces": p.get("pieces"), "want": p.get("want")}
+            # (its files' priorities: by file for its own Transmission, by piece for a part by pieces; and how far each
+            # file has got, asked for while its files are looked at in the app)
+            if p.get("pieces"):
+                w["prio"] = piece_levels(e, idx, p)
+            elif e.get("files"):
+                w.update(file_lists(e, p))
+            if time.time() - _watch.get(e["id"], 0) < WATCH_S:
+                w["stats"] = True
             r = reps.get(e["hash"])
             if not r or bool(r.get("pieces")) != bool(p.get("pieces")):  # (it hasn't got it yet: the torrent's own file, or its magnet link)
                 w["meta"] = meta_b64(node, e["id"]) if e.get("meta") else None
                 w["magnet"] = None if e.get("meta") else e.get("magnet")
             if _turn["holder"] == [e["id"], idx] and p["state"] in ("downloaded", "copying"):
-                rs = ranges_of(e, p)
+                rs = part_ranges(e, p)
                 w["copy"] = {"go": True, "from": p["copied"], "ranges": rs, "names": {str(i): e["files"][i][0] for i, _, _ in rs}}
             out.append(w)
     return out
@@ -1389,7 +1553,11 @@ def grant(node, mem, now):
             continue
         for idx, p in enumerate(e["parts"]):
             b = _beats.get(p["device"]) or {}
-            if p["state"] in ("downloaded", "copying") and fresh(p["device"], now) and b.get("free"):
+            # (a part with nothing to copy, all its files not downloaded, has no turn; what one copies is kept as its
+            # turn first comes, part_ranges)
+            if p["state"] in ("downloaded", "copying") and fresh(p["device"], now) and b.get("free") and part_ranges(e, p):
+                if p.get("ranges") is None:
+                    p["ranges"] = ranges_of(e, p)
                 _turn.update(holder=[e["id"], idx], beat=now)
                 p["state"] = "copying"
                 return
@@ -1443,7 +1611,7 @@ def take_piece(node, did, idx, r, at, data):
             return 409, {"error": "It isn't that computer's turn to copy.", "next": p["copied"], "stop": True}
         if [r, at] != p["copied"]:
             return 409, {"error": "Out of turn", "next": p["copied"]}
-        rs = ranges_of(e, p)
+        rs = part_ranges(e, p)
         if r >= len(rs):
             return 409, {"error": "It's all here.", "next": p["copied"], "stop": True}
         i, s, t = rs[r]
@@ -1489,8 +1657,9 @@ def home_tick(node):
     with _lock:
         if _turn["holder"] and now - _turn["beat"] > TURN_STALE_S:
             grant(node, mem, now)
-        todo = [e for e in mem["list"] if e["id"] not in _finishing and (
-            (e["state"] == "downloading" and e["parts"] and all(p["state"] == "copied" for p in e["parts"])) or e["state"] == "checking")]
+        # (all here: each part copied, but for one with nothing to copy: its files all not downloaded)
+        here = lambda e: e["parts"] and all(p["state"] == "copied" or (p["state"] != "copying" and not part_ranges(e, p)) for p in e["parts"])
+        todo = [e for e in mem["list"] if e["id"] not in _finishing and ((e["state"] == "downloading" and here(e)) or e["state"] == "checking")]
         for e in todo:
             _finishing.add(e["id"])
     for e in todo:
@@ -1507,9 +1676,12 @@ def finish(node, e):
             return
         if e["state"] == "downloading":
             pads = set(e.get("pads") or [])
+            skip = skipped(e)  # (files not downloaded: left out, as Transmission leaves them)
             for i, (rel, ln) in enumerate(e["files"]):
                 final = dest_of(e, i)
                 part = final + ".part"
+                if i in skip and i not in pads:
+                    continue
                 if i in pads:  # (a padding file: zeros, made here, as pi's Transmission reads it; one there already kept)
                     if not os.path.exists(final):
                         os.makedirs(os.path.dirname(part), exist_ok=True)
@@ -1533,7 +1705,7 @@ def finish(node, e):
                     with open(part, "r+b") as f:  # (pieces never sent: a file shorter than it is)
                         f.truncate(ln)
             for i in range(len(e["files"])):
-                if i not in pads or os.path.exists(dest_of(e, i) + ".part"):
+                if (i not in pads and i not in skip) or (i in pads and os.path.exists(dest_of(e, i) + ".part")):
                     os.replace(dest_of(e, i) + ".part", dest_of(e, i))
             with _lock:
                 e["state"] = "checking" if e["after"] == "home" else "seeding"
@@ -1550,6 +1722,45 @@ def finish(node, e):
         _finishing.discard(e["id"])
 
 
+def tell_tr_levels(node, e):
+    """A download's files' priorities (and those not downloaded) given to the cluster's Transmission's copy of it, each
+    file found there by its name (Transmission may leave a v2 hybrid's padding files out of its list)."""
+    lv = levels_of(e)
+    if not lv:
+        return
+    A = apps_mod(node)
+    got = A.ask_tr(node, "torrent-get", {"ids": [e["hash"]], "fields": ["files"]}, timeout=15).get("torrents") or []
+    if not got:
+        return
+    names = [str(f.get("name") or "") for f in got[0].get("files") or []]
+    where = {n: k for k, n in enumerate(names)}
+    lists = {"skip": [], "high": [], "low": []}
+    for i, v in lv.items():
+        k = where.get(e["files"][i][0]) if i < len(e["files"]) else None
+        if k is None and len(names) == len(e["files"]):
+            k = i
+        if k is not None:
+            lists[v].append(k)
+    set_tr_files(node, e["hash"], lists)
+
+
+def set_tr_files(node, h, lists):
+    """The cluster's Transmission's torrent h: its files (Transmission's numbers) by priority, {level: [file]}; only
+    lists with files in them are sent (an empty one is every file, to Transmission)."""
+    args = {"ids": [h]}
+    for level, files in lists.items():
+        if not files:
+            continue
+        if level == "skip":
+            args["files-unwanted"] = sorted(files)
+        else:
+            args.setdefault("files-wanted", [])
+            args["files-wanted"] = sorted(set(args["files-wanted"]) | set(files))
+            args["priority-" + level] = sorted(files)
+    if len(args) > 1:
+        apps_mod(node).ask_tr(node, "torrent-set", args)
+
+
 def take_over(node, mem, e):
     """pi's Transmission given it (its copy checked first), and the computers told to drop theirs once it has all."""
     A = apps_mod(node)
@@ -1563,6 +1774,7 @@ def take_over(node, mem, e):
             raise RuntimeError("its own torrent file is missing here")
         got = A.ask_tr(node, "torrent-add", {"metainfo": b64, "download-dir": e["folder"], "paused": True}, timeout=30)
         t = got.get("torrent-added") or got.get("torrent-duplicate") or {}
+        tell_tr_levels(node, e)  # (its files' priorities, those not downloaded too, as they were set here)
         A.ask_tr(node, "torrent-verify", {"ids": [e["hash"]]})
         A.ask_tr(node, "torrent-start", {"ids": [e["hash"]]})
         with _lock:
@@ -1642,6 +1854,171 @@ def hand_back(node, mem, e):
     node.event("downloads", "%s: %s; the parts on %s are deleted." % (e["name"], now, ", ".join(p["device"] for p in e["parts"])))
 
 
+# ----- a download's files and their priorities (the user, 2026-11-30: "view the files in a torrent and change their
+# priority levels"; downloads on other computers too, "each file's priority sent to the device downloading it") -----
+def split_of(node, h):
+    """The download a torrent the cluster's Transmission began is split into just now, or None."""
+    if not is_home(node) or not HASH.match(h or ""):
+        return None
+    with _lock:
+        return next((e for e in book(node)["list"] if e["hash"] == h and e.get("tr")), None)
+
+
+def fixed_tr(node, h):
+    """A torrent split just now (one the cluster's Transmission began): its files, by its Transmission's numbers, whose
+    parts are copied to the home already, or being copied (their priorities stay)."""
+    with _lock:
+        e = next((x for x in book(node)["list"] if x["hash"] == h and x.get("tr")), None)
+        if not e:
+            return set()
+        listed = [i for i, nm in enumerate(e["tr"].get("names") or []) if nm is not None]
+        return {k for k, i in enumerate(listed) if any(p["state"] in ("copying", "copied") for p in covering(e, i))}
+
+
+def covering(e, i):
+    """The parts file i is in: by its files, or by its pieces."""
+    out, span = [], None
+    for p in e["parts"]:
+        if p.get("pieces"):
+            if span is None:
+                span = file_spans(e)[i]
+            _, a, b = span
+            if b >= a and any(lo <= b and a < hi for lo, hi in part_pieces(e, p)):
+                out.append(p)
+        elif p.get("files") is None or (isinstance(p.get("files"), list) and i in p["files"]):
+            out.append(p)
+    return out
+
+
+def files_done(e):
+    """How far each file has got, in bytes: None where its computer hasn't said yet (asked while they're looked at)."""
+    files = e.get("files") or []
+    n = len(files)
+    if e["state"] in ("seeding", "checking"):
+        return [ln for _, ln in files]
+    done, unknown, starts = [0] * n, set(), None
+
+    def files_in(b0, b1):
+        j = max(0, bisect.bisect_right(starts, b0) - 1)
+        while j < n and starts[j] < b1:
+            yield j, max(b0, starts[j]), min(b1, starts[j] + files[j][1])
+            j += 1
+    for p in e["parts"]:
+        r = (_reports.get(p["device"]) or {}).get(e["hash"]) or {}
+        finished = p["state"] in ("downloaded", "copying", "copied")
+        if p.get("pieces"):
+            if starts is None:
+                starts = [s for s, _, _ in file_spans(e)]
+            pl, size, bits = e["pieceLength"], e["size"], None
+            if not finished and r.get("bits"):
+                try:
+                    bits = base64.b64decode(r["bits"])
+                except (ValueError, TypeError):
+                    bits = None
+            for lo, hi in part_pieces(e, p):
+                if not finished and bits is None:
+                    unknown.update(j for j, s, t in files_in(lo * pl, min(hi * pl, size)) if s < t)
+                    continue
+                for k in range(lo, hi):
+                    if finished or (k >> 3 < len(bits) and bits[k >> 3] & (0x80 >> (k & 7))):
+                        for j, s, t in files_in(k * pl, min((k + 1) * pl, size)):
+                            if s < t:
+                                done[j] += t - s
+        else:
+            idx = p.get("files")
+            fd = r.get("fileDone") if isinstance(r.get("fileDone"), list) and len(r["fileDone"]) == n else None
+            for i in (range(n) if idx is None else idx if isinstance(idx, list) else []):
+                if finished:
+                    done[i] = files[i][1]
+                elif fd is not None:
+                    done[i] = int(fd[i] or 0)
+                else:
+                    unknown.add(i)
+    return [None if i in unknown else min(done[i], files[i][1]) for i in range(n)]
+
+
+def act_files(node, args):
+    """-> {files: [{i, name, size, done, level, fixed}]}: a download's files (not its padding files) by their paths, with
+    how far each has got (done None: its computer hasn't said yet; asked now, for a while) and its priority (fixed: its
+    part is copied to the home already, or being copied, so it stays as it is)."""
+    if not is_home(node):
+        return {"ok": False, "error": "Ask the device that keeps Transmission's files."}
+    with _lock:
+        e = entry_of(book(node), str(args.get("id") or ""))
+        if not e:
+            return {"ok": False, "error": "No such download."}
+        _watch[e["id"]] = time.time()
+        files = e.get("files") or []
+        if not files:
+            return {"ok": True, "files": [], "note": "Its list of files comes once a computer has it."}
+        lv, done, pads = levels_of(e), files_done(e), set(e.get("pads") or [])
+        over = e["state"] not in ("downloading", "metadata")
+        out = [{"i": i, "name": name, "size": ln, "done": done[i], "level": lv.get(i, "normal"),
+                "fixed": over or any(p["state"] in ("copying", "copied") for p in covering(e, i))}
+               for i, (name, ln) in enumerate(files) if i not in pads]
+    return {"ok": True, "files": out, "name": e["name"]}
+
+
+def act_file_priority(node, args):
+    """Files of a download given a priority: files (their numbers, or "all") and level (high, normal, low, or skip: not
+    downloaded), sent to the computers downloading them at their next word. Not a file whose part is copied to the home
+    already, or being copied: those stay as they are. A torrent the cluster's Transmission began (hash): its
+    Transmission is told too, and keeps them as it goes on."""
+    level, files = args.get("level"), args.get("files")
+    if level not in LEVEL_PIECE:
+        return {"ok": False, "error": "Which priority?"}
+    if not is_home(node):
+        return {"ok": False, "error": "Ask the device that keeps Transmission's files."}
+    with _lock:
+        mem = book(node)
+        h = str(args.get("hash") or "").lower()
+        e = entry_of(mem, str(args.get("id") or "")) or next((x for x in mem["list"] if h and x["hash"] == h and x.get("tr")), None)
+        if not e:
+            return {"ok": False, "error": "No such download."}
+        if not e.get("files"):
+            return {"ok": False, "error": "Its list of files hasn't come yet."}
+        if e["state"] not in ("downloading", "metadata"):
+            return {"ok": False, "error": "It's all downloaded already."}
+        n, pads = len(e["files"]), set(e.get("pads") or [])
+        asked = [i for i in range(n) if i not in pads] if files == "all" else files
+        if args.get("tr") and e.get("tr") and isinstance(asked, list) and files != "all":
+            # (numbered as its Transmission lists them, from its card in the Transmission list)
+            listed = [i for i, nm in enumerate(e["tr"].get("names") or []) if nm is not None]
+            asked = [listed[k] if isinstance(k, int) and 0 <= k < len(listed) else -1 for k in asked]
+        if not isinstance(asked, list) or not asked or not all(isinstance(i, int) and 0 <= i < n and i not in pads for i in asked):
+            return {"ok": False, "error": "Which files?"}
+        fixed = [i for i in asked if any(p["state"] in ("copying", "copied") for p in covering(e, i))]
+        these = sorted(set(asked) - set(fixed))
+        if not these:
+            return {"ok": False, "error": "Copied to %s already, so as %s." % (node.name, "they are" if len(fixed) > 1 else "it is")}
+        prio = dict(e.get("prio") or {})
+        again = {i for i in these if prio.get(str(i)) == "skip"} if level != "skip" else set()
+        for i in these:
+            if level == "normal":
+                prio.pop(str(i), None)
+            else:
+                prio[str(i)] = level
+        e["prio"] = prio
+        e["prioVer"] = e.get("prioVer", 0) + 1
+        # (a file downloaded after all: a part that had all its others waits for it now)
+        for i in again:
+            for p in covering(e, i):
+                if p["state"] == "downloaded":
+                    p["state"] = "downloading"
+        mem.save()
+        tr = e.get("tr")
+        names = list((tr or {}).get("names") or [])
+    if tr:  # (its Transmission's own numbers: it may leave a v2 hybrid's padding files out of its list)
+        listed = [i for i, nm in enumerate(names) if nm is not None]
+        try:
+            set_tr_files(node, e["hash"], {level: [listed.index(i) for i in these if i in listed]})
+        except (RuntimeError, OSError) as ex:
+            return {"ok": False, "error": "The cluster's Transmission: %s" % ex}
+    what = "Every file" if files == "all" and not fixed else "%d file%s" % (len(these), "" if len(these) == 1 else "s")
+    kept = "; %d copied to %s already stay%s as %s" % (len(fixed), node.name, "s" if len(fixed) == 1 else "", "it was" if len(fixed) == 1 else "they were") if fixed else ""
+    return {"ok": True, "message": "%s: %s%s." % (what, "not downloaded" if level == "skip" else level + " priority", kept)}
+
+
 # ----- the app's buttons (on the home) -----
 def act_list(node, args):
     if not is_home(node):
@@ -1659,7 +2036,10 @@ def act_list(node, args):
                 total += size
                 pct = 1.0 if p["state"] in ("downloaded", "copying", "copied") else float(r.get("pct") or 0)
                 done += pct * size
+                if e.get("files") and p["state"] not in ("copying", "copied") and not size and not part_ranges(e, p):
+                    pct = 1.0  # (nothing to download here: its files all not downloaded)
                 parts.append({"device": p["device"], "state": p["state"], "pct": pct, "down": r.get("down") or 0, "up": r.get("up") or 0,
+                              "empty": bool(e.get("files")) and not part_ranges(e, p),
                               "peers": r.get("peers"), "eta": r.get("eta"), "error": r.get("error") or "", "size": size,
                               "copied": p.get("copiedBytes") or 0, "turn": _turn["holder"] == [e["id"], idx],
                               "heard": bool(b) and now - b["at"] < FRESH_S, "free": b.get("free"), "why": b.get("why") or "",
@@ -1924,6 +2304,8 @@ ACTIONS = {
     "after": {"run": act_after, "hidden": True},
     "remove": {"run": act_remove, "hidden": True},
     "split": {"run": act_split, "hidden": True},
+    "files": {"run": act_files, "hidden": True},
+    "filePriority": {"run": act_file_priority, "hidden": True},
     "getTransmission": {"title": "Get Transmission (to take part in downloads)", "run": act_get_transmission,
                         "confirm": "Download and install Transmission here (Debian's transmission-daemon, a few MB)?", "hidden": PHONE or WINDOWS},
     "getLibtorrent": {"title": "Get libtorrent (to split a big file by pieces)", "run": act_get_libtorrent,

@@ -5,10 +5,12 @@
 // for it through the app (PhoneNative's / ClusterMember.swift's "pieces-start"): only the pieces from first up to end
 // (where state/want.txt lists runs of pieces, "first end" a line, only those of them: the pieces a torrent pi's
 // Transmission began is missing, 2026-11-28; "pieces-available" says "sets" for it),
-// into the folder, seeding them while it runs, its status in state/status.json every 2 s, state/control.json obeyed
-// ({"paused": true} pauses it, {"stop": true} ends it), its progress in state/resume.dat (every 5 minutes and as it
-// ends, so it goes on from there). Peers kept few (40), uTP, DHT and local peer discovery off, as pieces.py. Each part
-// runs on a thread of its own, with a libtorrent session of its own (as pieces.py runs as a program of its own).
+// into the folder, seeding them while it runs, its status in state/status.json every 2 s (with "bits": which pieces it
+// has, a bitfield in base64), state/control.json obeyed ({"paused": true} pauses it, {"stop": true} ends it), its
+// pieces' own priorities from state/prio.txt, read again as it changes ("first end level" a line, libtorrent's: 7 high,
+// 1 low, 0 not downloaded; each file's priority, 2026-11-30), its progress in state/resume.dat (every 5 minutes and as
+// it ends, so it goes on from there). Peers kept few (40), uTP, DHT and local peer discovery off, as pieces.py. Each
+// part runs on a thread of its own, with a libtorrent session of its own (as pieces.py runs as a program of its own).
 #include "ht_pieces.h"
 
 #include <libtorrent/add_torrent_params.hpp>
@@ -29,6 +31,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -115,6 +118,47 @@ std::string quoted(std::string const& s) {
     return out + "\"";
 }
 
+// Bytes in base64 (status.json's "bits").
+std::string base64(std::vector<unsigned char> const& in) {
+    static char const* const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((in.size() + 2) / 3 * 4);
+    for (size_t i = 0; i < in.size(); i += 3) {
+        unsigned v = static_cast<unsigned>(in[i]) << 16;
+        if (i + 1 < in.size()) v |= static_cast<unsigned>(in[i + 1]) << 8;
+        if (i + 2 < in.size()) v |= static_cast<unsigned>(in[i + 2]);
+        out += A[(v >> 18) & 63];
+        out += A[(v >> 12) & 63];
+        out += i + 1 < in.size() ? A[(v >> 6) & 63] : '=';
+        out += i + 2 < in.size() ? A[v & 63] : '=';
+    }
+    return out;
+}
+
+// Its pieces' priorities: each of its part's pieces normal, but as state/prio.txt says ("first end level" a line);
+// the others not downloaded.
+std::vector<lt::download_priority_t> priorities(std::vector<int> const& part, int n, std::string const& prio) {
+    std::vector<lt::download_priority_t> out(static_cast<size_t>(n), lt::dont_download);
+    for (int i : part) {
+        out[static_cast<size_t>(i)] = lt::default_priority;
+    }
+    std::vector<bool> mine(static_cast<size_t>(n), false);
+    for (int i : part) {
+        mine[static_cast<size_t>(i)] = true;
+    }
+    std::istringstream runs(prio);
+    long long from = 0, to = 0, level = 0;
+    while (runs >> from >> to >> level) {
+        auto const v = lt::download_priority_t{static_cast<std::uint8_t>(std::max<long long>(0, std::min<long long>(7, level)))};
+        for (long long i = std::max<long long>(0, from); i < std::min<long long>(to, n); ++i) {
+            if (mine[static_cast<size_t>(i)]) {
+                out[static_cast<size_t>(i)] = v;
+            }
+        }
+    }
+    return out;
+}
+
 char const* state_name(lt::torrent_status::state_t s) {
     switch (s) {
     case lt::torrent_status::checking_files:
@@ -195,13 +239,25 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
         if (listed) {
             mine = only;
         }
-        std::vector<int> chosen;
+        std::vector<int> part;  // (its part's pieces)
         for (int i = 0; i < n; ++i) {
             if (mine[static_cast<size_t>(i)] != lt::dont_download) {
-                chosen.push_back(i);
+                part.push_back(i);
             }
         }
-        int const of = static_cast<int>(chosen.size());
+        std::string prio = read_file(state + "/prio.txt");
+        mine = priorities(part, n, prio);
+        std::vector<int> chosen;  // (those still wanted: a piece only in files not downloaded isn't)
+        auto choose = [&]() {
+            chosen.clear();
+            for (int i : part) {
+                if (mine[static_cast<size_t>(i)] != lt::dont_download) {
+                    chosen.push_back(i);
+                }
+            }
+        };
+        choose();
+        int of = static_cast<int>(chosen.size());
         lt::add_torrent_params atp;
         std::string const resume = read_file(resume_file);
         if (!resume.empty()) {
@@ -241,12 +297,27 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
                     h.resume();
                 }
             }
+            std::string const now_prio = read_file(state + "/prio.txt");
+            if (now_prio != prio) {  // (its files' priorities changed)
+                prio = now_prio;
+                mine = priorities(part, n, prio);
+                h.prioritize_pieces(mine);
+                choose();
+                of = static_cast<int>(chosen.size());
+            }
             lt::torrent_status const s = h.status();
             int have = 0;
+            std::vector<unsigned char> bits;
             if (s.has_metadata && !s.pieces.empty()) {
                 for (int i : chosen) {
                     if (s.pieces.get_bit(lt::piece_index_t(i))) {
                         ++have;
+                    }
+                }
+                bits.assign(static_cast<size_t>((n + 7) / 8), 0);
+                for (int i = 0; i < n && i < s.pieces.size(); ++i) {
+                    if (s.pieces.get_bit(lt::piece_index_t(i))) {
+                        bits[static_cast<size_t>(i >> 3)] |= static_cast<unsigned char>(0x80 >> (i & 7));
                     }
                 }
             }
@@ -262,7 +333,8 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
             js << "{\"have\": " << have << ", \"of\": " << of << ", \"done\": " << ((of > 0 && have == of) ? "true" : "false")
                << ", \"down\": " << s.download_rate << ", \"up\": " << s.upload_rate << ", \"peers\": " << s.num_peers
                << ", \"state\": " << quoted(state_name(s.state)) << ", \"paused\": " << (paused ? "true" : "false") << ", \"error\": " << quoted(error)
-               << ", \"upEver\": " << s.all_time_upload << ", \"downEver\": " << s.all_time_download << ", \"at\": " << std::time(nullptr) << "}";
+               << ", \"upEver\": " << s.all_time_upload << ", \"downEver\": " << s.all_time_download << ", \"at\": " << std::time(nullptr)
+               << ", \"bits\": " << quoted(base64(bits)) << "}";
             write_file(status_file, js.str());
             if (clk::now() - saved > std::chrono::seconds(SAVE_EVERY_S)) {
                 save_resume(ses, h, resume_file);

@@ -1052,6 +1052,96 @@
     return box;
   }
 
+  // ---------- a torrent's files, each with its priority (the user, 2026-11-30: "view the files in a torrent and change
+  // their priority levels"; their answers: High, Normal and Low, plus Don't download; a Files drop-down on each torrent's
+  // card beside Traffic; one flat list, each file set on its own, and all of them at once; downloads on other computers
+  // too, each file's priority sent to the device downloading it). Keys: "tr:<hash>" (the cluster's Transmission),
+  // "dl:<id>" (a download on other computers); how: { load(), set(files, level) } -> the device's answer.
+  const LEVELS = [["high", "High"], ["normal", "Normal"], ["low", "Low"], ["skip", "Don't download"]];
+  const fileOpen = new Set();
+  const fileData = new Map(); // key -> { at, files, note, error }
+  const fileHow = new Map();
+  const fileAsking = new Set();
+  async function loadFiles(key, now = false) {
+    const how = fileHow.get(key), have = fileData.get(key);
+    if (!how || !fileOpen.has(key) || fileAsking.has(key) || (!now && have && Date.now() - have.at < 10000)) return;
+    fileAsking.add(key);
+    const a = await how.load().catch((e) => ({ error: e.message }));
+    fileAsking.delete(key);
+    if (!fileOpen.has(key)) return;
+    fileData.set(key, { at: Date.now(), files: a.ok ? a.files || [] : [], note: a.note || "", error: a.ok ? null : a.error || "Couldn't read them." });
+    if (tab === "transmission") renderTransmission();
+  }
+  async function setFiles(key, files, level) {
+    const how = fileHow.get(key);
+    if (!how) return;
+    const a = await how.set(files, level).catch((e) => ({ error: e.message }));
+    say(a.message || a.error || "Done.", !a.ok);
+    const have = fileData.get(key); // (shown at once, then read again)
+    if (a.ok && have) for (const f of have.files) if (!f.fixed && (files === "all" || files.includes(f.i))) f.level = level;
+    if (tab === "transmission") renderTransmission();
+    loadFiles(key, true);
+  }
+  // (the scroll of a long list kept as the cards are drawn again, every few seconds)
+  const keepScrolls = (list) => new Map([...list.querySelectorAll("[data-files-list]")].map((e) => [e.dataset.filesList, e.scrollTop]));
+  const putScrolls = (list, kept) => {
+    for (const e of list.querySelectorAll("[data-files-list]")) if (kept.has(e.dataset.filesList)) e.scrollTop = kept.get(e.dataset.filesList);
+  };
+  function torrentFiles(home, key, how) {
+    fileHow.set(key, how);
+    const box = el("details", { className: "files" });
+    box.open = fileOpen.has(key);
+    const have = fileData.get(key);
+    const summary = el("summary", {}, `Files${have && have.files.length ? ` (${have.files.length})` : ""}`);
+    summary.dataset.fkey = "files:" + key;
+    box.append(summary);
+    box.ontoggle = () => {
+      if (box.open === fileOpen.has(key)) return;
+      if (box.open) {
+        fileOpen.add(key);
+        loadFiles(key, true);
+      } else fileOpen.delete(key);
+    };
+    const only = (line) => {
+      box.append(line);
+      return box;
+    };
+    if (!box.open) return box;
+    if (!have) return only(el("div", { className: "hint" }, "Reading its files…"));
+    if (have.error) return only(el("div", { className: "warn-line" }, "⚠ " + have.error));
+    if (!have.files.length) return only(el("div", { className: "hint" }, have.note || "Its list of files comes once it has it."));
+    const all = el("select", { title: "Every file's priority at once" }, el("option", { value: "", textContent: "Set all…" }), ...LEVELS.map(([v, t]) => el("option", { value: v, textContent: t })));
+    all.onchange = () => {
+      const v = all.value;
+      all.blur();
+      if (v) setFiles(key, "all", v);
+    };
+    const total = have.files.reduce((s, f) => s + (f.size || 0), 0);
+    const skipped = have.files.filter((f) => f.level === "skip").length;
+    box.append(el("div", { className: "files-head" },
+      el("span", { className: "hint" }, `${have.files.length} file${have.files.length === 1 ? "" : "s"} · ${bytes(total)}${skipped ? ` · ${skipped} not downloaded` : ""}`), all));
+    // (each by its path in the torrent, without the folder they're all in)
+    const names = have.files.map((f) => f.name);
+    const top = names.length > 1 && names.every((n) => n.includes("/") && n.split("/")[0] === names[0].split("/")[0]) ? names[0].split("/")[0] + "/" : "";
+    const list = el("div", { className: "file-list" });
+    list.dataset.filesList = key;
+    for (const f of have.files) {
+      const sel = el("select", { disabled: !!f.fixed, title: f.fixed ? `Copied to ${home.name} already, so it stays as it is` : "Its priority" },
+        ...LEVELS.map(([v, t]) => el("option", { value: v, textContent: t, selected: v === f.level })));
+      sel.onchange = () => {
+        const v = sel.value;
+        sel.blur();
+        setFiles(key, [f.i], v);
+      };
+      const done = f.done == null ? "…" : pct1(f.size ? f.done / f.size : 1);
+      list.append(el("div", { className: "file-row" + (f.level === "skip" ? " skipped" : "") },
+        el("span", { className: "file-name" }, top && f.name.startsWith(top) ? f.name.slice(top.length) : f.name),
+        el("span", { className: "file-size" }, `${bytes(f.size || 0)} · ${done}`), sel));
+    }
+    box.append(list);
+    return box;
+  }
+
   // How many download and seed at once, and how many peers: set from the Transmission tab's first card.
   function renderLimits(home, st) {
     const ses = { ...(st.session || {}), ...(trSent && Date.now() < trSent.until ? trSent.args : {}) };
@@ -1147,6 +1237,11 @@
     if (sort.reverse) list.reverse();
     const waiting = (status) => list.filter((x) => x.status === status).sort(byQueue);
     const was = document.activeElement && document.activeElement.closest && document.activeElement.closest("#trList") ? document.activeElement.dataset.fkey : null;
+    const scrolled = keepScrolls($("trList"));
+    const files = (key) => torrentFiles(home, "tr:" + key, {
+      load: () => api.action({ target: home.target, module: "apps", action: "files", args: { hash: key } }),
+      set: (which, level) => api.action({ target: home.target, module: "apps", action: "filePriority", args: { hash: key, files: which, level } }),
+    });
     $("trList").replaceChildren(torrents.error ? el("div", { className: "warn-line" }, "⚠ " + torrents.error) : "", ...list.map((t) => {
       const b = el("button", { textContent: t.status === 0 ? "Resume" : "Pause" });
       b.onclick = () => act(home, "apps", "torrent", { do: t.status === 0 ? "start" : "stop", ids: [t.id] }).then(() => loadTorrents(true));
@@ -1162,15 +1257,25 @@
         el("div", { className: "cams" }, bits.filter(Boolean).join(" · ")), t.errorString ? el("div", { className: "warn-line" }, "⚠ " + t.errorString) : "",
         splitting ? el("div", { className: "cams" }, `Split between ${[...new Set(splitting.parts.map((p) => p.device))].join(", ")} just now: ${home.name}'s Transmission goes on once their pieces are here`) : "",
         split ? el("div", { className: "buttons" }, split) : "",
-        key ? trafficBox(home, t, key, waiting) : el("div", { className: "cams" }, `↓ ${rate(t.rateDownload)}  ↑ ${rate(t.rateUpload)}`));
+        key ? trafficBox(home, t, key, waiting) : el("div", { className: "cams" }, `↓ ${rate(t.rateDownload)}  ↑ ${rate(t.rateUpload)}`),
+        key ? files(key) : "");
     }));
+    putScrolls($("trList"), scrolled);
     // (the keyboard's place kept, on a list drawn again)
     const back = was && [...$("trList").querySelectorAll("[data-fkey]")].find((e) => e.dataset.fkey === was);
     if (back) back.focus({ preventScroll: true });
-    // (drop-downs of torrents gone are forgotten; open ones' graphs read again when due)
+    // (drop-downs of torrents gone are forgotten; open ones' graphs and files read again when due)
     const keys = new Set(list.map((t) => (t.hashString || "").toLowerCase()));
     for (const k of [...trOpen.keys()]) if (!keys.has(k) && torrents.list.length) trOpen.delete(k);
     for (const k of trOpen.keys()) loadTraffic(home, k);
+    const dls = new Set(spread.list.map((d) => "dl:" + d.id));
+    for (const k of [...fileOpen]) {
+      if ((k.startsWith("tr:") && torrents.list.length && !keys.has(k.slice(3))) || (k.startsWith("dl:") && spread.has && !dls.has(k))) {
+        fileOpen.delete(k);
+        fileData.delete(k);
+        fileHow.delete(k);
+      } else loadFiles(k);
+    }
     $("trGiveBack").onclick = async () => {
       if (!confirm(`Give the torrents back to the Transmission window app on ${home.name}? The cluster's Transmission stops and its folders stop being shared; open the window app to go on.`)) return;
       const a = await api.action({ target: home.target, module: "apps", action: "giveBack", args: {} }).catch((e) => ({ error: e.message }));
@@ -1325,7 +1430,13 @@
         (going && !d.paused ? ` · ${timeLeft(spreadLeft(d)) || "time left not known yet"}` : "")),
       d.error ? el("div", { className: "warn-line" }, "⚠ " + d.error) : "",
       ...(going ? d.parts.map((p) => partLine(home, p)) : []),
-      el("div", { className: "buttons" }, buttons));
+      el("div", { className: "buttons" }, buttons),
+      // (its files, each priority sent to the computer downloading it; one the cluster's Transmission began has them on
+      // its own card in the list below)
+      d.fromTr ? "" : torrentFiles(home, "dl:" + d.id, {
+        load: () => api.action({ target: home.target, module: "downloads", action: "files", args: { id: d.id } }),
+        set: (which, level) => api.action({ target: home.target, module: "downloads", action: "filePriority", args: { id: d.id, files: which, level } }),
+      }));
   }
 
   // A torrent the cluster's Transmission has begun, split between computers by the pieces it's still missing (the
@@ -1351,7 +1462,9 @@
 
   function renderSpread(home) {
     $("dlBox").hidden = !spread.list.length && !spread.error;
+    const scrolled = keepScrolls($("dlList"));
     $("dlList").replaceChildren(spread.error ? el("div", { className: "warn-line" }, "⚠ " + spread.error) : "", ...spread.list.map((d) => spreadCard(home, d)));
+    putScrolls($("dlList"), scrolled);
   }
 
   async function browseFolders(where) {

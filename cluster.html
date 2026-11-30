@@ -118,9 +118,9 @@
   .sort-row label { display: flex; align-items: center; gap: 6px; }
   details.boots { margin-top: 4px; font-size: 12px; }
   details.boots > summary { cursor: pointer; opacity: 0.75; }
-  details.traffic { margin-top: 6px; }
-  details.traffic > summary { cursor: pointer; font-size: 12px; opacity: 0.85; font-variant-numeric: tabular-nums; padding: 2px 0; }
-  details.traffic[open] > summary { opacity: 1; }
+  details.traffic, details.files { margin-top: 6px; }
+  details.traffic > summary, details.files > summary { cursor: pointer; font-size: 12px; opacity: 0.85; font-variant-numeric: tabular-nums; padding: 2px 0; }
+  details.traffic[open] > summary, details.files[open] > summary { opacity: 1; }
   .graph-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; max-width: 560px; }
   .graph { max-width: 560px; }
   .spans { display: inline-flex; gap: 4px; }
@@ -135,6 +135,14 @@
   .legend .sw { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: 3px; margin-right: 5px; }
   .sw.down { background: var(--accent); }
   .sw.up { background: var(--ok); }
+  /* A torrent's files, each with its priority (Files, beside Traffic: cluster.js torrentFiles) */
+  .files-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 8px 0 6px; max-width: 760px; }
+  .file-list { max-height: 340px; overflow-y: auto; max-width: 760px; border-top: 1px solid var(--border-soft); }
+  .file-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--border-soft); font-size: 12px; }
+  .file-row .file-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .file-row .file-size { color: var(--text-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .file-row select { font-size: 12px; padding: 3px 6px; }
+  .file-row.skipped .file-name, .file-row.skipped .file-size { opacity: 0.5; }
   /* (a phone's own apps: a newer build, and updating them) */
   .notice { border-color: var(--accent); background: var(--accent-soft); line-height: 1.5; }
   .app-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 7px 0; border-top: 1px solid var(--border); }

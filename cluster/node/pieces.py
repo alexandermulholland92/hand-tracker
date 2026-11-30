@@ -5,14 +5,17 @@ user, 2026-11-24: "can you split up single torrents between multiple devices?" -
 Transmission can't download chosen pieces, so this does it with libtorrent (Debian's python3-libtorrent): only the
 pieces from FIRST up to (not including) END, into FOLDER (each file where the torrent puts it), seeding them while
 it runs. Where STATE/want.txt lists runs of pieces ("first end" a line: the pieces a torrent pi's Transmission began
-is missing, 2026-11-28), only those of them. It says how it's going in STATE/status.json every 2 s, and does what
-STATE/control.json says:
+is missing, 2026-11-28), only those of them. STATE/prio.txt, read again as it changes, gives pieces a priority of
+their own ("first end level" a line, libtorrent's: 7 high, 1 low, 0 not downloaded, the rest normal; each file's
+priority, 2026-11-30). It says how it's going in STATE/status.json every 2 s (with "bits": which pieces it has, a
+bitfield in base64), and does what STATE/control.json says:
 {"paused": true} pauses it, {"stop": true} ends it (its progress kept in STATE/resume.dat, so it goes on from there
 next time). Its peers are kept few (40), with uTP, DHT and local peer discovery off, as on the cluster's Transmission.
 
   python3 pieces.py TORRENT FOLDER FIRST END STATE [--port N]
 """
 
+import base64
 import json
 import os
 import sys
@@ -71,6 +74,31 @@ def read_want(path, first, end):
     return out if out else None
 
 
+def read_prio(path, n):
+    """STATE/prio.txt's runs ("first end level" a line) -> {piece: level 0-7}."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        return {}
+    out = {}
+    for line in lines:
+        bits = line.split()
+        if len(bits) == 3 and all(b.isdigit() for b in bits):
+            for k in range(max(0, int(bits[0])), min(n, int(bits[1]))):
+                out[k] = min(7, int(bits[2]))
+    return out
+
+
+def bitfield(pieces):
+    """Which pieces it has (libtorrent's list of them) as bits, first piece the top bit, in base64."""
+    b = bytearray((len(pieces) + 7) // 8)
+    for k, has in enumerate(pieces):
+        if has:
+            b[k >> 3] |= 0x80 >> (k & 7)
+    return base64.b64encode(bytes(b)).decode()
+
+
 def main():
     args = sys.argv[1:]
     port = 51416
@@ -101,8 +129,18 @@ def main():
     atp.ti = ti
     atp.save_path = folder
     want = read_want(os.path.join(state, "want.txt"), first, end)
-    mine = [4 if first <= i < end and (want is None or i in want) else 0 for i in range(n)]
-    chosen = [i for i in range(n) if mine[i]]
+    part = [i for i in range(n) if first <= i < end and (want is None or i in want)]
+    prio_file = os.path.join(state, "prio.txt")
+
+    def priorities():
+        """Each piece's priority: its part's normal (4), but as prio.txt says; the others not downloaded (0)."""
+        levels = read_prio(prio_file, n)
+        out = [0] * n
+        for i in part:
+            out[i] = levels.get(i, 4)
+        return out
+    mine = priorities()
+    prio_at = os.path.getmtime(prio_file) if os.path.exists(prio_file) else None
     atp.piece_priorities = mine
     atp.flags &= ~lt.torrent_flags.auto_managed
     atp.flags &= ~lt.torrent_flags.paused
@@ -118,12 +156,19 @@ def main():
             if bool(ctl.get("paused")) != paused:
                 paused = bool(ctl.get("paused"))
                 h.pause() if paused else h.resume()
+            now_at = os.path.getmtime(prio_file) if os.path.exists(prio_file) else None
+            if now_at != prio_at:  # (its files' priorities changed)
+                prio_at = now_at
+                mine = priorities()
+                h.prioritize_pieces(mine)
+            chosen = [i for i in part if mine[i]]  # (its pieces still wanted: those of files not downloaded aren't)
             s = h.status()
             have = sum(1 for i in chosen if s.pieces and s.pieces[i]) if s.has_metadata else 0
             error = s.errc.message() if s.errc and s.errc.value() else ""
             write_json(status_file, {"have": have, "of": len(chosen), "done": bool(chosen) and have == len(chosen), "down": s.download_rate,
                                      "up": s.upload_rate, "peers": s.num_peers, "state": str(s.state).split(".")[-1], "paused": paused,
-                                     "error": error, "upEver": s.all_time_upload, "downEver": s.all_time_download, "at": time.time()})
+                                     "error": error, "upEver": s.all_time_upload, "downEver": s.all_time_download, "at": time.time(),
+                                     "bits": bitfield(s.pieces) if s.has_metadata and s.pieces else ""})
             for a in ses.pop_alerts():  # (a file it couldn't write, say: said in its status)
                 if isinstance(a, (lt.file_error_alert, lt.torrent_error_alert)):
                     print("pieces.py: %s" % a.message(), flush=True)

@@ -285,6 +285,10 @@ for that Pi.
     - its traffic over 1 hour, 24 hours or 7 days. The home reads every torrent's speeds every 10
       seconds, and keeps a reading a minute for 7 days
       (`~/.local/state/ht-cluster/transmission-traffic.jsonl`).
+  - **Files**, a drop-down beside it: the torrent's files in one list, each by its path, with its size,
+    how far it has got and its priority (**High**, **Normal**, **Low** or **Don't download**), set one
+    at a time or all at once (**Set all**). A torrent split between computers just now has its
+    changes sent to their parts too.
   - **How many at once:** how many torrents download and seed at once (a queue each, on or off), and
     how many peers Transmission takes, in all and for each torrent. Also **Ask for more peers (every
     torrent)**.
@@ -311,6 +315,13 @@ for that Pi.
     Transmission's own files on the home, then its Transmission checks them and goes on, seeding it
     once it has all of it. **Stop splitting** deletes the parts; the Transmission checks what it has
     (the pieces copied so far too) and goes on by itself.
+  - **Files**: each download on other computers has the same drop-down. A file's priority goes to the
+    device downloading it: its own Transmission's priority (a file not downloaded, not wanted there),
+    or, for a part by pieces, its pieces' priorities (`prio.txt` beside the part: each piece takes its
+    files' highest; one only in files not downloaded isn't fetched). How far each file has got comes
+    from those devices while the list is open. A file whose part is copied already, or being copied,
+    keeps its priority. A file not downloaded is left out on the home, whose Transmission takes the
+    torrent over with the same priorities.
   - **The home takes a share of a split too**, either kind, whenever it's free with room (for its
     share, and all of the download, which ends up on it): as the other computers do, with its own
     Transmission or pieces.py in its own `~/ht-cluster-downloads` (left out of **Choose a folder**),
