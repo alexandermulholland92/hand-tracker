@@ -1542,7 +1542,11 @@
     const track = cameraTrack(), n = nativeZoom(track);
     if (track && n) {
       await stopCrop();
-      await track.applyConstraints({ advanced: [{ zoom: Math.min(n.max, n.min * mine.level) }] }).catch(() => {});
+      // (its own zoom's value: its least times the level where that's a factor, a phone's 1 for 1x; else, a range from 0
+      // say, the level's share of it up to the most here; to its step)
+      const raw = n.min > 0 ? Math.min(n.max, n.min * mine.level) : n.min + ((n.max - n.min) * (mine.level - 1)) / (ZOOM_MAX - 1);
+      const value = n.step > 0 ? Math.min(n.max, n.min + Math.round((raw - n.min) / n.step) * n.step) : raw;
+      await track.applyConstraints({ advanced: [{ zoom: value }] }).catch(() => {});
     } else if (track && mine.level > 1) await startCrop(track);
     else await stopCrop();
     if (by === "them") $("callNote").textContent = mine.level > 1 ? `${call.peer.name} zoomed your camera to ${level(mine.level)} (Zoom & picture changes it).` : "";

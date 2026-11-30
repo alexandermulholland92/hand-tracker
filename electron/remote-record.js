@@ -25,7 +25,7 @@
  *     wifi: { available(), status() -> { connecting, last }, list() -> { current, networks },
  *             connect(ssid, password) -> { ok, message } } or null; hotspot() -> its address or null
  *     (page("html") / page("js") / page("screen") / page("theme") / page("look") / page("namer"): remote-client.html /
- *     remote-client.js / screen-modes.js / theme.css / appearance.js / plant-namer-ui.js)
+ *     remote-client.js / screen-modes.js / view-zoom.js / theme.css / appearance.js / plant-namer-ui.js)
  *   await remote.start();   // -> status { on, port, addresses: [{ address, kind }], urls: [{ kind, url, keyed }], viewer }
  *   remote.on("status", (s) => …); remote.newKey(); remote.stop();
  *   remote.setState(state); // what the page shows, from the main window (about twice a second)
@@ -237,7 +237,7 @@ const PS4_SWITCHES = ["depth"];
 // A webcam's own settings (multi-camera.js's WEBCAM_OWN, every USB camera's, 2026-11-30): its hand model, hands,
 // picture size, frame rate, picture, turn and mirror, night vision, finding and showing objects, and its own controls.
 const WEBCAM_CHOICES = { model: ["lite", "full"], hands: [1, 2], size: ["auto", "1920x1080", "1280x1024", "1280x960", "1280x720", "1024x768", "800x600", "640x480", "352x288", "320x240"],
-  fps: [0, 30, 15], picture: ["color", "mono"], rotation: [0, 90, 180, 270], night: ["auto", "on", "off"] };
+  fps: [0, 30, 15], zoom: [100, 150, 200, 300, 400], picture: ["color", "mono"], rotation: [0, 90, 180, 270], night: ["auto", "on", "off"] };
 const WEBCAM_SWITCHES = ["mirror", "detect", "showObjects"];
 const WEBCAM_CONTROLS = { brightness: "number", contrast: "number", sharpness: "number", gain: "number", exposureTime: "number", colorTemperature: "number", exposureAuto: "boolean", whiteBalanceAuto: "boolean" };
 function cleanWebcam(o) {
@@ -1329,6 +1329,8 @@ class RemoteRecordServer extends EventEmitter {
     if (req.method === "GET" && url.pathname === "/bt-link-client.js") return this.send(res, 200, this.page("bt"), "text/javascript; charset=utf-8");
     // (full screen and picture-in-picture for a camera: screen-modes.js)
     if (req.method === "GET" && url.pathname === "/screen-modes.js") return this.send(res, 200, this.page("screen"), "text/javascript; charset=utf-8");
+    // (a camera's picture zoomed, on that screen only: view-zoom.js)
+    if (req.method === "GET" && url.pathname === "/view-zoom.js") return this.send(res, 200, this.page("zoom"), "text/javascript; charset=utf-8");
     // (its look: theme.css and appearance.js, Appearance in the page's settings; 2026-11-28)
     if (req.method === "GET" && url.pathname === "/theme.css") return this.send(res, 200, this.page("theme"), "text/css; charset=utf-8");
     if (req.method === "GET" && url.pathname === "/appearance.js") return this.send(res, 200, this.page("look"), "text/javascript; charset=utf-8");

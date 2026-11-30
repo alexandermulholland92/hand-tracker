@@ -382,7 +382,7 @@ app.whenReady().then(async () => {
     await zoomMine(true, 2);
     const ownZoom = await until(async () => {
       const a = await A("window.__clusterCall.zoom()"), b = await st(B);
-      return a.level === 2 && a.sending === "camera" && a.own && a.own.now === a.own.min * 2 && b.remote && b.remote.zoom === 2 ? { a, b: b.remote } : null;
+      return a.level === 2 && a.sending === "camera" && a.own && a.own.now > a.own.min && a.own.now <= a.own.max && b.remote && b.remote.zoom === 2 ? { a, b: b.remote } : null;
     });
     const piShows = await B(`document.getElementById("theirZoom").textContent + " | " + document.getElementById("remoteState").textContent`);
     await zoomMine(false, 1.5);

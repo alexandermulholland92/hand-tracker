@@ -94,7 +94,7 @@
   .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   @media (max-width: 340px) { .grid { grid-template-columns: 1fr; } }
   .cam { background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius-l); overflow: hidden; container-type: inline-size; box-shadow: var(--shadow-s); }
-  .pic { position: relative; aspect-ratio: 16 / 9; background: #000; margin: 0 auto; }
+  .pic { position: relative; aspect-ratio: 16 / 9; background: #000; margin: 0 auto; overflow: hidden; } /* (zoomed: view-zoom.js) */
   .pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
   .pic span { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--text-faint); font-size: 13px; padding: 8px; text-align: center; }
   .cap { padding: 7px 10px 9px; font-size: 13px; }
@@ -116,7 +116,7 @@
   }
   .tools button.on, button.small.on { background: var(--green); color: var(--go-fg); }
   .cam .pic { cursor: zoom-in; }
-  #full { position: fixed; inset: 0; z-index: 20; background: #000; display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
+  #full { position: fixed; inset: 0; z-index: 20; background: #000; display: flex; align-items: center; justify-content: center; cursor: zoom-out; overflow: hidden; }
   #fullBox { position: relative; display: inline-block; line-height: 0; }
   #full img, #full canvas { max-width: 100vw; max-height: 100vh; object-fit: contain; }
   #full canvas[hidden], #full img[hidden] { display: none; }
@@ -474,6 +474,7 @@
 </div>
 <script src="bt-link-client.js"></script>
 <script src="screen-modes.js"></script>
+<script src="view-zoom.js"></script>
 <script src="plant-namer-ui.js"></script>
 <script src="remote-client.js"></script>
 </body>

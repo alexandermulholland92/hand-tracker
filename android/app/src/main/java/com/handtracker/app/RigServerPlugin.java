@@ -787,8 +787,9 @@ public class RigServerPlugin extends Plugin {
             send(out, 200, "text/html; charset=utf-8", asset("remote-client.html"), CSP);
             return;
         }
-        if ("GET".equals(r.method) && ("/remote-client.js".equals(r.path) || "/screen-modes.js".equals(r.path) || "/appearance.js".equals(r.path) || "/plant-namer-ui.js".equals(r.path))) {
-            // (screen-modes.js: full screen and picture-in-picture for a camera; appearance.js: the page's look;
+        if ("GET".equals(r.method) && ("/remote-client.js".equals(r.path) || "/screen-modes.js".equals(r.path) || "/view-zoom.js".equals(r.path) || "/appearance.js".equals(r.path) || "/plant-namer-ui.js".equals(r.path))) {
+            // (screen-modes.js: full screen and picture-in-picture for a camera; view-zoom.js: a picture zoomed on that
+            // screen; appearance.js: the page's look;
             // plant-namer-ui.js: the plant namer's look, a beta)
             send(out, 200, "text/javascript; charset=utf-8", asset(r.path.substring(1)), null);
             return;
@@ -1188,6 +1189,7 @@ public class RigServerPlugin extends Plugin {
         WEBCAM_CHOICES.put("hands", java.util.Arrays.asList(1, 2));
         WEBCAM_CHOICES.put("size", java.util.Arrays.asList("auto", "1920x1080", "1280x1024", "1280x960", "1280x720", "1024x768", "800x600", "640x480", "352x288", "320x240"));
         WEBCAM_CHOICES.put("fps", java.util.Arrays.asList(0, 15, 30));
+        WEBCAM_CHOICES.put("zoom", java.util.Arrays.asList(100, 150, 200, 300, 400));
         WEBCAM_CHOICES.put("picture", java.util.Arrays.asList("color", "mono"));
         WEBCAM_CHOICES.put("rotation", java.util.Arrays.asList(0, 90, 180, 270));
         WEBCAM_CHOICES.put("night", java.util.Arrays.asList("auto", "on", "off"));

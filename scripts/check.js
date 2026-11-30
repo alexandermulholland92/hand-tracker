@@ -138,6 +138,7 @@ const STEPS = [
   ["several-cameras", [], ({ js }) => checkSeveralCameras(js)],
   ["several-cameras-settings", [], ({ js }) => checkSeveralCamerasSettings(js)],
   ["webcam-settings", [], ({ js }) => checkWebcamSettings(js)],
+  ["zoom", [], ({ js }) => checkZoom(js)],
   ["several-oak-cameras", [], ({ js }) => checkSeveralOakCameras(js)],
   ["oak-tiles-far", [], ({ js }) => checkOakTilesFar(js)],
   ["oak-options", [], ({ js }) => checkOakOptions(js)],
@@ -3567,6 +3568,22 @@ async function checkWebcamSettings(js) {
       await sleep(1200);
       out.found.stopped = asked === askedThen && asked > 0;
       window.ObjectFinder = realFinder;
+      // Its zoom (the user, 2026-11-30: the rig's cameras' zoom): the camera's own zoom where it has one (Chromium's test
+      // camera has), else its picture's middle part, tracked and shown, its hands in its video at the same place; set back.
+      MultiCamera.setWebcamSettings(id, { zoom: 200 });
+      out.zoom = { own: await until(() => { const c = win().HandTracker.getCamera(), t = win().HandTracker.getTrack(); return c.zoom === 2 && c.zoomOwn ? { zoom: c.zoom, region: c.region, now: t.getSettings().zoom, min: t.getCapabilities().zoom.min } : null; }, 5000) };
+      const zt = win().HandTracker.getTrack();
+      MultiCamera.setWebcamSettings(id, { zoom: 100 }); // (its own zoom back to its least)
+      out.zoom.ownBack = !!(await until(() => win().HandTracker.getCamera().zoom === 1 && zt.getSettings().zoom === zt.getCapabilities().zoom.min, 3000));
+      zt.getCapabilities = () => ({}); // (as a camera without a zoom of its own)
+      MultiCamera.setWebcamSettings(id, { zoom: 200 });
+      out.zoom.cut = await until(() => { const c = win().HandTracker.getCamera(); return c.zoom === 2 && !c.zoomOwn && c.region ? { region: c.region, size: [c.width, c.height] } : null; }, 5000);
+      out.zoom.whole = [win().document.getElementById("video").videoWidth, win().document.getElementById("video").videoHeight];
+      out.zoom.hands = win().Tile._rawHands([{ handedness: "Left", imageLandmarks: [{ x: 0.5, y: 0.5 }, { x: 0, y: 0 }, { x: 1, y: 1 }] }], 2)[0];
+      out.zoom.kept = (saved(id) || {}).zoom;
+      MultiCamera.setWebcamSettings(id, { zoom: 100 });
+      delete zt.getCapabilities;
+      out.zoom.back = !!(await until(() => { const c = win().HandTracker.getCamera(); return c.zoom === 1 && !c.region; }, 3000));
       // Hand model, Hands, Picture size and Frame rate: started again with them (its camera asked for that size and rate).
       MultiCamera.setWebcamSettings(id, { size: "640x480", hands: 1, fps: 15, model: "lite" });
       out.restart = { src: await until(() => /size=640x480/.test(frame().src) && frame().src, 8000) };
@@ -3600,7 +3617,7 @@ async function checkWebcamSettings(js) {
   const ideal = (v) => (typeof v === "number" ? v : v && v.ideal); // (Chromium gives { ideal: 640 } back as 640)
   const d = r.defaults || {}, m = r.mono || {}, n = r.night || {}, a = r.auto || {}, info = r.info || {}, c = r.controls || {}, p = r.panel || {}, f = r.found || {}, rs = r.restart || {};
   check("A webcam's own settings to start: Hand model (the main window's), both hands, Automatic picture size and frame rate, Colour, Night vision off, Find objects off, Show objects on",
-    !r.error && ["lite", "full"].includes(d.model) && d.hands === 2 && d.size === "auto" && d.fps === 0 && d.picture === "color" && d.night === "off" && d.detect === false && d.showObjects === true &&
+    !r.error && ["lite", "full"].includes(d.model) && d.hands === 2 && d.size === "auto" && d.fps === 0 && d.zoom === 100 && d.picture === "color" && d.night === "off" && d.detect === false && d.showObjects === true &&
       d.running === false && r.started === true, JSON.stringify(r));
   check("A webcam's Picture and Night vision change its picture as it runs (not started again): Black and white; Night vision On: black and white and brightened (said under its ⚙); Off: as it was",
     m.filter === "grayscale(1)" && m.same && /^grayscale\(1\) brightness\([\d.]+\) contrast\(1\.15\)$/.test(n.filter || "") && n.now && n.same && r.plain === "", JSON.stringify({ mono: m, night: n, plain: r.plain }));
@@ -3611,19 +3628,74 @@ async function checkWebcamSettings(js) {
       !("whiteBalanceAuto" in info.controls) && sameAs(only(c.calls), { brightness: 140, exposureTime: 200, exposureMode: "manual" }) &&
       c.kept && c.kept.brightness === 140 && c.kept.exposureTime === 200 && c.kept.exposureAuto === false && c.shown && c.shown.exposureAuto === false && c.shown.exposureTime.value === 200 && c.notAgain === 0,
     JSON.stringify({ info, controls: c }));
-  check("A webcam's ⚙: Hand model, Hands, Picture size (those its camera gives), Frame rate, Picture, Turned, Mirrored, Night vision, Find and Show objects, and its own controls; changed there, they're set (a slider as it's let go, Automatic exposure, its turn, Black and white)",
-    p.open && (p.sets || []).join() === "model,hands,size,fps,picture,rotation,mirror,night,detect,showObjects,ctl:exposureAuto" && (p.ctls || []).join() === "brightness,contrast,exposureTime" &&
+  check("A webcam's ⚙: Hand model, Hands, Picture size (those its camera gives), Frame rate, Zoom, Picture, Turned, Mirrored, Night vision, Find and Show objects, and its own controls; changed there, they're set (a slider as it's let go, Automatic exposure, its turn, Black and white)",
+    p.open && (p.sets || []).join() === "model,hands,size,fps,zoom,picture,rotation,mirror,night,detect,showObjects,ctl:exposureAuto" && (p.ctls || []).join() === "brightness,contrast,exposureTime" &&
       (p.sizes || []).join() === "auto,1280x720,800x600,640x480,352x288,320x240" && p.shownValue === "70" &&
       sameAs(only(p.slid), { contrast: 70 }) && p.autoWas === "false" && sameAs(only(p.auto), { exposureMode: "continuous" }) &&
       /90/.test(p.turned || "") && p.mono === true, JSON.stringify(p));
   check("A webcam's Find objects: found in its picture by the object finder here, drawn while its own Show objects is on (whatever the main window's Show → Objects), none once Find objects is off",
     f.shown && f.drawnAnyway && f.hidden && f.off && f.stopped, JSON.stringify(f));
+  const z = r.zoom || {}, near = (a, b) => Math.abs(a - b) < 0.01;
+  check("A rig's webcam zoomed: its camera's own zoom where it has one, else its picture's middle part (tracked and shown, its hands in its video at the same places); remembered for it; set back",
+    !!z.own && !z.own.region && z.own.now > z.own.min && z.ownBack && !!z.cut && near(z.cut.region.x, 0.25) && near(z.cut.region.y, 0.25) && near(z.cut.region.w, 0.5) && near(z.cut.region.h, 0.5) &&
+      Math.abs(z.cut.size[0] - z.whole[0] / 2) <= 2 && Math.abs(z.cut.size[1] - z.whole[1] / 2) <= 2 && z.hands && z.hands.lm.map((p) => p.join(",")).join(" ") === "0.5,0.5 0,0 1,1" &&
+      z.kept === 200 && z.back, JSON.stringify(z));
   check("A webcam's Hand model, Hands, Picture size and Frame rate start it again with them (its camera asked for that size and rate, one hand looked for); remembered for it and started with them next time",
     !!rs.src && /[?&]size=640x480/.test(rs.src) && /[?&]hands=1/.test(rs.src) && /[?&]fps=15/.test(rs.src) && /[?&]model=0/.test(rs.src) && rs.back === true && rs.hands === 1 &&
       rs.asked && ideal(rs.asked.width) === 640 && ideal(rs.asked.height) === 480 && rs.asked.frameRate && rs.asked.frameRate.max === 15 &&
       rs.settings && rs.settings.size === "640x480" && rs.settings.hands === 1 && rs.settings.fps === 15 && rs.settings.model === "lite" &&
       r.kept && r.kept.size === "640x480" && r.kept.fps === 15 && typeof r.again === "string" && /[?&]size=640x480/.test(r.again) && /[?&]fps=15/.test(r.again),
     JSON.stringify({ restart: rs, kept: r.kept, again: r.again }));
+}
+
+// Zoom in Hand Tracker (the user, 2026-11-30: "add zoom for hand tracker and remote recording too"; both kinds): the
+// camera's (Zoom: its own zoom where it has one, else its picture's middle part, tracked and shown; remembered for each
+// camera) and what you see (Ctrl+scrolled, a trackpad's pinch, or double-clicked on the picture, only on this screen;
+// plain scrolling still scrolls the page).
+async function checkZoom(js) {
+  const r = await js(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const until = async (fn, ms = 8000) => { for (let t = 0; t < ms; t += 100) { let v = null; try { v = fn(); } catch {} if (v) return v; await sleep(100); } return null; };
+    const $ = (id) => document.getElementById(id);
+    const cam = () => HandTracker.getCamera();
+    const pick = (v) => { $("zoomSelect").value = String(v); $("zoomSelect").dispatchEvent(new Event("change")); };
+    const out = { start: { zoom: cam().zoom, disabled: $("zoomSelect").disabled, value: $("zoomSelect").value }, whole: [$("video").videoWidth, $("video").videoHeight] };
+    pick(200);
+    const ownZoom = () => { const t = HandTracker.getTrack(); return { now: t.getSettings().zoom, min: t.getCapabilities().zoom.min, max: t.getCapabilities().zoom.max }; };
+    out.own = await until(() => (cam().zoom === 2 && cam().zoomOwn ? { size: [cam().width, cam().height], region: cam().region, ...ownZoom() } : null));
+    const track = HandTracker.getTrack();
+    track.getCapabilities = () => ({}); // (as a camera without a zoom of its own)
+    pick(100);
+    await until(() => cam().zoom === 1);
+    pick(300);
+    out.cut = await until(() => (cam().zoom === 3 && !cam().zoomOwn && cam().region ? { region: cam().region, size: [cam().width, cam().height] } : null));
+    out.kept = Object.values((JSON.parse(localStorage.getItem("hand-tracker:prefs")) || {}).zooms || {});
+    pick(100);
+    delete track.getCapabilities;
+    out.back = await until(() => (cam().zoom === 1 && !cam().region ? [cam().width, cam().height] : null));
+    out.keptAfter = Object.values((JSON.parse(localStorage.getItem("hand-tracker:prefs")) || {}).zooms || {});
+    // What you see.
+    const vz = HandTrackerApp.viewZoom(), b = $("wrap").getBoundingClientRect();
+    const wheel = (ctrlKey) => $("stage").dispatchEvent(new WheelEvent("wheel", { deltaY: -100, ctrlKey, clientX: b.left + b.width * 0.6, clientY: b.top + b.height * 0.4, bubbles: true, cancelable: true }));
+    wheel(false);
+    out.plain = vz.state().s;
+    wheel(true);
+    await sleep(50);
+    out.view = { ...vz.state(), transform: $("stage").style.transform, chip: !!document.querySelector("#wrap .view-zoom-chip:not([hidden])"), tracked: [cam().width, cam().height] };
+    $("stage").dispatchEvent(new MouseEvent("dblclick", { clientX: b.left + 20, clientY: b.top + 20, bubbles: true }));
+    await sleep(50);
+    out.viewBack = { ...vz.state(), transform: $("stage").style.transform };
+    return out;
+  })()`).catch((err) => ({ error: String((err && err.message) || err) }));
+  const near = (a, b) => Math.abs(a - b) < 0.01;
+  const st = r.start || {}, own = r.own || {}, cut = r.cut || {}, w = r.whole || [0, 0];
+  check("Hand Tracker's Zoom: the camera's own zoom where it has one (Chromium's test camera has), else its picture's middle part, tracked and shown as the whole; remembered for each camera; none again",
+    !r.error && st.zoom === 1 && !st.disabled && st.value === "100" && !!r.own && !own.region && own.size[0] === w[0] && own.now > own.min && own.now <= own.max &&
+      !!r.cut && near(cut.region.x, 1 / 3) && near(cut.region.w, 1 / 3) && near(cut.region.y, 1 / 3) && Math.abs(cut.size[0] - w[0] / 3) <= 2 && Math.abs(cut.size[1] - w[1] / 3) <= 2 &&
+      (r.kept || []).includes(300) && !!r.back && r.back[0] === w[0] && !(r.keptAfter || []).length, JSON.stringify(r));
+  const v = r.view || {}, vb = r.viewBack || {};
+  check("Zoom what you see in Hand Tracker: Ctrl+scrolled (a trackpad's pinch) on the picture it zooms in there, only on this screen (what's tracked unchanged); plain scrolling scrolls the page; double-clicked, back",
+    r.plain === 1 && v.s > 2 && v.x < 0 && v.y < 0 && /scale/.test(v.transform || "") && v.chip && v.tracked && v.tracked[0] === w[0] && vb.s === 1 && vb.transform === "", JSON.stringify({ view: v, viewBack: vb, plain: r.plain }));
 }
 
 // Far-away hands with OAK cameras in tiles: it runs on the camera, so turning it on (or off)
@@ -4626,6 +4698,45 @@ async function checkRemoteWebcamSettings(js) {
     }
     out.restarted = t;
     out.kept = (camOf(await state(), web) || {}).webcam;
+    // Its zoom set on the page (the rig's cameras' zoom): what it tracks and shows, as the page says.
+    await pjs(`(async () => {
+      ${PAGE}
+      await open();
+      await choose("zoom", 200);
+      return true;
+    })()`);
+    for (let i = 0; i < 40 && out.zoomed !== 2; i++) {
+      out.zoomed = await js(`(() => { try { return document.querySelector("#multiCamGrid iframe").contentWindow.HandTracker.getCamera().zoom; } catch { return null; } })()`);
+      if (out.zoomed !== 2) await sleep(200);
+    }
+    await pjs(`(async () => { ${PAGE} await open(); await choose("zoom", 100); return true; })()`);
+    // What you see on the page: a box Ctrl+scrolled (a tap there still opens it full screen), and full screen scrolled
+    // (a tap there goes back only once it isn't zoomed).
+    out.view = await pjs(`(async () => {
+      ${PAGE}
+      const pic = await until(() => document.querySelector("#cam0 .pic img:not([hidden])") && document.querySelector("#cam0 .pic"));
+      if (!pic) return { error: "no picture" };
+      const img = pic.querySelector("img"), b = pic.getBoundingClientRect();
+      pic.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, ctrlKey: true, clientX: b.left + b.width / 2, clientY: b.top + b.height / 2, bubbles: true, cancelable: true }));
+      await sleep(50);
+      const out = { box: img.style.transform };
+      pic.querySelector(".view-zoom-chip").click();
+      out.boxBack = img.style.transform;
+      img.click();
+      out.full = !!(await until(() => !$("full").hidden, 3000));
+      const fb = $("full").getBoundingClientRect();
+      $("fullImg").dispatchEvent(new WheelEvent("wheel", { deltaY: -200, clientX: fb.left + fb.width / 2, clientY: fb.top + fb.height / 2, bubbles: true, cancelable: true }));
+      await sleep(50);
+      out.fullZoom = $("fullBox").style.transform;
+      $("fullImg").click();
+      await sleep(100);
+      out.stillOpen = !$("full").hidden;
+      $("full").querySelector(".view-zoom-chip").click();
+      $("fullImg").click();
+      await sleep(100);
+      out.closed = $("full").hidden;
+      return out;
+    })()`);
   } catch (err) {
     out.error = String((err && err.message) || err);
   } finally {
@@ -4640,10 +4751,13 @@ async function checkRemoteWebcamSettings(js) {
   const l = out.listed || {}, w0 = l.webcam || {}, page = out.page || {}, set = out.set || {}, s0 = out.started || {}, run = out.running || {}, off = out.nightOff || {}, re = out.restarted || {};
   check("Remote recording's page: a webcam's own settings under its ⚙ (an OAK camera has its own), the computer refusing anything else; set there, they're kept for it and it starts with them",
     !out.error && !!web && w0.size === "auto" && w0.night === "off" && w0.picture === "color" && w0.running === false && l.oak === undefined &&
-      (out.refused || []).length === 4 && out.refused.every((s) => s === 400) && page.opened && (page.rows || []).join() === "model,hands,size,fps,picture,rotation,mirror,night,detect,showObjects" &&
+      (out.refused || []).length === 4 && out.refused.every((s) => s === 400) && page.opened && (page.rows || []).join() === "model,hands,size,fps,zoom,picture,rotation,mirror,night,detect,showObjects" &&
       page.note && /starts with these/.test(page.message || "") && set.picture === "mono" && set.night === "on" && set.hands === 1 && set.detect === true &&
       /[?&]hands=1/.test(s0.src || "") && /[?&]picture=mono/.test(s0.src || "") && /[?&]night=on/.test(s0.src || "") && /^grayscale\(1\) brightness/.test(s0.filter || "") && s0.fps > 0,
     JSON.stringify(out));
+  const pv = out.view || {};
+  check("Remote recording's page: a rig's webcam zoomed from its ⚙ (what it tracks and shows); what you see zoomed on the page, a box by Ctrl+scrolling and full screen by scrolling, a tap going back only once it isn't zoomed",
+    out.zoomed === 2 && /scale/.test(pv.box || "") && pv.boxBack === "" && pv.full && /scale/.test(pv.fullZoom || "") && pv.stillOpen && pv.closed, JSON.stringify({ zoomed: out.zoomed, view: pv }));
   check("Remote recording's page: a webcam's settings changed as it runs, Night vision there and then (not started again), its Picture size starting it again as the page says; kept for it",
     off.filter === "grayscale(1)" && off.src === s0.src && /done/.test(run.message || "") && /starts again/.test(run.size || "") &&
       /[?&]size=640x480/.test(re.src || "") && re.fps > 0 && re.filter === "grayscale(1)" && out.kept && out.kept.size === "640x480" && out.kept.night === "off" && out.kept.running === true,

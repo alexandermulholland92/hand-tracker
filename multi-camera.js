@@ -795,12 +795,15 @@
   const WEBCAM_OWN = {
     model: (v) => ["lite", "full"].includes(v), hands: (v) => [1, 2].includes(v), size: (v) => WEBCAM_SIZES.includes(v), fps: (v) => [0, 15, 30].includes(v),
     picture: (v) => ["color", "mono"].includes(v), night: (v) => ["auto", "on", "off"].includes(v), detect: (v) => typeof v === "boolean", showObjects: (v) => typeof v === "boolean",
+    // (its zoom, its percent: the camera's own zoom, else its picture's middle part, tracked and recorded; the user,
+    // 2026-11-30: "add zoom for hand tracker and remote recording too", the rig's cameras' zoom)
+    zoom: (v) => [100, 150, 200, 300, 400].includes(v),
   };
   const WEBCAM_CONTROLS = { brightness: "number", contrast: "number", sharpness: "number", exposureTime: "number", colorTemperature: "number", gain: "number",
     exposureAuto: "boolean", whiteBalanceAuto: "boolean" };
   const webcamOwn = (id) => ((prefs && prefs.webcamOptions) || {})[id] || {};
   function webcamSettingsOf(id) {
-    const o = { model: modelOf() === 1 ? "full" : "lite", hands: 2, size: "auto", fps: 0, picture: "color", night: "off", detect: false, showObjects: true };
+    const o = { model: modelOf() === 1 ? "full" : "lite", hands: 2, size: "auto", fps: 0, picture: "color", night: "off", detect: false, showObjects: true, zoom: 100 };
     const own = webcamOwn(id);
     for (const k of Object.keys(WEBCAM_OWN)) if (WEBCAM_OWN[k](own[k])) o[k] = own[k];
     return o;
@@ -871,7 +874,7 @@
     const api = tileApi(t);
     if (!api || !api.webcam) return;
     const o = webcamSettingsOf(t.deviceId);
-    api.webcam({ picture: o.picture, night: o.night });
+    api.webcam({ picture: o.picture, night: o.night, zoom: o.zoom });
     if (api.setObjects) api.setObjects(o.detect && o.showObjects ? t.objects || null : null);
     const controls = ctl || webcamOwn(t.deviceId).controls || {};
     if (!Object.keys(controls).length) return;

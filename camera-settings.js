@@ -78,6 +78,7 @@
     size: ["Picture size", [["auto", "Automatic"], ["1920x1080", "1920 × 1080"], ["1280x1024", "1280 × 1024"], ["1280x960", "1280 × 960"], ["1280x720", "1280 × 720"], ["1024x768", "1024 × 768"],
       ["800x600", "800 × 600"], ["640x480", "640 × 480"], ["352x288", "352 × 288"], ["320x240", "320 × 240"]]],
     fps: ["Frame rate", [[0, "Automatic"], [30, "30"], [15, "15"]]],
+    zoom: ["Zoom", [[100, "None"], [150, "1.5×"], [200, "2×"], [300, "3×"], [400, "4×"]]],
     picture: ["Picture", [["color", "Colour"], ["mono", "Black and white"]]],
     rotation: ["Turned", [[0, "Not turned"], [90, "90° clockwise"], [180, "180°"], [270, "90° anticlockwise"]]],
     night: ["Night vision", [["auto", "Automatic"], ["on", "On"], ["off", "Off"]]],
@@ -85,7 +86,7 @@
   const WEBCAM_SWITCHES = { mirror: "Mirrored", detect: "Find objects", showObjects: "Show objects" };
   const WEBCAM_CONTROLS = { brightness: "Brightness", contrast: "Contrast", sharpness: "Sharpness", gain: "Gain", exposureTime: "Exposure", colorTemperature: "White balance (warmth)" };
   const WEBCAM_AUTO = { exposureAuto: "Automatic exposure", whiteBalanceAuto: "Automatic white balance" };
-  const WEBCAM_NUMBERS = new Set(["hands", "fps", "rotation"]);
+  const WEBCAM_NUMBERS = new Set(["hands", "fps", "rotation", "zoom"]);
   const WEBCAM_NOTE = "Hand model, Hands, Picture size and Frame rate start it again (a few seconds); the rest change as it runs. Night vision: its picture made black and white and brightened " +
     "in the dark (Automatic: once it's dark, or once its own infrared light makes it grey). Find objects: people, animals and things found in its picture by this device's processor, " +
     "slower than an OAK camera finds them on its own chip.";
@@ -150,7 +151,8 @@
         const o = c.webcam, ctl = o.controls || {};
         const sizes = Array.isArray(o.sizes) && o.sizes.length ? WEBCAM_CHOICES.size[1].filter(([v]) => v === "auto" || v === o.size || o.sizes.includes(v)) : WEBCAM_CHOICES.size[1];
         for (const k of ["model", "hands"]) out += choice("webcam", k, WEBCAM_CHOICES[k], o[k]);
-        out += choice("webcam", "size", [WEBCAM_CHOICES.size[0], sizes], o.size) + choice("webcam", "fps", WEBCAM_CHOICES.fps, o.fps) + choice("webcam", "picture", WEBCAM_CHOICES.picture, o.picture) +
+        out += choice("webcam", "size", [WEBCAM_CHOICES.size[0], sizes], o.size) + choice("webcam", "fps", WEBCAM_CHOICES.fps, o.fps) + choice("webcam", "zoom", WEBCAM_CHOICES.zoom, o.zoom) +
+          choice("webcam", "picture", WEBCAM_CHOICES.picture, o.picture) +
           choice("webcam", "rotation", WEBCAM_CHOICES.rotation, o.rotation) + sw("webcam", "mirror", WEBCAM_SWITCHES.mirror, o.mirror) + choice("webcam", "night", WEBCAM_CHOICES.night, o.night) +
           sw("webcam", "detect", WEBCAM_SWITCHES.detect, o.detect) + sw("webcam", "showObjects", WEBCAM_SWITCHES.showObjects, o.showObjects);
         // (its own controls, as its camera says it has them: a slider each; a time or warmth only while not automatic)

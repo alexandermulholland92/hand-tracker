@@ -336,6 +336,7 @@
     size: ["Picture size", [["auto", "Automatic"], ["1920x1080", "1920 × 1080"], ["1280x1024", "1280 × 1024"], ["1280x960", "1280 × 960"], ["1280x720", "1280 × 720"], ["1024x768", "1024 × 768"],
       ["800x600", "800 × 600"], ["640x480", "640 × 480"], ["352x288", "352 × 288"], ["320x240", "320 × 240"]]],
     fps: ["Frame rate", [[0, "Automatic"], [30, "30"], [15, "15"]]],
+    zoom: ["Zoom", [[100, "None"], [150, "1.5×"], [200, "2×"], [300, "3×"], [400, "4×"]]],
     picture: ["Picture", [["color", "Colour"], ["mono", "Black and white"]]],
     rotation: ["Turned", [[0, "Not turned"], [90, "90° clockwise"], [180, "180°"], [270, "90° anticlockwise"]]],
     night: ["Night vision", [["auto", "Automatic"], ["on", "On"], ["off", "Off"]]],
@@ -343,7 +344,7 @@
   const WEBCAM_SWITCHES = { mirror: "Mirrored", detect: "Find objects", showObjects: "Show objects" };
   const WEBCAM_CONTROLS = { brightness: "Brightness", contrast: "Contrast", sharpness: "Sharpness", gain: "Gain", exposureTime: "Exposure", colorTemperature: "White balance (warmth)" };
   const WEBCAM_AUTO = { exposureAuto: "Automatic exposure", whiteBalanceAuto: "Automatic white balance" };
-  const WEBCAM_NUMBERS = new Set(["hands", "fps", "rotation"]);
+  const WEBCAM_NUMBERS = new Set(["hands", "fps", "rotation", "zoom"]);
   const WEBCAM_NOTE = "Hand model, Hands, Picture size and Frame rate start it again (a few seconds); the rest change as it runs. Night vision: its picture made black and white and brightened " +
     "in the dark (Automatic: once it's dark, or once its own infrared light makes it grey). Find objects: people, animals and things found in its picture by this device's processor, " +
     "slower than an OAK camera finds them on its own chip.";
@@ -355,7 +356,7 @@
     const sw = (k, label, on, attr = `data-camset="${k}"`) => `<div class="row"><span class="grow">${label}</span><button type="button" class="small${on ? " on" : ""}" data-camid="${id}" ${attr} ` +
       `aria-pressed="${!!on}"${dis}>${on ? "On" : "Off"}</button></div>`;
     const sizes = Array.isArray(o.sizes) && o.sizes.length ? WEBCAM_CHOICES.size[1].filter(([v]) => v === "auto" || v === o.size || o.sizes.includes(v)) : WEBCAM_CHOICES.size[1];
-    let out = choice("model") + choice("hands") + choice("size", sizes) + choice("fps") + choice("picture") + choice("rotation") + sw("mirror", WEBCAM_SWITCHES.mirror, o.mirror) + choice("night") +
+    let out = choice("model") + choice("hands") + choice("size", sizes) + choice("fps") + choice("zoom") + choice("picture") + choice("rotation") + sw("mirror", WEBCAM_SWITCHES.mirror, o.mirror) + choice("night") +
       sw("detect", WEBCAM_SWITCHES.detect, o.detect) + sw("showObjects", WEBCAM_SWITCHES.showObjects, o.showObjects);
     const range = (k) => {
       const r = ctl[k];
@@ -3060,6 +3061,19 @@
       loops.push(loop);
       previewLoop(i, loop);
     }
+    zoomBoxes();
+  }
+  // ---------- Zoom what you see (the user, 2026-11-30: "add zoom for hand tracker and remote recording too", "Zoom what
+  // you see"; view-zoom.js): a camera's box pinched or Ctrl+scrolled (a tap there opens it full screen, so no double-tap),
+  // and full screen pinched, scrolled and dragged about; only on this screen, the rig and its cameras unchanged ----------
+  const picZooms = [];
+  function zoomBoxes() {
+    picZooms.forEach((z) => z && z.detach());
+    picZooms.length = 0;
+    if (!window.ViewZoom) return;
+    document.querySelectorAll("#grid .cam .pic").forEach((pic, i) => {
+      picZooms[i] = ViewZoom.attach(pic, pic.querySelector("img"), { wheel: "ctrl", double: false, also: [pic.querySelector(".boxes")] });
+    });
   }
   // A running camera's role, turn or flip, from its box.
   $("grid").addEventListener("change", (e) => {
@@ -3072,6 +3086,8 @@
     const box = e.target.closest(".boxes button");
     if (box) return tapBox(box);
     const pic = e.target.closest(".cam .pic");
+    // (a picture just dragged about in its box, zoomed: not a tap)
+    if (pic && picZooms[Number(pic.parentElement.id.slice(3))] && picZooms[Number(pic.parentElement.id.slice(3))].dragged()) return;
     // (Over Bluetooth a picture comes only when asked for: the first tap asks, a tap on the one
     // that's there opens it full screen.)
     if (pic && bt && pic.querySelector("img").hidden) return (loops[Number(pic.parentElement.id.slice(3))] || {}).want = true;
@@ -3219,10 +3235,12 @@
       clearInterval(watch);
     }
   }
+  const fullZoom = window.ViewZoom ? ViewZoom.attach($("full"), $("fullBox"), { wheel: "always", double: false }) : null;
   function closeFull(fromHistory) {
     if (!full) return;
     full.stop = true;
     full = null;
+    if (fullZoom) fullZoom.reset();
     $("full").hidden = true;
     if (window.ScreenModes) {
       if (ScreenModes.inPip()) ScreenModes.leavePip();
@@ -3234,6 +3252,8 @@
   $("full").addEventListener("click", (e) => {
     const box = e.target.closest(".boxes button");
     if (box) return tapBox(box);
+    // (zoomed in, or just dragged about: its ✕ or the zoom's own button, not a tap, goes back)
+    if (fullZoom && (fullZoom.state().s > 1 || fullZoom.dragged())) return;
     closeFull(false);
   });
   document.addEventListener("keydown", (e) => {

@@ -37,6 +37,7 @@
   const handsSelect = $("handsSelect");
   const modelSelect = $("modelSelect");
   const rotateSelect = $("rotateSelect");
+  const zoomSelect = $("zoomSelect");
   const overlayToggle = $("overlayToggle");
   const mirrorToggle = $("mirrorToggle");
   const readableToggle = $("readableToggle");
@@ -812,6 +813,32 @@
   }
   rotateSelect.addEventListener("change", () => setRotation(Number(rotateSelect.value)));
 
+  // ---------- Zoom (the user, 2026-11-30: "add zoom for hand tracker", the camera's and what you see) ----------
+  // The camera's: each camera keeps its own (its percent: 150 for 1.5x), applied as it starts (HandTracker.setZoom: its
+  // own zoom, else its picture's middle part, tracked and recorded); none for a video file, a window or a picture stream.
+  const zooms = prefs.zooms && typeof prefs.zooms === "object" ? prefs.zooms : {};
+  const zoomable = (camera) => camera.source === "camera" && !camera.screen && !camera.stream;
+  function applyZoom(camera) {
+    const z = zoomable(camera) ? zooms[camera.deviceId || "default"] || 100 : 100;
+    zoomSelect.value = String(z);
+    zoomSelect.disabled = !zoomable(camera) || VideoRecorder.isRecording() || RobotMotion.isRecording();
+    if (zoomable(camera) && Math.round(HandTracker.getZoom() * 100) !== z) HandTracker.setZoom(z / 100);
+  }
+  HandTracker.onSourceChange(applyZoom);
+  zoomSelect.addEventListener("change", () => {
+    const camera = HandTracker.getCamera(), key = camera.deviceId || "default", z = Number(zoomSelect.value) || 100;
+    if (!zoomable(camera)) return;
+    if (z > 100) zooms[key] = z;
+    else delete zooms[key];
+    const keys = Object.keys(zooms);
+    if (keys.length > ROTATIONS_KEPT) delete zooms[keys[0]];
+    setPref("zooms", zooms);
+    HandTracker.setZoom(z / 100);
+  });
+  // What you see: pinched, Ctrl+scrolled (a trackpad's pinch) or double-clicked on the picture, only on this screen
+  // (view-zoom.js).
+  const viewZoom = window.ViewZoom ? ViewZoom.attach(wrap, stage, { wheel: "ctrl" }) : null;
+
   mirrorToggle.addEventListener("click", () => {
     setMirror(!mirrorOn);
     const camera = HandTracker.getCamera();
@@ -832,6 +859,7 @@
     const fileMode = HandTracker.getSource() === "file";
     cameraSelect.disabled = busy || fileMode;
     resolutionSelect.disabled = busy || fileMode;
+    zoomSelect.disabled = busy || !zoomable(HandTracker.getCamera());
     layoutSelect.disabled = VideoRecorder.isRecording();
     openVideoBtn.disabled = busy;
     // Recordings must move forward in time, so no seeking while one is running.
@@ -2034,6 +2062,7 @@
     applySquare();
     applyFar();
     applyRotation(HandTracker.getCamera());
+    applyZoom(HandTracker.getCamera());
     populateCameras();
 
     let stallShown = false;
@@ -2081,6 +2110,7 @@
 
   // Entry points for the automated checks (same code paths as the buttons).
   window.HandTrackerApp = {
+    viewZoom: () => viewZoom, // (your view of the picture zoomed: view-zoom.js)
     openVideo, backToCamera, openCapturePicker, useCaptureSource, trackWholeVideo, stopTracking,
     useStreamSource, leaveStreamSource, setSourceNote: (text) => showSourceNote(text),
     showMotionExport: (data) => showMotionExport(data),

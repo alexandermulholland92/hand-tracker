@@ -895,7 +895,7 @@ public class RigServerPlugin: CAPPlugin, CAPBridgedPlugin {
     // A webcam's own settings (cleanWebcam in electron/remote-record.js).
     static let webcamStrings: [String: [String]] = ["model": ["lite", "full"], "picture": ["color", "mono"], "night": ["auto", "on", "off"],
                                                     "size": ["auto", "1920x1080", "1280x1024", "1280x960", "1280x720", "1024x768", "800x600", "640x480", "352x288", "320x240"]]
-    static let webcamInts: [String: [Int]] = ["hands": [1, 2], "fps": [0, 15, 30], "rotation": [0, 90, 180, 270]]
+    static let webcamInts: [String: [Int]] = ["hands": [1, 2], "fps": [0, 15, 30], "rotation": [0, 90, 180, 270], "zoom": [100, 150, 200, 300, 400]]
 
     private static func cleanWebcam(_ v: Any?) -> [String: Any]? {
         guard let o = v as? [String: Any], let id = o["id"] as? String, matches(id, pickId), !id.hasPrefix("oak:"), !id.hasPrefix("kinect:"), !id.hasPrefix("ps4:"),
@@ -927,7 +927,7 @@ public class RigServerPlugin: CAPPlugin, CAPBridgedPlugin {
             return Response(code: 200, type: "text/html; charset=utf-8", body: page, csp: Self.csp)
         }
         // (plant-namer-ui.js: the plant namer's look, a beta)
-        if r.method == "GET" && (r.path == "/remote-client.js" || r.path == "/bt-link-client.js" || r.path == "/screen-modes.js" || r.path == "/appearance.js" || r.path == "/plant-namer-ui.js") {
+        if r.method == "GET" && (r.path == "/remote-client.js" || r.path == "/bt-link-client.js" || r.path == "/screen-modes.js" || r.path == "/view-zoom.js" || r.path == "/appearance.js" || r.path == "/plant-namer-ui.js") {
             guard let js = asset(String(r.path.dropFirst())) else { return Self.error(404, "Not found") }
             return Response(code: 200, type: "text/javascript; charset=utf-8", body: js)
         }

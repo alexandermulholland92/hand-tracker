@@ -198,6 +198,11 @@
   let cameraOpts = { deviceId: null, width: 1280, height: 720, facing: null, desktopSourceId: null, desktopName: "", stream: null, streamName: "", crop: null };
   let frameCanvas = null; // the cropped or flipped picture, when MediaPipe doesn't see the video as it is
   let pictureFilter = ""; // (a webcam's picture made black and white, or brightened for the dark: a canvas filter, setPictureFilter)
+  // The camera zoomed (the user, 2026-11-30: "add zoom for hand tracker and remote recording too", "Zoom the camera"):
+  // its own zoom where it has one, else its picture's middle part, tracked, shown and recorded as the whole (cropPixels).
+  // 1 to 4; setZoom.
+  let zoomWant = 1, zoomNative = false;
+  const digitalZoom = () => (source === "camera" && !zoomNative ? zoomWant : 1);
   let lastFrame = null; // the picture MediaPipe was last given
   let fileMirrored = false; // the video file was recorded mirrored: flip it back (see "Mirrored videos")
   let restartTracking = false; // the picture changed abruptly: forget the hands MediaPipe was following
@@ -803,6 +808,8 @@
       cameraOpts.deviceId = settings.deviceId || cameraOpts.deviceId;
       cameraOpts.facing = cameraFacing(track, settings);
     }
+    zoomNative = false;
+    if (zoomWant > 1) await setZoom(zoomWant); // (a camera opened again: its own zoom set again, if it has one)
     notifySource();
   }
 
@@ -815,6 +822,12 @@
     let c = source === "camera" && cameraOpts.crop;
     if (!c && squareCrop && source !== "external" && vw && vh && vw !== vh) {
       c = vw > vh ? { x: (1 - vh / vw) / 2, y: 0, w: vh / vw, h: 1 } : { x: 0, y: (1 - vw / vh) / 2, w: 1, h: vw / vh };
+    }
+    // (zoomed here: the middle of that, or of the whole picture)
+    const z = digitalZoom();
+    if (z > 1) {
+      const b = c || { x: 0, y: 0, w: 1, h: 1 };
+      c = { x: b.x + (b.w * (1 - 1 / z)) / 2, y: b.y + (b.h * (1 - 1 / z)) / 2, w: b.w / z, h: b.h / z };
     }
     if (!c || !vw || !vh) return null;
     const x = Math.max(0, Math.round(c.x * vw)), y = Math.max(0, Math.round(c.y * vh));
@@ -1699,6 +1712,11 @@
       name: cameraOpts.stream ? cameraOpts.streamName : cameraOpts.desktopName,
       crop: source === "camera" ? cameraOpts.crop : null,
       square: !!crop && squareCrop && !(source === "camera" && cameraOpts.crop), // the centre-square crop
+      // The camera's zoom (its own, or its middle part), and the part of its picture tracked, 0-1 (its crop, Square
+      // crop's square and the zoom's middle together; null: the whole picture).
+      zoom: source === "camera" ? zoomWant : 1,
+      zoomOwn: source === "camera" && zoomNative,
+      region: crop && videoEl && videoEl.videoWidth ? { x: crop.x / videoEl.videoWidth, y: crop.y / videoEl.videoHeight, w: crop.w / videoEl.videoWidth, h: crop.h / videoEl.videoHeight } : null,
       rotation,
       // The size of the picture being tracked (the cropped part when cropped, turned when turned).
       width: videoEl && videoEl.videoWidth ? frameSize().w : 0,
@@ -1743,6 +1761,39 @@
     squareCrop = !!value;
     restartTracking = true; // every position in the picture changes
     notifySource();
+  }
+
+  // The camera zoomed, 1 to 4: its own zoom where its camera has one (a phone's, some webcams'), else its picture's
+  // middle part (cropPixels). -> { zoom, native }
+  async function setZoom(value) {
+    const z = Math.max(1, Math.min(4, Number(value) || 1));
+    const before = digitalZoom();
+    zoomWant = z;
+    const track = source === "camera" && stream && stream.getVideoTracks ? stream.getVideoTracks()[0] || null : null;
+    let own = null;
+    try {
+      own = track && track.getCapabilities ? track.getCapabilities().zoom : null;
+    } catch {}
+    zoomNative = false;
+    if (track && own && typeof own.min === "number" && typeof own.max === "number" && own.max > own.min) {
+      // (its own zoom's value for z: its least times z where that's a factor, a phone's 1 for 1x; else, a range from 0
+      // say, z's share of it from 1x to 4x; to its step)
+      const raw = own.min > 0 ? Math.min(own.max, own.min * z) : own.min + ((own.max - own.min) * (z - 1)) / 3;
+      const value = own.step > 0 ? Math.min(own.max, own.min + Math.round((raw - own.min) / own.step) * own.step) : raw;
+      let now = null;
+      try {
+        now = track.getSettings().zoom;
+      } catch {}
+      try {
+        if (now !== value) await track.applyConstraints({ advanced: [{ zoom: value }] }); // (not asked again when it's there)
+        zoomNative = true;
+      } catch {}
+    }
+    if (digitalZoom() !== before) {
+      restartTracking = true; // every position in the picture changes
+      notifySource();
+    }
+    return { zoom: zoomWant, native: zoomNative };
   }
 
   // Turn the picture clockwise by 0, 90, 180 or 270 degrees before tracking.
@@ -1847,6 +1898,8 @@
     // A camera's picture through a canvas filter ("grayscale(1) brightness(1.6)", say; "" for none), as it's tracked
     // and shown: a webcam's Black and white and Night vision (camera-tile.js). Its video track (its own controls).
     setPictureFilter: (f) => (pictureFilter = String(f || "")),
+    setZoom,
+    getZoom: () => zoomWant,
     getPictureFilter: () => pictureFilter,
     getTrack: () => (stream && stream.getVideoTracks ? stream.getVideoTracks()[0] || null : null),
     setSquareCrop,

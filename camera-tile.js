@@ -47,8 +47,10 @@
  *                                             (Annex B), hands: [{ lm: [[x, y]] 0-1 of the camera's own picture,
  *                                             unturned, label }] }); false where it can't be made here
  *   Tile.stopVideo()                          no more of it
- *   Tile.webcam({ picture, night })           a webcam's picture: Colour or Black and white, and Night vision
- *                                             (black and white and brightened in the dark: "auto" when it's dark,
+ *   Tile.webcam({ picture, night, zoom })     a webcam's picture: Colour or Black and white, Night vision and its zoom
+ *                                             (zoom: its percent, 100 to 400: its camera's own zoom, else its picture's
+ *                                             middle part, tracked and recorded: HandTracker.setZoom)
+ *                                             (Night vision: black and white and brightened in the dark: "auto" when it's dark,
  *                                             or its own infrared light makes it so; "on"; "off")
  *   Tile.webcamInfo()                         -> { sizes: ["1920x1080", ...], controls: { brightness, contrast, sharpness,
  *                                             exposureTime, colorTemperature: { min, max, step, value }, exposureAuto,
@@ -74,6 +76,8 @@
 (function (global) {
   const params = new URLSearchParams(location.search);
   const video = document.getElementById("video"), stage = document.getElementById("stage"), message = document.getElementById("message");
+  // (your view of its picture zoomed, on this screen only: pinched, Ctrl+scrolled or double-clicked; view-zoom.js)
+  const viewZoom = typeof document !== "undefined" && global.ViewZoom ? global.ViewZoom.attach(document.body, stage, { wheel: "ctrl" }) : null;
   let latest = [], error = "";
   let objects = null; // an OAK camera's last objects found
   const oak = params.get("oak");
@@ -444,15 +448,18 @@
   const VIDEO_KEY_EVERY = 30;
   const VIDEO_KBPS = 2500;
   let videoOut = null;
-  function rawHands(hands) {
+  function rawHands(hands, zoom = 1) {
     const r = HandTracker.getRotation ? HandTracker.getRotation() : 0;
     const vw = video.videoWidth, vh = video.videoHeight, cam = HandTracker.getCamera();
-    // (where the hands were found in its picture, 0-1: its own crop, or Square crop's middle square)
-    const crop = cam.crop ? cam.crop : cam.square && vw && vh ? (vw > vh ? { x: (1 - vh / vw) / 2, y: 0, w: vh / vw, h: 1 } : { x: 0, y: (1 - vw / vh) / 2, w: 1, h: vw / vh }) : null;
+    // (where the hands were found in its picture, 0-1: its own crop, Square crop's middle square and its zoom's middle
+    // part together, as the tracker says; else as before)
+    const crop = cam.region || (cam.crop ? cam.crop : cam.square && vw && vh ? (vw > vh ? { x: (1 - vh / vw) / 2, y: 0, w: vh / vw, h: 1 } : { x: 0, y: (1 - vw / vh) / 2, w: 1, h: vw / vh }) : null);
+    const m = (1 - 1 / zoom) / 2; // (its video zoomed as the picture is: its middle part, 1/zoom of it)
     return (hands || []).map((h) => ({
       lm: (h.imageLandmarks || []).map((p) => {
         let [x, y] = KinectView.unturn(p.x, p.y, r);
         if (crop) [x, y] = [crop.x + x * crop.w, crop.y + y * crop.h];
+        if (zoom > 1) [x, y] = [(x - m) * zoom, (y - m) * zoom];
         return [Math.round(x * 10000) / 10000, Math.round(y * 10000) / 10000];
       }),
       label: h.handedness === "Left" || h.handedness === "Right" ? h.handedness : "",
@@ -498,13 +505,25 @@
       if ((video.videoWidth & ~1) !== out.w || (video.videoHeight & ~1) !== out.h) return stopVideo(); // (its size changed: started again when next asked)
       if (out.encoder.encodeQueueSize > 2) return; // (the encoder busy: this one skipped)
       const u = performance.timeOrigin + (Number.isFinite(timestamp) ? timestamp : performance.now());
+      // (zoomed as its picture is, where that's its middle part cut out here: the same part, at its whole size)
+      const cam = HandTracker.getCamera(), zoom = cam.zoom > 1 && !cam.zoomOwn ? cam.zoom : 1;
+      let from = video;
+      if (zoom > 1 && typeof OffscreenCanvas === "function") {
+        if (!out.canvas) {
+          out.canvas = new OffscreenCanvas(out.w, out.h);
+          out.g = out.canvas.getContext("2d");
+        }
+        const sw = video.videoWidth / zoom, sh = video.videoHeight / zoom;
+        out.g.drawImage(video, (video.videoWidth - sw) / 2, (video.videoHeight - sh) / 2, sw, sh, 0, 0, out.w, out.h);
+        from = out.canvas;
+      }
       let frame;
       try {
-        frame = new VideoFrame(video, { timestamp: Math.round(u * 1000) });
+        frame = new VideoFrame(from, { timestamp: Math.round(u * 1000) });
       } catch {
         return;
       }
-      out.hands.set(frame.timestamp, HandTracker.isTracking() ? rawHands(hands) : []);
+      out.hands.set(frame.timestamp, HandTracker.isTracking() ? rawHands(hands, from === video ? 1 : zoom) : []);
       if (out.hands.size > 60) out.hands.delete(out.hands.keys().next().value);
       try {
         out.encoder.encode(frame, { keyFrame: out.count++ % VIDEO_KEY_EVERY === 0 });
@@ -591,7 +610,8 @@
     startVideo: (onChunk) => startVideo(onChunk),
     stopVideo: () => stopVideo(),
     video: () => !!videoOut,
-    _rawHands: (hands) => rawHands(hands), // (for the checks: hands as its video carries them)
+    _rawHands: (hands, zoom) => rawHands(hands, zoom), // (for the checks: hands as its video carries them)
+    viewZoom: () => viewZoom,
     ps4Status: (s) => {
       if (s.status === "error" || (s.status === "stopped" && s.code)) {
         error = s.message || `The PS4 camera stopped${s.detail ? `: ${s.detail}` : "."}`;
@@ -649,7 +669,8 @@
       if (rotation !== undefined) HandTracker.setRotation(rotation);
       if (mirror !== undefined) HandTracker.setMirror(!!mirror);
     },
-    webcam: ({ picture, night } = {}) => {
+    webcam: ({ picture, night, zoom } = {}) => {
+      if (Number.isFinite(zoom) && !oak && !kinect && !ps4Id) HandTracker.setZoom(zoom / 100);
       if (picture === "color" || picture === "mono") look.picture = picture;
       if (["auto", "on", "off"].includes(night)) look.night = night;
       look.darkFor = look.lightFor = 0;

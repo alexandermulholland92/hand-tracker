@@ -456,6 +456,15 @@
           <option value="270">90° left</option>
         </select>
       </label>
+      <label title="Zoom the camera: its picture's middle (or its own zoom, where it has one) is what's tracked, shown and recorded, so hands further away come out bigger. Remembered for each camera. To look closer without changing what's tracked, pinch or Ctrl+scroll on the picture, or double-click it.">Zoom
+        <select id="zoomSelect">
+          <option value="100">none</option>
+          <option value="150">1.5×</option>
+          <option value="200">2×</option>
+          <option value="300">3×</option>
+          <option value="400">4×</option>
+        </select>
+      </label>
       </span>
       <span class="dock-group"><span class="dock-label">Tracking</span>
       <label>Track
@@ -1113,6 +1122,7 @@
 <script src="baby-monitor.js"></script>
 <script src="theremin.js"></script>
 <script src="download-menu.js"></script>
+<script src="view-zoom.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
