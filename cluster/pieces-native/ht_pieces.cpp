@@ -239,18 +239,18 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
         if (listed) {
             mine = only;
         }
-        std::vector<int> part;  // (its part's pieces)
+        std::vector<int> ours;  // (its part's pieces; "part" is the part itself)
         for (int i = 0; i < n; ++i) {
             if (mine[static_cast<size_t>(i)] != lt::dont_download) {
-                part.push_back(i);
+                ours.push_back(i);
             }
         }
         std::string prio = read_file(state + "/prio.txt");
-        mine = priorities(part, n, prio);
+        mine = priorities(ours, n, prio);
         std::vector<int> chosen;  // (those still wanted: a piece only in files not downloaded isn't)
         auto choose = [&]() {
             chosen.clear();
-            for (int i : part) {
+            for (int i : ours) {
                 if (mine[static_cast<size_t>(i)] != lt::dont_download) {
                     chosen.push_back(i);
                 }
@@ -300,7 +300,7 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
             std::string const now_prio = read_file(state + "/prio.txt");
             if (now_prio != prio) {  // (its files' priorities changed)
                 prio = now_prio;
-                mine = priorities(part, n, prio);
+                mine = priorities(ours, n, prio);
                 h.prioritize_pieces(mine);
                 choose();
                 of = static_cast<int>(chosen.size());
