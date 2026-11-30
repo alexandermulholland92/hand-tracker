@@ -155,7 +155,15 @@
       if (!s.running && global.HandTracker.getSource() === "external" && global.HandTracker.getCamera().name === SELF_SOURCE) global.HandTracker.useCamera();
     }).catch(() => {});
     $("selfOverlay").addEventListener("click", () => control.openOverlaySettings());
+    // Accessibility opens only after the notice above it is agreed to, each time (Google Play's prominent disclosure, as
+    // Hand Mouse has it: the user, 2026-11-30, Hand Tracker made ready for Google Play).
     $("selfAccess").addEventListener("click", () => {
+      $("selfNotice").hidden = false;
+      $("selfNotice").scrollIntoView({ block: "nearest" });
+    });
+    $("selfNoticeNo").addEventListener("click", () => ($("selfNotice").hidden = true));
+    $("selfNoticeAgree").addEventListener("click", () => {
+      $("selfNotice").hidden = true;
       askedAccessibility = true;
       control.openAccessibilitySettings();
     });

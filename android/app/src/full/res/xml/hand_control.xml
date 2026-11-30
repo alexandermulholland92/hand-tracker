@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HandControlService in Hand Tracker itself (the "full" flavor): as src/main's, but not marked an accessibility tool
+     (isAccessibilityTool), which Google Play keeps for apps made first of all for people with disabilities (Hand Mouse
+     is: its own is src/main's). Hand Tracker's hand control is one feature among many, so on Google Play it's declared
+     with its notice before Accessibility's settings open (phone-link-ui.js) instead (the user, 2026-11-30: Hand Tracker
+     made ready for Google Play). It performs gestures (taps, swipes) and reads only the focused text box. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/hand_control_description"
+    android:accessibilityEventTypes="typeViewFocused"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:notificationTimeout="100"
+    android:isAccessibilityTool="false" />

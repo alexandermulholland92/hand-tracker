@@ -577,7 +577,7 @@ npm run android:apk
 
 This bundles the web app into `www/`, copies it into the Android project with Capacitor, builds it with Gradle, and writes `dist/HandTracker-<version>.apk`. The first build downloads Gradle and the Android build libraries. It also downloads a Java 21 JDK, because one plugin asks for that exact version. You can also open the `android/` folder in Android Studio.
 
-The APK is signed with Android's standard **debug** key. That's fine for installing on your own devices. To publish on Google Play, build a release version signed with your own key in Android Studio (*Build → Generate Signed App Bundle / APK*).
+The APK is signed with Android's standard **debug** key. That's fine for installing on your own devices. **For Google Play**, `npm run android:aab` builds Hand Tracker's app bundle, `dist/HandTracker-<version>-unsigned.aab` (scripts/build-play.js, the *play* flavor: the app without its hidden dashboard features, Capture Sessions and Live Rigs, which Google Play doesn't allow), for you to sign with your own upload key (`jarsigner`) and upload; build it from what's committed. Its listing, the Console's declarations as suggested answers and its pictures are in `play-store/hand-tracker/`, and its privacy policy is the website's `privacy-hand-tracker.html`. As Google Play asks, Accessibility opens only once hand control's notice (what it does with that access) is agreed to, in Hand Tracker as in Hand Mouse.
 
 ## Automated check
 

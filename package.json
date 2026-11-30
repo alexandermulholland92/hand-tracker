@@ -26,6 +26,7 @@
     "build:web": "node scripts/build-web.js",
     "android:sync": "node scripts/build-web.js && cap sync android",
     "android:apk": "node scripts/build-android.js",
+    "android:aab": "node scripts/build-play.js",
     "check:android": "node scripts/run-checks.js scripts/check-android.js",
     "check:cluster": "node scripts/run-checks.js scripts/check-cluster.js",
     "check:cluster-call": "node scripts/run-checks.js scripts/check-cluster-call.js",

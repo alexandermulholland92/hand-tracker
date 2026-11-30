@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" type="image/png" href="favicon.png" />
+<title>Hand Tracker Privacy Policy</title>
+<meta name="description" content="What the Hand Tracker app does with your camera, microphone, phone and data: it works on your device, and sends things only where you tell it to." />
+<!-- The privacy policy Google Play asks for (the user, 2026-11-30: Hand Tracker made ready for Google Play): Hand Tracker,
+     the Android app (com.handtracker.app), as Google Play has it (scripts/build-play.js). Hand Mouse's is privacy.html. -->
+<!-- The look (appearance.js: Appearance in the app's settings): theme.css's colors, set before the page is drawn. -->
+<link rel="stylesheet" href="theme.css" />
+<script src="appearance.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-size: 16px; line-height: 1.6; }
+  main { max-width: 720px; margin: 0 auto; padding: 32px 16px 56px; }
+  h1 { font-size: 1.7rem; font-weight: 700; letter-spacing: -0.01em; margin: 0 0 4px; line-height: 1.25; color: var(--text-strong); }
+  h2 { font-size: 1.1rem; margin: 28px 0 8px; color: var(--text-strong); }
+  .muted { color: var(--text-dim); }
+  .card { background: var(--surface); border: 1px solid var(--card-border); border-radius: var(--radius-l); padding: 14px 18px; margin-top: 18px; box-shadow: var(--shadow-s); }
+  :root[data-look="glass"] .card { -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
+  a { color: var(--accent-text); }
+  ul { padding-left: 22px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hand Tracker Privacy Policy</h1>
+  <p class="muted">Effective 30 November 2026 · for the Hand Tracker app for Android (com.handtracker.app) and this website</p>
+
+  <div class="card">
+    <strong>In short:</strong> Hand Tracker works on your phone. Your camera's pictures and your microphone's sound are
+    processed on the phone; what you record is saved on the phone. Things leave it only when you use a feature that sends
+    them somewhere you chose: your own computers and devices, a video call, or an alert service you set up. We have no
+    accounts, ads, analytics or trackers, and we don't sell or share anything about you. The one thing kept on our
+    server is for video calls outside your own network, and only if you use them (see "Video calls").
+  </div>
+
+  <h2>The camera</h2>
+  <p>Hand Tracker uses your camera to find your hands and follow them: their joints, gestures and movement, for motion
+    capture, a hand-controlled pointer and the app's other features. The pictures are processed on your phone, as they
+    come in, by models in the app. They are saved only when you record (a take or a video), and sent only as described
+    below, when you use those features. Some features find other things in the picture, again on the phone: people and
+    animals (Sentry mode), plants and fungi (the plant namer), and text (readable text).</p>
+
+  <h2>The microphone</h2>
+  <p>Hand Tracker uses your microphone when you record a video with sound, for the baby monitor (which listens for loud
+    sounds and crying, on the phone) and in video calls. Sound is saved only in what you record, and sent only to your own
+    devices or the people in your call.</p>
+
+  <h2>What's kept on your phone</h2>
+  <p>Your recordings and exports are saved in <em>Documents/Hand Tracker</em> on your phone, where you can share or delete
+    them. Your settings are kept in the app, and passwords for reaching your own devices are kept encrypted. Uninstalling
+    the app removes its settings.</p>
+
+  <h2>Your own devices</h2>
+  <p>Several features connect your phone with your own computers, Raspberry Pis and other phones, over your local
+    network, your Tailscale network or Bluetooth. What they send goes only to the devices you connect, never to us:</p>
+  <ul>
+    <li><strong>Remote recording:</strong> start, stop and watch the cameras of your own computers and Raspberry Pis, or
+      let them use this phone as one of their cameras. A device needs your remote recording key (or to be on your own
+      Tailscale network) to see this phone's camera or control it.</li>
+    <li><strong>Controlling a computer:</strong> as its Bluetooth mouse and keyboard, or over Wi-Fi after pairing by
+      scanning a code your computer shows (each message signed with a key only the two of them know).</li>
+    <li><strong>Cluster:</strong> the health and settings of your own Raspberry Pis and computers.</li>
+    <li><strong>OptiTrack Motive:</strong> receiving its live data on your local network.</li>
+    <li><strong>Over Bluetooth:</strong> reaching your devices with no network between them, each message encrypted with a
+      key made from a password you choose.</li>
+  </ul>
+
+  <h2>Video calls (Cluster Call)</h2>
+  <p>Calls between your own devices on Tailscale go straight between them. Calls with a device outside Tailscale (a guest
+    you invite with a link, or one of your devices without Tailscale) are set up through our meeting point on
+    hand-tracker.com, which runs on Cloudflare. If you use these, the meeting point keeps:</p>
+  <ul>
+    <li>your devices' and your invites' names, as you entered them, and what's needed to check their keys and invite
+      links, until you remove them;</li>
+    <li>the messages that set a call up (which include your device's network addresses), passed on as the call starts and
+      forgotten when it ends (within 12 hours at most).</li>
+  </ul>
+  <p>A call's picture and sound are encrypted from one device to the other (WebRTC). When two devices can't reach each other
+    directly, they go through Cloudflare's relay (its TURN service), which passes them on without being able to read them.
+    We don't record calls.</p>
+
+  <h2>Alerts</h2>
+  <p>Sentry mode and the baby monitor can tell you about movement, animals or a crying baby. Their alerts (and clips, if you
+    keep them) go to your own devices. If you turn on alerts through <strong>ntfy</strong> and enter a topic, the alert's
+    words (and a photo, if you turn that on) are sent to the ntfy server you chose (ntfy.sh unless you enter your own),
+    under its own privacy policy, and from there to the devices that follow that topic.</p>
+
+  <h2>Models downloaded</h2>
+  <p>Some features download their model the first time they're used: Sentry mode's object finder and second look, and the
+    plant namer (from this app's releases on GitHub), and the baby monitor's crying detector (from Google's storage). Like
+    any download, the server sees your phone's network address; nothing else is sent.</p>
+
+  <h2>Controlling this phone (Accessibility)</h2>
+  <p>If you turn on Hand Tracker's hand control in Settings → Accessibility, Hand Tracker uses Android's Accessibility
+    service to act for you while you use your hand instead of the screen:</p>
+  <ul>
+    <li>it taps, long-presses and swipes where the pointer is, and presses Back, Home, Recents, volume and media keys;</li>
+    <li>it reads the text box you're typing in, and only that, so it can type into it. It doesn't read anything else on
+      the screen;</li>
+    <li>it only acts while you've started controlling this phone in Hand Tracker.</li>
+  </ul>
+  <p>Nothing it does or reads leaves your phone. The app asks for your agreement before it opens the Accessibility
+    settings, and you can turn hand control off at any time there.</p>
+
+  <h2>Browsing with your hand</h2>
+  <p>Hand Tracker can open websites for you to browse by hand. As in any browser, the websites you open receive your requests
+    and may use their own cookies under their own privacy policies. Words you type that aren't a web address are searched
+    for on DuckDuckGo.</p>
+
+  <h2>Permissions</h2>
+  <ul>
+    <li><strong>Camera:</strong> to follow your hands, record, and for video calls and your devices' remote recording.</li>
+    <li><strong>Microphone:</strong> to record sound, for the baby monitor and for video calls.</li>
+    <li><strong>Display over other apps:</strong> for the pointer and the camera window while you control this phone.</li>
+    <li><strong>Accessibility (hand control):</strong> to tap, swipe and type for you, as described above.</li>
+    <li><strong>Foreground services and notifications:</strong> to keep following your hand while you use other apps
+      (camera), to watch your own devices for Sentry mode's alerts, and to stay ready for calls from your own devices, each
+      with a notification showing it's on.</li>
+    <li><strong>Full-screen notifications:</strong> to show an incoming call over the lock screen.</li>
+    <li><strong>Starting at boot:</strong> to start watching for alerts and calls again after your phone restarts, if they
+      were on.</li>
+    <li><strong>Bluetooth:</strong> to act as your computer's mouse and keyboard, and to reach your own devices over
+      Bluetooth. On Android 11 and older, Android asks for location access to find Bluetooth devices; Hand Tracker doesn't
+      use your location.</li>
+    <li><strong>Network:</strong> to reach your own devices, video calls, alerts you set up, model downloads, and websites
+      you open.</li>
+    <li><strong>Storage</strong> (Android 10 and older): to save your recordings in Documents.</li>
+  </ul>
+
+  <h2>This website</h2>
+  <p>hand-tracker.com counts its visits with Cloudflare Web Analytics, to see how many people use it. It sets no
+    cookies, doesn't follow you to other websites and collects no personal information: no data about you is saved or
+    used. Cloudflare keeps only totals, such as how many visits each page had. The Hand Tracker app itself has no
+    analytics.</p>
+
+  <h2>Children</h2>
+  <p>Hand Tracker isn't directed at children, and it collects no personal information from anyone beyond what's described
+    under "Video calls", which you choose to enter.</p>
+
+  <h2>Changes</h2>
+  <p>If this policy changes, the new version will be posted on this page with a new effective date.</p>
+
+  <h2>Contact</h2>
+  <p>Questions about this policy: open an issue at
+    <a href="https://github.com/alexandermulholland92/hand-tracker/issues">github.com/alexandermulholland92/hand-tracker/issues</a>.</p>
+</main>
+</body>
+</html>

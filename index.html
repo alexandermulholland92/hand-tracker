@@ -379,6 +379,11 @@
   .note a { color: var(--accent-text); }
   .results li button { padding: 3px 9px; font-size: 11.5px; }
   .note { font-size: 12px; opacity: 0.6; margin-top: 10px; line-height: 1.5; }
+  /* Before Android's Accessibility settings open (phone-link-ui.js): what hand control does with that access, and a choice
+     (Google Play's prominent disclosure, as Hand Mouse has it) */
+  .access-notice { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: var(--radius-m); background: var(--accent-soft); font-size: 13px; line-height: 1.5; }
+  .access-notice p, .access-notice ul { margin: 8px 0; }
+  .access-notice ul { padding-left: 18px; }
 
   /* Phones */
   @media (max-width: 600px) {
@@ -728,6 +733,17 @@
           <button id="selfOverlay">1. Allow display over other apps</button>
           <button id="selfAccess">2. Turn on hand control in Accessibility</button>
           <button id="selfStart" class="primary">Start controlling this phone</button>
+        </div>
+        <div id="selfNotice" class="access-notice" role="dialog" aria-labelledby="selfNoticeTitle" hidden>
+          <b id="selfNoticeTitle">Hand control uses Android's Accessibility service</b>
+          <p>Turning it on lets Hand Tracker control this phone for you while you use your hand in front of the camera instead of touching the screen:</p>
+          <ul>
+            <li>It taps, long-presses and swipes where the pointer is, and presses Back, Home, Recents, volume and media keys.</li>
+            <li>It reads the text box you're typing in, and only that, so it can type into it. It doesn't read anything else on the screen.</li>
+            <li>It only acts while you've started controlling this phone here. Nothing it does or reads leaves this phone, and nothing is collected or shared.</li>
+          </ul>
+          <p>You can turn it off at any time in Settings → Accessibility.</p>
+          <div class="toolbar"><button id="selfNoticeAgree" class="primary">Agree and open Accessibility</button><button id="selfNoticeNo">Not now</button></div>
         </div>
         <!-- Android 13+: a downloaded app's Accessibility service is blocked until allowed (phone-link-ui.js). -->
         <div id="selfRestricted" class="note" hidden>

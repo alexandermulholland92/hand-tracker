@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand Tracker for Google Play (the "play" flavor's builds, scripts/build-play.js): Hand Tracker's own manifest
+     (src/full's, with src/main's) without the window its hidden dashboard features sign in with (Capture Sessions and
+     Live Rigs, left out of Google Play's: the user, 2026-11-30; their scripts aren't in its web files either). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <activity android:name=".SignInActivity" tools:node="remove" />
+    </application>
+</manifest>

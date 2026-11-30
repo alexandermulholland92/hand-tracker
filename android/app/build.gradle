@@ -72,6 +72,13 @@ android {
                 abiFilters "arm64-v8a"
             }
         }
+        // Hand Tracker for Google Play (play: built as its bundle, scripts/build-play.js; the user, 2026-11-30): Hand
+        // Tracker itself (com.handtracker.app, full's manifest, calls and resources) without its hidden dashboard
+        // features, Capture Sessions and Live Rigs (Google Play doesn't allow hidden features): its web files from
+        // build-web.js --play, and their sign-in window left out (src/play/AndroidManifest.xml).
+        play {
+            dimension "app"
+        }
     }
     sourceSets {
         // Cluster Call's calls (src/calls: its plugin, its service and server, its links to hand-tracker.com, which of
@@ -80,12 +87,18 @@ android {
         full.java.srcDirs += ["src/calls/java"]
         cluster.java.srcDirs += ["src/calls/java"]
         clustercall.java.srcDirs += ["src/calls/java"]
+        play.java.srcDirs += ["src/calls/java"]
+        play.res.srcDirs += ["src/full/res"]
+        play.manifest.srcFile "src/full/AndroidManifest.xml"
+        playDebug.manifest.srcFile "src/play/AndroidManifest.xml"
+        playRelease.manifest.srcFile "src/play/AndroidManifest.xml"
         main.assets.srcDirs = []
         full.assets.srcDirs = ["src/main/assets"]
         mouse.assets.srcDirs = ["src/mouse/assets"]
         remote.assets.srcDirs = ["src/remote/assets"]
         converter.assets.srcDirs = ["src/converter/assets"]
         cluster.assets.srcDirs = ["src/cluster/assets"]
+        play.assets.srcDirs = ["src/play/assets"]
     }
     buildTypes {
         release {

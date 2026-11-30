@@ -14,6 +14,9 @@
  *   node scripts/build-web.js --hand-mouse --out <dir>   # Hand Mouse (the app with only the hand
  *                                                       # mouse): its page as index.html, and only
  *                                                       # its files
+ *   node scripts/build-web.js --play --out <dir>         # Hand Tracker for Google Play (the Android
+ *                                                       # "play" flavor, scripts/build-play.js): all of
+ *                                                       # it but the hidden dashboard features
  * Remote Recording (the app of its own for remote recording) is the whole of this, opening
  * remote-recording.html (build-android.js and the iPhone build give it that start page).
  */
@@ -27,7 +30,7 @@ const arg = (name) => (process.argv.includes(name) ? process.argv[process.argv.i
 const OUT = arg("--out") ? path.resolve(arg("--out")) : path.join(ROOT, "www");
 
 const APP_FILES = [
-  "index.html", "favicon.png", "apple-touch-icon.png", "og-image.png", "privacy.html", "viewer.html", "camera-tile.html", "camera-tile.js", "camera-roles.js", "imu-body.js", "multi-camera.js",
+  "index.html", "favicon.png", "apple-touch-icon.png", "og-image.png", "privacy.html", "privacy-hand-tracker.html", "viewer.html", "camera-tile.html", "camera-tile.js", "camera-roles.js", "imu-body.js", "multi-camera.js",
   "app.js", "viewer.js", "mobile-bridge.js", "export-ui.js", "motion-import.js", "mcap.js",
   "hand-tracker.js", "far-hands.js", "robot-motion.js", "hand-3d.js",
   "video-recorder.js", "readable-text.js", "motion-export.js", "pc-control.js", "oak-source.js", "ops-sessions.js", "rig-live.js", "rig-ble.js", "timing-check.js", "motion-video.js",
@@ -59,6 +62,11 @@ const HAND_MOUSE_FILES = [
 // Cluster on a phone (the Android app's "cluster" flavor, the iPhone's ios-variant.js cluster): its
 // page as index.html and the few files it loads, no libraries.
 const CLUSTER = process.argv.includes("--cluster");
+// Hand Tracker for Google Play (the Android app's "play" flavor: scripts/build-play.js): all of the app but its hidden
+// work-dashboard features, Capture Sessions and Live Rigs (Google Play doesn't allow hidden features; the user,
+// 2026-11-30: "Leave them out of Play's"): their scripts left out, and their tags out of the page.
+const PLAY = process.argv.includes("--play");
+const PLAY_LEFT_OUT = ["remote-core.js", "ops-sessions.js", "rig-live.js"];
 const CLUSTER_FILES = ["favicon.png", "apple-touch-icon.png", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "theme.css", "appearance.js",
   // (its Call tab: all of Cluster Call, in a frame; 2026-11-29)
   "cluster-call.html", "cluster-call-page.js", "cluster-call-outside.js", "screen-modes.js"];
@@ -138,7 +146,7 @@ fs.rmSync(OUT, { recursive: true, force: true });
 // [from, to]: Hand Mouse's page is its index.html.
 const pages = HAND_MOUSE ? [["hand-mouse.html", "index.html"], ...HAND_MOUSE_FILES.map((f) => [f, f])]
   : CLUSTER ? [["cluster.html", "index.html"], ...CLUSTER_FILES.map((f) => [f, f])]
-  : APP_FILES.map((f) => [f, f]);
+  : APP_FILES.filter((f) => !(PLAY && PLAY_LEFT_OUT.includes(f))).map((f) => [f, f]);
 for (const [from, rel] of pages) {
   // Pictures byte for byte: read as text, every byte over 127 became three (U+FFFD), which broke the
   // site's icon, its home-screen icon and its link-preview picture (seen 2026-11-18).
@@ -148,6 +156,7 @@ for (const [from, rel] of pages) {
   }
   // Library paths in the page and scripts: "node_modules/... -> "vendor/...
   let text = read(from).toString("utf8").split('"node_modules/').join('"vendor/');
+  if (PLAY && rel === "index.html") for (const f of PLAY_LEFT_OUT) text = text.replace(new RegExp(`<script src="${f.replace(/[.]/g, "[.]")}"></script>\r?\n?`, "g"), "");
   if (rel === "index.html" || rel === "remote-recording.html") {
     text = text.replace(
       '<meta charset="UTF-8" />',
@@ -245,7 +254,7 @@ for (const rel of SPLIT_FILES) {
 }
 
 (arg("--website") ? websiteModels(path.resolve(arg("--website"))) : Promise.resolve())
-  .then(() => console.log(`${path.relative(ROOT, OUT)}/ ready${arg("--website") ? " (the website's, with its own models)" : ""}: ${count} files, ${(bytes / 1024 / 1024).toFixed(1)} MB`))
+  .then(() => console.log(`${path.relative(ROOT, OUT)}/ ready${arg("--website") ? " (the website's, with its own models)" : PLAY ? " (Google Play's, without the hidden dashboard features)" : ""}: ${count} files, ${(bytes / 1024 / 1024).toFixed(1)} MB`))
   .catch((err) => {
     console.error(`The website's models: ${err.message}`);
     process.exit(1);

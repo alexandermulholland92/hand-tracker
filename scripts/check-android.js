@@ -60,6 +60,7 @@ protocol.registerSchemesAsPrivileged([
 
 const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-android-check-"));
 const MOUSE_WWW = path.join(outDir, "hand-mouse-www");
+const PLAY_WWW = path.join(outDir, "play-www"); // (Hand Tracker for Google Play's: app://play/, checkPlayApp)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 function check(name, ok, detail = "") {
@@ -237,6 +238,43 @@ function checkRigRulesMatch() {
     asked.some((p) => p.includes("&after=")) && !refused.length, JSON.stringify({ asked: asked.length, refused }));
 }
 
+// Hand Tracker for Google Play (the "play" flavor, scripts/build-play.js; the user, 2026-11-30: its app bundle, Play-ready,
+// without the hidden dashboard features): its own web files (build-web.js --play) start as the app's do, without Capture
+// Sessions' and Live Rigs' scripts (nor the dashboard core they use), and tapping the version seven times, which shows
+// them in the app you install yourself, shows neither; hand control's notice is there.
+async function checkPlayApp() {
+  execSync(`node scripts/build-web.js --play --out "${PLAY_WWW}"`, { cwd: ROOT, stdio: "inherit" });
+  const win = new BrowserWindow({
+    width: 412, height: 915, useContentSize: true, show: false,
+    webPreferences: { preload: path.join(__dirname, "fake-capacitor.js"), contextIsolation: false, sandbox: false, backgroundThrottling: false },
+  });
+  const missing = [];
+  win.webContents.session.webRequest.onCompleted({ urls: ["app://play/*"] }, (d) => d.statusCode === 404 && missing.push(d.url));
+  try {
+    await win.loadURL("app://play/index.html");
+    const r = await win.webContents.executeJavaScript(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (let i = 0; i < 150 && !(window.HandTracker && HandTracker.getFPS() > 5); i++) await sleep(200);
+      const out = { fps: HandTracker.getFPS(), android: !!window.mobile && mobile.platform === "android", ops: typeof OpsSessions, rigs: typeof RigLive, core: typeof RemoteCore, mobileOps: !!(window.mobile && mobile.ops) };
+      const info = document.getElementById("buildInfo");
+      for (let i = 0; i < 7; i++) {
+        info.click();
+        await sleep(60);
+      }
+      await sleep(400);
+      out.shown = { ops: !document.getElementById("opsBtn").hidden, rigs: !document.getElementById("rigsBtn").hidden };
+      out.notice = !!document.getElementById("selfNotice") && !!document.getElementById("selfNoticeAgree");
+      out.privacy = (await fetch("privacy-hand-tracker.html")).ok;
+      return out;
+    })()`, true);
+    check("Hand Tracker for Google Play: its page starts and tracks as the app's does, without Capture Sessions', Live Rigs' and their dashboard's scripts; tapping the version seven times shows neither; hand control's notice and its privacy policy are there",
+      r.fps > 5 && r.android && r.ops === "undefined" && r.rigs === "undefined" && r.core === "undefined" && !r.mobileOps && !r.shown.ops && !r.shown.rigs && r.notice && r.privacy && !missing.length,
+      JSON.stringify({ ...r, missing }));
+  } finally {
+    win.destroy();
+  }
+}
+
 async function run() {
   checkRigRulesMatch();
   await checkRigProtocolJava();
@@ -272,9 +310,9 @@ async function run() {
       return new Response(await res.arrayBuffer(), { status: res.status, headers });
     }
     const rel = decodeURIComponent(url.pathname) === "/" ? "/index.html" : decodeURIComponent(url.pathname);
-    const root = url.host === "hand-mouse" ? MOUSE_WWW : WWW;
+    const root = url.host === "hand-mouse" ? MOUSE_WWW : url.host === "play" ? PLAY_WWW : WWW;
     const file = path.normalize(path.join(root, rel));
-    if ((url.host !== HOST && url.host !== "hand-mouse") || !file.startsWith(root + path.sep) || !fs.existsSync(file)) return new Response("Not found", { status: 404 });
+    if ((url.host !== HOST && url.host !== "hand-mouse" && url.host !== "play") || !file.startsWith(root + path.sep) || !fs.existsSync(file)) return new Response("Not found", { status: 404 });
     return new Response(fs.readFileSync(file), { headers: { "Content-Type": MIME[path.extname(file)] || "application/octet-stream" } });
   });
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === "media"));
@@ -288,6 +326,8 @@ async function run() {
   if (/own/i.test(only)) return checkOwnApps();
   // (... -- --only tracker: just Hand Tracker's Cluster Call and Cluster pages)
   if (/tracker/i.test(only)) return checkTrackerPages();
+  // (... -- --only play: just Hand Tracker for Google Play's page)
+  if (/play/i.test(only)) return checkPlayApp();
 
   // Phone-sized window (a typical 412×915 dp Android screen).
   const win = new BrowserWindow({
@@ -689,7 +729,16 @@ async function run() {
     window.__fakeCapacitor.setAccessibility(false);
     await back();
     const out = { before: !$("selfRestricted").hidden };
+    // (Accessibility opens only once its notice is agreed to: Google Play's prominent disclosure, as Hand Mouse has it)
+    const opens = () => window.__fakeCapacitor.calls.filter((c) => c[0] === "phoneControl.openAccessibilitySettings").length;
+    const opened0 = opens();
     $("selfAccess").click();
+    out.notice = { shown: !$("selfNotice").hidden, text: $("selfNotice").textContent.replace(/\s+/g, " ").trim(), openedFirst: opens() - opened0 };
+    $("selfNoticeNo").click();
+    out.notice.closed = $("selfNotice").hidden && opens() === opened0;
+    $("selfAccess").click();
+    $("selfNoticeAgree").click();
+    out.notice.openedAfterAgree = opens() - opened0;
     await back();
     out.shown = !$("selfRestricted").hidden;
     out.text = $("selfRestricted").textContent.replace(/\\s+/g, " ").trim();
@@ -704,6 +753,10 @@ async function run() {
   check("Hand control blocked by Android 13+'s Restricted setting: back from Accessibility with it still off, the card says how to allow it and opens App info; once it's on, the note goes",
     !restricted.error && restricted.before === false && restricted.shown && /Allow restricted settings/.test(restricted.text) && restricted.opened === 1 && restricted.after === false && /^✓/.test(restricted.button),
     JSON.stringify(restricted));
+  const sn = restricted.notice || {};
+  check("Hand Tracker's hand control: Accessibility opens only once its notice (what it does with that access) is agreed to; Not now closes it without opening",
+    sn.shown && /Hand Tracker control this phone/.test(sn.text) && /reads the text box you're typing in, and only that/.test(sn.text) && sn.openedFirst === 0 && sn.closed && sn.openedAfterAgree === 1,
+    JSON.stringify(sn));
   const controlWin = new BrowserWindow({
     show: false, width: 320, height: 240,
     webPreferences: { preload: path.join(__dirname, "fake-capacitor.js"), contextIsolation: false, sandbox: false, backgroundThrottling: false },
