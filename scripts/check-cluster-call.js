@@ -319,6 +319,33 @@ app.whenReady().then(async () => {
       !!smooth && piSees.smooth === "true" && piSees.sharp === "false" && !!askedSharp && deskMode.sharp === "true" && deskMode.kept === "smooth", { smooth, piSees, askedSharp, deskMode });
     await A(`document.getElementById("mineSharp").click(); true`); // (Sharp again, as it starts)
 
+    // Each picture's bitrate, a slider in Mb/s (the user, 2026-11-30: "is there a way to change the bitrate to adjust
+    // quality?"): Desk sets its own 2 (remembered for its next calls), Pi asks for Desk's at 8 (this call only), Desk back
+    // to Automatic; what's coming through now shown beside each.
+    const slide = (w, id, v) => w(`(() => { const el = document.getElementById("${id}"); el.value = "${v}"; el.dispatchEvent(new Event("input")); el.dispatchEvent(new Event("change")); return true; })()`);
+    await slide(A, "mineRate", 2);
+    const rate2 = await until(async () => {
+      const a = await A("window.__clusterCall.sending()"), b = await st(B);
+      return a && a.maxBitrate === 2000000 && a.rate === 2 && a.ratePref === 2 && b.remote && b.remote.rate === 2 && b.remote.cap === 2 ? { a, b: b.remote } : null;
+    });
+    const piRateText = await B(`document.getElementById("theirRateText").textContent`);
+    await slide(B, "theirRate", 8);
+    const rate8 = await until(async () => {
+      const a = await A("window.__clusterCall.sending()");
+      return a && a.maxBitrate === 8000000 && a.rate === 8 && a.ratePref === 2 ? a : null;
+    });
+    const nowShown = await until(async () => {
+      const t = await A(`document.getElementById("mineRateText").textContent`), u = await B(`document.getElementById("theirRateText").textContent`);
+      return /^8 Mb\/s · now \d/.test(t) && /^8 Mb\/s · now \d/.test(u) ? { t, u } : null;
+    }, 8000);
+    await A(`document.getElementById("mineRateAuto").click(); true`);
+    const rateAuto = await until(async () => {
+      const a = await A("window.__clusterCall.sending()");
+      return a && a.maxBitrate === 6000000 && a.rate === null && a.ratePref === null && (await A(`localStorage.getItem("clusterCall.rate")`)) === null ? a : null;
+    });
+    check("Each picture's bitrate, a slider in Mb/s: Desk sets its own to 2 (Pi sees it), Pi asks for Desk's at 8 (Desk's own choice stays 2 for its next calls), what's coming through now beside each; Automatic again: Sharp's 6",
+      !!rate2 && /^2 Mb\/s/.test(piRateText) && !!rate8 && !!nowShown && !!rateAuto, { rate2, piRateText, rate8, nowShown, rateAuto: rateAuto || await A("window.__clusterCall.sending()") });
+
     // Zoom what you see: only on that screen.
     const viewZoom = await A(`(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

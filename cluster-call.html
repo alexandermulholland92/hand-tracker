@@ -91,6 +91,10 @@
   .pic-row > span:first-child { flex: 1; }
   .pic-row .level { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
   .pic-panel .sub { opacity: 0.7; line-height: 1.4; }
+  .pic-row.rate { flex-wrap: wrap; padding-left: 12px; font-size: 13px; }
+  .pic-row.rate input[type="range"] { flex: 1 1 120px; min-width: 100px; }
+  .pic-row.rate .rate-text { min-width: 132px; font-variant-numeric: tabular-nums; opacity: 0.85; }
+  .pic-row.rate button { padding: 3px 9px; font-size: 12px; }
   .ask {
     position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: grid; gap: 12px; justify-items: center; text-align: center;
     width: min(380px, calc(100vw - 32px)); background: rgba(18, 20, 26, 0.92); padding: 16px 18px; border-radius: 16px; border: 1px solid rgba(255, 255, 255, 0.14); z-index: 3;
@@ -197,8 +201,10 @@
     <div class="pic-row"><span>Their camera</span><button id="theirOut" title="Zoom their camera out">−</button><span class="level" id="theirZoom">1×</span><button id="theirIn" title="Zoom their camera in (they're asked first, each call)">+</button></div>
     <div class="pic-row"><span>Your camera</span><button id="mineOut" title="Zoom your camera out">−</button><span class="level" id="mineZoom">1×</span><button id="mineIn" title="Zoom your camera in: they see it closer">+</button></div>
     <div class="pic-row"><span>Their picture</span><button id="theirSharp" aria-pressed="false" title="Their picture keeps its detail when the connection's slow (fewer pictures a second)">Sharp</button><button id="theirSmooth" aria-pressed="false" title="Their picture keeps moving smoothly when the connection's slow (less detail)">Smooth</button></div>
+    <div class="pic-row rate"><span>Bitrate</span><input type="range" id="theirRate" min="0.5" max="10" step="0.5" value="6" aria-label="Their picture's bitrate at most, in Mb/s" /><span class="rate-text" id="theirRateText">—</span><button id="theirRateAuto" aria-pressed="false" title="Their picture's bitrate as Sharp or Smooth has it">Automatic</button></div>
     <div class="pic-row"><span>Your picture</span><button id="mineSharp" aria-pressed="false" title="Your picture keeps its detail when the connection's slow (fewer pictures a second)">Sharp</button><button id="mineSmooth" aria-pressed="false" title="Your picture keeps moving smoothly when the connection's slow (less detail)">Smooth</button></div>
-    <div class="sub">Pinch, scroll or double-tap on their picture to zoom what you see (only on your screen). Zooming a camera zooms the picture it sends, sharper than zooming what you see; zooming theirs asks them first. Sharp keeps a picture's detail when the connection is slow, with fewer pictures a second; Smooth keeps it moving, with less detail.</div>
+    <div class="pic-row rate"><span>Bitrate</span><input type="range" id="mineRate" min="0.5" max="10" step="0.5" value="6" aria-label="Your picture's bitrate at most, in Mb/s" /><span class="rate-text" id="mineRateText">—</span><button id="mineRateAuto" aria-pressed="false" title="Your picture's bitrate as Sharp or Smooth has it">Automatic</button></div>
+    <div class="sub">Pinch, scroll or double-tap on their picture to zoom what you see (only on your screen). Zooming a camera zooms the picture it sends, sharper than zooming what you see; zooming theirs asks them first. Sharp keeps a picture's detail when the connection is slow, with fewer pictures a second; Smooth keeps it moving, with less detail. Bitrate: the most a picture may use, in Mb/s (Automatic: 6 on Sharp, 4 on Smooth; lower saves data); below that the connection decides, and "now" is what's coming through.</div>
   </div>
   <div class="bar">
     <span id="callTime">0:00</span>

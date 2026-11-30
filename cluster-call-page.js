@@ -230,6 +230,19 @@
     }
   })();
   let sendMode = sendPref;
+  // Each picture's bitrate at most, in Mb/s (the user, 2026-11-30: "is there a way to change the bitrate to adjust
+  // quality?", a slider for each picture, 0.5 to 10, with Automatic): null is Automatic (Sharp's or Smooth's own most).
+  // Yours remembered on this device; the other side's ask for yours, that call only.
+  const RATE_MIN = 0.5, RATE_MAX = 10;
+  const cleanRate = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Math.max(RATE_MIN, Math.min(RATE_MAX, Math.round(Number(v) * 2) / 2)));
+  let ratePref = (() => {
+    try {
+      return cleanRate(localStorage.getItem("clusterCall.rate"));
+    } catch {
+      return null;
+    }
+  })();
+  let sendRate = ratePref;
   const mine = { level: 1, by: "", crop: null };
   const view = { s: 1, x: 0, y: 0 };
 
@@ -869,6 +882,7 @@
         if (m.type === "zoom") zoomAsked(c, m.level);
         if (m.type === "zoom-reply") zoomReplied(c, !!m.ok);
         if (m.type === "send-mode" && call === c) setSendMode(m.mode, false);
+        if (m.type === "send-rate" && call === c) setSendRate(m.rate, false);
         // (hung up there: said over the call itself too, for when the other way doesn't get through)
         if (m.type === "hangup" && call === c) end(`${c.peer.name} hung up.`);
       } catch {}
@@ -878,7 +892,8 @@
 
   function showRemoteState(c, s) {
     c.remoteState = { muted: !!s.muted, camera: s.camera !== false, ...(typeof s.zoom === "number" && Number.isFinite(s.zoom) ? { zoom: s.zoom } : {}),
-      ...(s.send === "sharp" || s.send === "smooth" ? { send: s.send } : {}) };
+      ...(s.send === "sharp" || s.send === "smooth" ? { send: s.send } : {}),
+      ...(typeof s.cap === "number" && Number.isFinite(s.cap) ? { cap: s.cap, rate: cleanRate(s.rate) } : {}) };
     $("remoteState").textContent = [c.remoteState.muted ? "🔇 muted" : "", c.remoteState.camera ? "" : "camera off", c.remoteState.zoom > 1 ? `camera zoomed ${level(c.remoteState.zoom)}` : ""]
       .filter(Boolean).join(" · ");
     if (c === call) showPic();
@@ -886,7 +901,7 @@
 
   function tellState() {
     if (!call) return;
-    const s = { type: "state", muted, camera: !cameraOff, zoom: mine.level, send: sendMode };
+    const s = { type: "state", muted, camera: !cameraOff, zoom: mine.level, send: sendMode, rate: sendRate, cap: rateCap() };
     if (call.dc && call.dc.readyState === "open") call.dc.send(JSON.stringify(s));
   }
 
@@ -1130,6 +1145,7 @@
     mine.level = 1;
     mine.by = "";
     sendMode = sendPref;
+    sendRate = ratePref;
     resetView();
     $("self").srcObject = local;
     $("remoteName").textContent = c.peer.name;
@@ -1419,7 +1435,7 @@
       const p = sender.getParameters();
       if (!p.encodings || !p.encodings.length) return;
       for (const e of p.encodings) {
-        e.maxBitrate = MAX_BITRATE[sendMode];
+        e.maxBitrate = sendRate ? Math.round(sendRate * 1e6) : MAX_BITRATE[sendMode];
         if (all) Object.assign(e, { priority: "high", networkPriority: "high" });
       }
       if (all) p.degradationPreference = sharp ? "maintain-resolution" : "maintain-framerate";
@@ -1450,6 +1466,60 @@
   function askTheirMode(mode) {
     if (call && call.dc && call.dc.readyState === "open") call.dc.send(JSON.stringify({ type: "send-mode", mode }));
   }
+  // Your picture's bitrate at most (Mb/s; null: Automatic), as you set it or as the other side asked for it; theirs asked
+  // of them. Below it, the connection's own estimate decides.
+  const rateCap = () => sendRate || MAX_BITRATE[sendMode] / 1e6;
+  function setSendRate(rate, yours = true) {
+    sendRate = cleanRate(rate);
+    if (yours) {
+      ratePref = sendRate;
+      try {
+        if (sendRate) localStorage.setItem("clusterCall.rate", String(sendRate));
+        else localStorage.removeItem("clusterCall.rate");
+      } catch {}
+    }
+    applySendMode();
+    tellState();
+    showPic();
+  }
+  function askTheirRate(rate) {
+    if (call && call.dc && call.dc.readyState === "open") call.dc.send(JSON.stringify({ type: "send-rate", rate: cleanRate(rate) }));
+  }
+  // What's coming through each way just now (Mb/s), while the panel's open: from the connection's own counts.
+  const flow = { at: 0, sent: 0, got: 0, out: null, in: null, timer: 0 };
+  async function measureFlow() {
+    if (!call || !call.pc) return;
+    let sent = 0, got = 0;
+    try {
+      (await call.pc.getStats()).forEach((r) => {
+        if (r.kind !== "video") return;
+        if (r.type === "outbound-rtp") sent += r.bytesSent || 0;
+        if (r.type === "inbound-rtp") got += r.bytesReceived || 0;
+      });
+    } catch {
+      return;
+    }
+    const now = performance.now(), dt = (now - flow.at) / 1000;
+    if (flow.at && dt > 0.2) {
+      flow.out = Math.max(0, ((sent - flow.sent) * 8) / dt / 1e6);
+      flow.in = Math.max(0, ((got - flow.got) * 8) / dt / 1e6);
+    }
+    Object.assign(flow, { at: now, sent, got });
+    showPic();
+  }
+  function watchFlow(on) {
+    clearInterval(flow.timer);
+    Object.assign(flow, { at: 0, sent: 0, got: 0, out: null, in: null, timer: 0 });
+    if (on) {
+      measureFlow();
+      flow.timer = setInterval(measureFlow, 1000);
+    }
+  }
+  const mbps = (v) => `${v >= 10 ? Math.round(v) : Math.round(v * 10) / 10}`;
+  // A slider's own text: its most (Automatic: Sharp's or Smooth's), and what's coming through now.
+  const rateText = (rate, cap, now) => `${rate ? `${mbps(rate)} Mb/s` : `Automatic (${mbps(cap)})`}${typeof now === "number" ? ` · now ${mbps(now)}` : ""}`;
+  // (a slider being moved isn't set back meanwhile)
+  const sliding = new Set();
 
   // Your camera's zoom, as the call sends it: the camera's own zoom where it has one (an iPhone's), else its picture's
   // middle part cut out here and sent in place of the whole (the camera asked for a bigger picture meanwhile, so the part
@@ -1597,9 +1667,22 @@
     $("mineIn").disabled = mine.level >= ZOOM_MAX;
     press("mineSharp", sendMode === "sharp");
     press("mineSmooth", sendMode === "smooth");
+    const theirRate = typeof r.cap === "number";
+    $("theirRate").disabled = $("theirRateAuto").disabled = !theirRate;
+    if (!sliding.has("theirRate")) {
+      $("theirRate").value = theirRate ? r.rate || r.cap : 6;
+      $("theirRateText").textContent = theirRate ? rateText(r.rate, r.cap, flow.in) : "—";
+    }
+    press("theirRateAuto", theirRate && !r.rate);
+    if (!sliding.has("mineRate")) {
+      $("mineRate").value = rateCap();
+      $("mineRateText").textContent = rateText(sendRate, rateCap(), flow.out);
+    }
+    press("mineRateAuto", !sendRate);
   }
   function togglePic(open = $("picPanel").hidden) {
     $("picPanel").hidden = !open;
+    watchFlow(open && !!call);
     $("picBtn").setAttribute("aria-expanded", String(open));
     $("picBtn").classList.toggle("on", open);
     showPic();
@@ -1706,6 +1789,20 @@
     $("mineSmooth").addEventListener("click", () => setSendMode("smooth"));
     $("theirSharp").addEventListener("click", () => askTheirMode("sharp"));
     $("theirSmooth").addEventListener("click", () => askTheirMode("smooth"));
+    // (each picture's bitrate: its text follows the slider as it's moved, and it's set once let go)
+    for (const [id, set] of [["mineRate", (v) => setSendRate(v)], ["theirRate", (v) => askTheirRate(v)]]) {
+      const el = $(id), text = $(id + "Text");
+      el.addEventListener("input", () => {
+        sliding.add(id);
+        text.textContent = `${mbps(cleanRate(el.value))} Mb/s`;
+      });
+      el.addEventListener("change", () => {
+        sliding.delete(id);
+        set(el.value);
+      });
+    }
+    $("mineRateAuto").addEventListener("click", () => setSendRate(null));
+    $("theirRateAuto").addEventListener("click", () => askTheirRate(null));
     $("zoomAllow").addEventListener("click", () => zoomAnswer(true));
     $("zoomDeny").addEventListener("click", () => zoomAnswer(false));
     $("viewZoom").addEventListener("click", resetView);
@@ -1977,7 +2074,7 @@
       const sender = call && call.pc ? videoSender(call.pc) : null;
       if (!sender) return null;
       const p = sender.getParameters(), e = (p.encodings || [])[0] || {};
-      return { mode: sendMode, pref: sendPref, degradation: p.degradationPreference || null, maxBitrate: e.maxBitrate || null, hint: sender.track ? sender.track.contentHint : null,
+      return { mode: sendMode, pref: sendPref, rate: sendRate, ratePref, degradation: p.degradationPreference || null, maxBitrate: e.maxBitrate || null, hint: sender.track ? sender.track.contentHint : null,
         cut: !!(mine.crop && sender.track === mine.crop.out) };
     },
     debug() {
