@@ -925,7 +925,8 @@ async function checkTrackerPages() {
     await js('document.getElementById("clusterLink").click(); true');
     out.clusterOpened = await landed;
     await sleep(2000);
-    out.cluster = await js(`({ at: location.pathname + location.search, back: ${back}, callTab: !document.getElementById("tabCall").hidden, title: document.querySelector("main > header h1").textContent })`);
+    out.cluster = await js(`({ at: location.pathname + location.search, back: ${back}, callTab: !document.getElementById("tabCall").hidden, title: document.querySelector("main > header h1").textContent,
+      tracker: !document.getElementById("handTrackerLink").hidden })`);
     landed = lands("index.html");
     await js('document.querySelector("a.back-link").click(); true');
     out.clusterBack = await landed;
@@ -937,11 +938,11 @@ async function checkTrackerPages() {
   out.errors = errors;
   const l = out.links || {}, c = out.call || {}, k = out.cluster || {};
   const tracker = { href: "index.html", text: "← Back to tracker" };
-  check("Hand Tracker (Android): Cluster Call and Cluster at the top open in place (as the Recording Converter does), each with a way back to the tracker; Cluster there without a Call tab of its own (Hand Tracker's Cluster Call is beside it)",
+  check("Hand Tracker (Android): Cluster Call and Cluster at the top open in place (as the Recording Converter does), each with a way back to the tracker; Cluster there without a Call tab of its own (Hand Tracker's Cluster Call is beside it), nor a Hand Tracker ↗",
     !out.error && l.call && l.call.shown && l.call.target === null && l.call.href === "cluster-call.html?in=hand-tracker" && l.call.text === "Cluster Call" &&
       l.cluster && l.cluster.shown && l.cluster.target === null && l.cluster.href === "cluster.html?in=hand-tracker" && l.cluster.text === "Cluster" &&
       out.callOpened && c.at === "/cluster-call.html?in=hand-tracker" && JSON.stringify(c.back) === JSON.stringify(tracker) && c.mode === "idle" && c.me === "This device: Phone" && !c.elsewhere && out.callBack &&
-      out.clusterOpened && k.at === "/cluster.html?in=hand-tracker" && JSON.stringify(k.back) === JSON.stringify(tracker) && !k.callTab && k.title === "Cluster" && out.clusterBack &&
+      out.clusterOpened && k.at === "/cluster.html?in=hand-tracker" && JSON.stringify(k.back) === JSON.stringify(tracker) && !k.callTab && k.title === "Cluster" && k.tracker === false && out.clusterBack &&
       !errors.length,
     JSON.stringify(out));
 }

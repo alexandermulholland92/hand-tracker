@@ -438,7 +438,10 @@ app.whenReady().then(() => {
   if (!app.isPackaged) return;
   try {
     const seen = readSeen();
-    seen[APP.kind] = { version: app.getVersion(), at: new Date().toISOString() };
+    // (and where it is on Windows, a single file run where it's saved: Cluster's Hand Tracker ↗ starts it from there.
+    // A portable copy runs from a folder of its own while it's open: PORTABLE_EXECUTABLE_FILE is the file itself.)
+    const exe = process.platform === "win32" ? process.env.PORTABLE_EXECUTABLE_FILE || process.execPath : undefined;
+    seen[APP.kind] = { version: app.getVersion(), at: new Date().toISOString(), ...(exe ? { exe } : {}) };
     fs.mkdirSync(path.dirname(seenFile()), { recursive: true });
     fs.writeFileSync(seenFile(), JSON.stringify(seen, null, 1));
   } catch {}
@@ -469,6 +472,53 @@ async function ourApps() {
   return OUR_APPS.map((a) => ({ kind: a.kind, name: a.name, here: a.kind in here, version: here[a.kind] || "", file: fileOf(a), url: RELEASE + fileOf(a) }));
 }
 
+// One of the apps started, or brought up where it's open (each is one of a kind: it shows its window), as Cluster's
+// "Hand Tracker ↗" does (the user, 2026-11-30: "Have cluster include a hand tracker page"; on computers "Open the Hand
+// Tracker app", with its own settings) -> { opened } | { missing } (not on this computer, or not where Cluster can find
+// it: Cluster offers its download) | { error }. Where: macOS by its ID; Linux its .deb's program; Windows the file it
+// was last opened from (seen.json), else the newest copy saved in Downloads, on the desktop or beside this app.
+// (HT_CLUSTER_OPEN_APP_SIM, the checks: each asked for written in that file instead, HT_CLUSTER_OPEN_APP_MISSING=1 not here)
+async function openOurApp(kind) {
+  const a = OUR_APPS.find((x) => x.kind === kind);
+  if (!a) return { error: "Which app?" };
+  const { execFile, spawn } = require("child_process");
+  if (process.env.HT_CLUSTER_OPEN_APP_SIM) {
+    fs.appendFileSync(process.env.HT_CLUSTER_OPEN_APP_SIM, `${kind}\n`);
+    return process.env.HT_CLUSTER_OPEN_APP_MISSING === "1" ? { missing: true } : { opened: true };
+  }
+  const start = (file) => new Promise((resolve) => {
+    try {
+      const p = spawn(file, [], { detached: true, stdio: "ignore", cwd: path.dirname(file) });
+      p.once("error", (err) => resolve({ error: err.message }));
+      p.once("spawn", () => {
+        p.unref();
+        resolve({ opened: true });
+      });
+    } catch (err) {
+      resolve({ error: err.message });
+    }
+  });
+  if (process.platform === "darwin") {
+    return new Promise((resolve) => execFile("open", ["-b", APPS[kind].id], { timeout: 20000 }, (err) => resolve(err ? { missing: true } : { opened: true })));
+  }
+  if (process.platform === "linux") {
+    const listed = await new Promise((resolve) => execFile("dpkg", ["-L", a.deb], { timeout: 15000 }, (_err, out) => resolve(String(out || ""))));
+    const exe = listed.split("\n").map((l) => l.trim()).find((l) => /^\/opt\/[^/]+\/[^/]+$/.test(l) && path.basename(l) === APPS[kind].slug); // (/opt/Hand Tracker/hand-tracker)
+    return exe && fs.existsSync(exe) ? start(exe) : { missing: true };
+  }
+  const seen = readSeen()[kind] || {};
+  const named = new RegExp(`^${a.file}-[0-9.]+-portable\\.exe$`, "i");
+  const found = [];
+  for (const dir of [process.env.PORTABLE_EXECUTABLE_DIR, app.getPath("downloads"), app.getPath("desktop")]) {
+    try {
+      for (const f of dir ? fs.readdirSync(dir) : []) if (named.test(f)) found.push(path.join(dir, f));
+    } catch {}
+  }
+  const newest = found.map((f) => ({ f, t: fs.statSync(f).mtimeMs })).sort((x, y) => y.t - x.t).map((x) => x.f);
+  const exe = [seen.exe, ...newest].find((f) => f && /\.exe$/i.test(f) && fs.existsSync(f));
+  return exe ? start(exe) : { missing: true };
+}
+
 // ---------- Cluster (its own app): the Pis running Cluster's service (cluster.js) ----------
 // Hand Tracker opens it too, in a window of its own (the user, 2026-11-29: "have a cluster section there as well", at
 // the top beside Recording Converter and Remote Recording): the same list of devices as Cluster's, from its file.
@@ -488,6 +538,8 @@ if (APP.kind === "cluster" || APP.kind === "full") {
     shell.openExternal(String(url));
     return true;
   });
+  // (Hand Tracker ↗ at the top of Cluster's page: the Hand Tracker app started, or brought up)
+  handle("cluster:open-app", (_e, kind) => openOurApp(String(kind || "")));
   // Jobs: files from this computer (only ones picked here are sent), and a job's results saved here.
   const picked = new Set();
   const pick = async (event, options) => {

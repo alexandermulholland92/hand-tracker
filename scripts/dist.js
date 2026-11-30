@@ -49,7 +49,9 @@ const APPS = {
   cluster: {
     name: "Cluster", id: "com.handtracker.cluster", slug: "hand-tracker-cluster", file: "Cluster",
     synopsis: "Your Raspberry Pis in one place: their health, camera rigs and updates",
-    camera: "Cluster doesn't use the camera.",
+    // (its Call tab: all of Cluster Call, 2026-11-29; as on the iPhone, scripts/ios-variant.js)
+    camera: "Cluster's Call tab sends your camera's picture to the device you're calling.",
+    microphone: "Cluster's Call tab sends your voice to the device you're calling.",
     rules: [], // (no cameras, no hand mouse)
   },
   clustercall: {

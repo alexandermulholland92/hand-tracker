@@ -210,17 +210,43 @@ public class ClusterPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "request", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "save", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "installedApps", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openApp", returnType: CAPPluginReturnPromise),
     ]
+    static let KINDS = ["full", "mouse", "remote", "converter", "cluster", "clustercall"]
 
     // Which of the project's apps are on this iPhone: each answers to its own link name (handtracker-<kind>: scripts/
     // ios-variant.js), which iOS lets Cluster ask about (its LSApplicationQueriesSchemes). -> { apps: { kind: true|false } }
     @objc func installedApps(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             var apps: [String: Bool] = [:]
-            for kind in ["full", "mouse", "remote", "converter", "cluster", "clustercall"] {
+            for kind in ClusterPlugin.KINDS {
                 if let url = URL(string: "handtracker-\(kind)://") { apps[kind] = UIApplication.shared.canOpenURL(url) }
             }
             call.resolve(["apps": apps])
+        }
+    }
+
+    // One of them opened, by its link name (cluster.js: Hand Tracker ↗ at the top of Cluster's page; the user,
+    // 2026-11-30: "Have cluster include a hand tracker page") -> { opened }; opened false: not on this iPhone (the page
+    // shows its download then)
+    @objc func openApp(_ call: CAPPluginCall) {
+        let kind = call.getString("kind") ?? ""
+        guard ClusterPlugin.KINDS.contains(kind), let url = URL(string: "handtracker-\(kind)://") else {
+            call.reject("Which app?")
+            return
+        }
+        DispatchQueue.main.async {
+            guard UIApplication.shared.canOpenURL(url) else {
+                call.resolve(["opened": false])
+                return
+            }
+            UIApplication.shared.open(url, options: [:]) { done in
+                if done {
+                    call.resolve(["opened": true])
+                } else {
+                    call.resolve(["opened": false, "error": "iOS didn't open it."])
+                }
+            }
         }
     }
 

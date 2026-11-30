@@ -16,7 +16,8 @@
  * newer build's notice, the list, Update all, Install; the iPhone's notice only); in a browser, the
  * page as a Pi serves it (a second Pi asked through it, a job from a file picked there, its results
  * saved from a one-time link, another site's page refused); a Pi that stops answering faded, with
- * Forget. The service's own checks: cluster/test_cluster.py.
+ * Forget; Hand Tracker ↗ at the top (the app started on a computer or phone, or offered where it's missing; a
+ * browser's opens its page). The service's own checks: cluster/test_cluster.py.
  */
 const { app, BrowserWindow } = require("electron");
 const { spawn, spawnSync } = require("child_process");
@@ -236,6 +237,42 @@ app.whenReady().then(async () => {
         && a.url.startsWith("https://github.com/alexandermulholland92/hand-tracker/releases/download/latest-build/")) && /This computer's apps/.test(mine.btn) && /not on this computer/.test(mine.box),
       mine);
     await js(`document.getElementById("phoneAppsBox").hidden = true; true`);
+    // Hand Tracker ↗ at the top (the user, 2026-11-30: "Have cluster include a hand tracker page"; on a computer "Open the
+    // Hand Tracker app"): the app started or brought up (here written down instead: HT_CLUSTER_OPEN_APP_SIM), or, not on
+    // this computer, its download offered (the browser's download stood in for)
+    const openLog = path.join(tmp, "open-app.txt");
+    process.env.HT_CLUSTER_OPEN_APP_SIM = openLog;
+    const htLink = await js("(() => { const l = document.getElementById('handTrackerLink'); return !!l && !l.hidden && l.offsetParent !== null && { text: l.textContent, target: l.getAttribute('target') }; })()");
+    await js("document.getElementById('handTrackerLink').click(); null");
+    const htOpened = await until(async () => fs.existsSync(openLog) && fs.readFileSync(openLog, "utf8") === "full\n" && /Opening Hand Tracker/.test(await js("document.getElementById('message').textContent")));
+    check("Hand Tracker ↗ at the top: the Hand Tracker app started on this computer (or brought up)", !!htLink && htLink.text === "Hand Tracker ↗" && htLink.target === null && !!htOpened,
+      { htLink, asked: fs.existsSync(openLog) && fs.readFileSync(openLog, "utf8"), said: await js("document.getElementById('message').textContent") });
+    {
+      const { shell } = require("electron");
+      const realOpen = shell.openExternal;
+      const gotten = [];
+      shell.openExternal = async (u) => void gotten.push(u);
+      process.env.HT_CLUSTER_OPEN_APP_MISSING = "1";
+      try {
+        await js("window.__asked = []; window.confirm = (q) => (window.__asked.push(q), true); document.getElementById('handTrackerLink').click(); null");
+        const offered = await until(async () => gotten.length && /Downloading Hand Tracker/.test(await js("document.getElementById('message').textContent")) && js("window.__asked"));
+        check("...not on this computer: its download offered, this system's file from the Latest build",
+          !!offered && /Hand Tracker isn't on this computer yet\. Download it/.test(offered[0]) && gotten.length === 1 && fileRe.test(gotten[0]) && /\/latest-build\/(HandTracker-|hand-tracker_)/.test(gotten[0]), { offered, gotten });
+      } finally {
+        shell.openExternal = realOpen;
+        delete process.env.HT_CLUSTER_OPEN_APP_MISSING;
+        delete process.env.HT_CLUSTER_OPEN_APP_SIM;
+        await js("window.confirm = () => true; null");
+      }
+    }
+    // (Hand Tracker's own Cluster window, ?in=hand-tracker: no Hand Tracker ↗, it's there already)
+    {
+      const inTracker = new BrowserWindow({ show: false, webPreferences: { preload: path.join(ROOT, "electron", "preload.js"), contextIsolation: true, sandbox: true } });
+      await inTracker.loadURL("app://hand-tracker/cluster.html?in=hand-tracker");
+      const hiddenThere = await until(() => inTracker.webContents.executeJavaScript("document.readyState === 'complete' && document.getElementById('handTrackerLink').hidden", true));
+      check("...and none on Hand Tracker's own Cluster page (opened from it)", !!hiddenThere);
+      inTracker.destroy();
+    }
 
     // ⚙: a module turned off; another's setting changed
     await js("[...document.querySelectorAll('#pis button')].find((b) => b.textContent === '⚙').click(); null");
@@ -587,6 +624,25 @@ app.whenReady().then(async () => {
     check("Install: an app not on this phone put on it", !!installedOne, (await installs()) + " | " + (await appList()));
     check("...and with nothing older left, no notice", await until(() => hjs("document.getElementById('appNotice').hidden && document.getElementById('phoneAppsBtn').textContent === \"This phone's apps\"")));
     handset.destroy();
+    // Hand Tracker ↗ on Android (the user's answer: "The Hand Tracker app"): not on this phone, Cluster offers it and
+    // installs it from the latest build, as Install does; there, Hand Tracker ↗ starts it (AppUpdates.launch)
+    process.env.FAKE_APPS = JSON.stringify([{ pkg: "com.handtracker.app", name: "Hand Tracker", installed: false },
+      { pkg: "com.handtracker.cluster", name: "Cluster", installed: true, commit: NEW, updated: Date.now(), self: true, ours: true }]);
+    const droid = new BrowserWindow({ show: false, width: 400, height: 860, webPreferences: { preload: path.join(__dirname, "fake-cluster-plugin.js"), contextIsolation: false, sandbox: false } });
+    await droid.loadURL("app://hand-tracker/cluster.html");
+    const djs = (code) => droid.webContents.executeJavaScript(code, true);
+    await djs("window.__asked = []; window.confirm = (q) => (window.__asked.push(q), true); null");
+    await until(() => djs("!document.getElementById('handTrackerLink').hidden"));
+    await djs("document.getElementById('handTrackerLink').click(); null");
+    const putOn = await until(async () => JSON.stringify(await djs("window.__appInstalls")) === JSON.stringify([["com.handtracker.app"]]) &&
+      djs("({ launched: window.__appLaunches, asked: window.__asked, said: document.getElementById('message').textContent })"));
+    check("On Android, Hand Tracker ↗ with Hand Tracker not on the phone: Cluster offers it and installs it from the latest build",
+      !!putOn && putOn.launched.join() === "com.handtracker.app" && /^Hand Tracker isn't on this phone yet\. Install it \(build bbbbbbb/.test(putOn.asked[0] || ""), putOn || (await djs("JSON.stringify([window.__appLaunches, window.__asked, document.getElementById('message').textContent])")));
+    await until(() => djs("/Hand Tracker: updated to build bbbbbbb/.test(document.getElementById('message').textContent)")); // (put on)
+    await djs("window.__appLaunches = []; document.getElementById('handTrackerLink').click(); null");
+    const droidOpened = await until(() => djs("window.__appLaunches.join() === 'com.handtracker.app' && /Opening Hand Tracker/.test(document.getElementById('message').textContent)"));
+    check("...and once it's there, Hand Tracker ↗ starts it", !!droidOpened, await djs("JSON.stringify([window.__appLaunches, document.getElementById('message').textContent])"));
+    droid.destroy();
 
     // The iPhone app: only a notice that a newer build (with the iPhone app in it) is out, as GitHub says
     // (here a stand-in for api.github.com); installing stays with AltServer
@@ -610,10 +666,28 @@ app.whenReady().then(async () => {
       await ijs("document.querySelector('#appNotice button').click(); null");
       check("...gone once seen, until the next build", !!(await until(() => ijs("document.getElementById('appNotice').hidden"))));
       iphone.destroy();
+      // Hand Tracker ↗ on an iPhone: opened by its link name (handtracker-full); not on this iPhone, its download shown,
+      // to put on with AltStore as before (an iPhone app can't put another on)
+      process.env.FAKE_IPHONE_APPS = JSON.stringify({ full: false, cluster: true });
+      const iphone2 = new BrowserWindow({ show: false, width: 400, height: 860, webPreferences: { preload: path.join(__dirname, "fake-cluster-plugin.js"), contextIsolation: false, sandbox: false } });
+      await iphone2.loadURL("app://hand-tracker/cluster.html");
+      const i2 = (code) => iphone2.webContents.executeJavaScript(code, true);
+      await until(() => i2("!document.getElementById('handTrackerLink').hidden"));
+      await i2("document.getElementById('handTrackerLink').click(); null");
+      const iOffered = await until(async () => /Hand Tracker isn't on this iPhone yet/.test(await i2("document.getElementById('message').textContent")) && !(await i2("document.getElementById('phoneAppsBox').hidden")) &&
+        i2("({ opens: window.__appOpens, box: document.getElementById('phoneAppsBox').innerText, links: [...document.querySelectorAll('#phoneAppsBox a')].map((a) => a.href) })"));
+      check("On an iPhone, Hand Tracker ↗ with Hand Tracker not there: its download shown (its .ipa, to put on with AltStore)",
+        !!iOffered && iOffered.opens.join() === "full" && /Hand Tracker — not on this iPhone · HandTracker-1\.\d+\.\d+-ios-unsigned\.ipa/.test(iOffered.box) &&
+        iOffered.links.some((h) => /\/latest-build\/HandTracker-1\.\d+\.\d+-ios-unsigned\.ipa$/.test(h)), iOffered || (await i2("document.getElementById('message').textContent")));
+      await i2("window.__iphoneApps.full = true; window.__appOpens = []; document.getElementById('handTrackerLink').click(); null");
+      const iOpened = await until(() => i2("window.__appOpens.join() === 'full' && /Opening Hand Tracker/.test(document.getElementById('message').textContent)"));
+      check("...and there, Hand Tracker ↗ opens it", !!iOpened, await i2("JSON.stringify([window.__appOpens, document.getElementById('message').textContent])"));
+      iphone2.destroy();
     } finally {
       session.defaultSession.protocol.unhandle("https");
       delete process.env.FAKE_PLATFORM;
       delete process.env.FAKE_BUILD_COMMIT;
+      delete process.env.FAKE_IPHONE_APPS;
     }
 
     // In a browser: the page as a Pi serves it itself (http://<the Pi>:47830/), with the other Pi asked through
@@ -664,6 +738,8 @@ app.whenReady().then(async () => {
       check("In a browser: the page a Pi serves lists that Pi, and the other one through it", !!both, await browserText());
       const through = await bjs("document.getElementById('buildInfo').textContent");
       check("...saying which Pi it came through", through === "through alpha", through);
+      const bLink = await bjs("(() => { const l = document.getElementById('handTrackerLink'); return !!l && !l.hidden && l.href + ' ' + l.target; })()");
+      check("...and Hand Tracker ↗ opens hand-tracker.com's Hand Tracker (the page a Pi serves has only Cluster's files)", bLink === "https://hand-tracker.com/ _blank", bLink);
       const card = (name) => `[...document.querySelectorAll('#pis .card')].find((c) => c.querySelector('.name').textContent === ${JSON.stringify(name)})`;
       await bjs(`${card("beta")}.querySelector('.top button').click(); null`);
       await until(() => bjs(`!!${card("beta")}.querySelector('.settings')`));
@@ -738,6 +814,8 @@ app.whenReady().then(async () => {
           return /alpha/.test(t) && /beta/.test(t) && (t.match(/CPU/g) || []).length >= 2 && t;
         }, 30000);
         check("The Cluster page on hand-tracker.com lists alpha and beta through alpha's HTTPS address", !!listedThere, await siteText());
+        const sLink = await sjs("(() => { const l = document.getElementById('handTrackerLink'); return !!l && !l.hidden && l.getAttribute('href') + ' ' + l.target; })()");
+        check("...with Hand Tracker ↗ at the top, opening the site's Hand Tracker page", sLink === "index.html _blank", sLink);
         await sjs(`${card("beta")}.querySelector('.top button').click(); null`);
         await until(() => sjs(`!!${card("beta")}.querySelector('.settings')`));
         await sjs(`(() => { const s = [...${card("beta")}.querySelectorAll('.settings label')].find((l) => l.textContent.startsWith('Speed')).querySelector('select'); s.value = 'slow'; s.dispatchEvent(new Event('change')); })(); null`);

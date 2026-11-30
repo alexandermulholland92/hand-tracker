@@ -29,6 +29,13 @@ Tailscale, and does everything the app does.
   the root helper from before it, so the service then has its new root helper fetch them for its own
   version (`ht-cluster-root page`).
 
+**Hand Tracker ↗** at the top: on a computer or phone, the Hand Tracker app started there, or brought
+up where it's open (Windows: the file it was last opened from, else the newest copy in Downloads, on
+the desktop or beside Cluster; Linux: its .deb's program; Mac and the phones: by its ID or link name).
+Where it isn't on the device yet, Cluster offers it: a computer's download, Android's install from
+the latest build, an iPhone's download to put on with AltStore. In a browser it opens the website's
+Hand Tracker page. Hand Tracker's own Cluster page has none.
+
 **This phone's apps** (phones only), from GitHub's **Latest build**, the release the Pis update from:
 - **Android:** Cluster and this phone's other Hand Tracker apps (Hand Tracker, Hand Mouse, Remote
   Recording, Recording Converter) update by themselves.

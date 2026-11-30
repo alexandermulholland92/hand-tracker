@@ -521,6 +521,8 @@ contextBridge.exposeInMainWorld("desktop", {
     // This computer's apps -> [{ kind, name, here, version, file, url }]; getApp(url): that one downloaded by the browser.
     apps: () => ipcRenderer.invoke("cluster:apps"),
     getApp: (url) => ipcRenderer.invoke("cluster:get-app", url),
+    // openApp(kind): that app started on this computer, or brought up -> { opened } | { missing } | { error }
+    openApp: (kind) => ipcRenderer.invoke("cluster:open-app", kind),
     // Jobs: files (or a model) picked on this computer -> [{ path, name, size }]; a folder to save
     // results in; upload({ target, job, files }) and download({ target, job, dir }), each telling
     // onProgress(cb) how it's going.

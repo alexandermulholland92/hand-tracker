@@ -24,6 +24,12 @@
   header { display: flex; align-items: center; gap: 10px 12px; margin-bottom: 14px; flex-wrap: wrap; }
   h1 { font-size: 19px; font-weight: 650; letter-spacing: -0.01em; margin: 0; color: var(--text-strong); }
   #buildInfo { font-size: 11px; color: var(--text-faint); white-space: nowrap; flex: 1; }
+  /* Hand Tracker at the top, as Hand Tracker's own links are (index.html) */
+  a.header-link {
+    color: var(--text); font-size: 13px; text-decoration: none; padding: 6px 13px; border-radius: var(--radius-pill);
+    background: var(--surface-2); border: 1px solid var(--border); transition: background 0.15s, border-color 0.15s;
+  }
+  a.header-link:hover { background: var(--surface-3); border-color: var(--accent); }
   /* (colors, corners and hover: theme.css) */
   button, select { font: inherit; font-size: 13px; padding: 6px 12px; }
   button.main { background: var(--accent-bg); border-color: var(--accent); color: var(--accent-fg); box-shadow: var(--glow); }
@@ -154,6 +160,10 @@
   <header>
     <h1>Cluster</h1>
     <span id="buildInfo"></span>
+    <!-- Hand Tracker (the user, 2026-11-30: "Have cluster include a hand tracker page"), as Hand Tracker's own "Cluster ↗":
+         a computer's or phone's Cluster starts the Hand Tracker app there (offered where it's missing), a browser opens
+         its page (cluster.js handTrackerLink) -->
+    <a id="handTrackerLink" class="header-link" href="index.html" target="_blank" rel="noopener">Hand Tracker ↗</a>
     <button id="phoneAppsBtn" hidden title="Cluster and this phone's other Hand Tracker apps: updated or installed from GitHub's newest build">This phone's apps</button>
     <button id="updateAll" title="Every device that's on updates Hand Tracker (a device that's recording waits until it stops)">Update all devices</button>
     <button id="addPi" class="main">Add a device</button>

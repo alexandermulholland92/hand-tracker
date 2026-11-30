@@ -50,6 +50,9 @@
   const VIA_KEY = "cluster.via"; // (on hand-tracker.com: the device it goes through)
   const api = (window.desktop && window.desktop.cluster) || phoneCluster() || browserCluster() || websiteCluster();
   const REFRESH_MS = 4000;
+  // (an app of the project's not on this device, offered by its kind, as This computer's / phone's apps offer it:
+  // desktopApps() and phoneApps() set it; Hand Tracker ↗ asks it, where Hand Tracker isn't here)
+  let offerApp = null;
 
   // ---------- on hand-tracker.com: the same as below, through a device that has Use from hand-tracker.com on ----------
   function viaDevice() {
@@ -1450,6 +1453,44 @@
     back.className = "back-link";
     document.querySelector("main > header").before(back);
   }
+  // Hand Tracker, at the top (the user, 2026-11-30: "Have cluster include a hand tracker page"), as Hand Tracker's own
+  // "Cluster ↗" is: a computer's or phone's Cluster starts the Hand Tracker app there, or brings it up, with its own
+  // settings (their answers: "Open the Hand Tracker app" on computers, "The Hand Tracker app" on phones), and offers it
+  // where it isn't on that device yet; a browser opens its page (hand-tracker.com's: the page a device serves has only
+  // Cluster's files). Not on Hand Tracker's own Cluster page (?in=hand-tracker): it's there already.
+  (() => {
+    const link = $("handTrackerLink");
+    if (!link) return;
+    if (fromTracker) {
+      link.hidden = true;
+      return;
+    }
+    if (servedByDevice) link.href = "https://hand-tracker.com/";
+    const D = window.desktop && window.desktop.cluster;
+    const plugins = (window.Capacitor && window.Capacitor.Plugins) || {};
+    const open = D && D.openApp ? () => D.openApp("full")
+      : plugins.AppUpdates ? () => plugins.AppUpdates.launch({ pkg: "com.handtracker.app" }) // (Android)
+        : plugins.Cluster && inApp ? () => plugins.Cluster.openApp({ kind: "full" }) : null; // (iPhone)
+    if (!open) {
+      link.hidden = inApp; // (an app with no way to open it)
+      return;
+    }
+    link.removeAttribute("target");
+    link.title = "Start Hand Tracker on this device, or bring it up";
+    link.onclick = async (ev) => {
+      ev.preventDefault();
+      let a;
+      try {
+        a = (await open()) || {};
+      } catch (e) {
+        a = { error: (e && e.message) || String(e) };
+      }
+      if (a.opened) say("Opening Hand Tracker…");
+      else if (a.error) say(`Hand Tracker didn't open: ${a.error}`, true);
+      else if (offerApp) offerApp("full");
+      else say("Hand Tracker isn't on this device yet.", true);
+    };
+  })();
   const callsHere = (() => {
     // (opened from Hand Tracker: it has a Cluster Call of its own, a window beside this one, or its page on a phone)
     if (fromTracker) return false;
@@ -1866,6 +1907,13 @@
       for (const a of list) D.getApp(a.url);
       say(`Downloading ${list.map((a) => a.name).join(", ")} in your browser. ${how}`);
     };
+    // (Hand Tracker ↗ where it isn't on this computer, or isn't where Cluster can find it: its download offered)
+    offerApp = async (kind) => {
+      if (!st.looked) await look();
+      const a = st.apps.find((x) => x.kind === kind);
+      if (!a) return say(st.error || "Couldn't see this computer's apps.", true);
+      if (confirm(`${a.here ? `Cluster couldn't find ${a.name} on this computer` : `${a.name} isn't on this computer yet`}. Download it (${a.file}, from the latest build)?`)) get([a]);
+    };
     function show() {
       const notice = $("appNotice");
       const box = $("phoneAppsBox");
@@ -2013,7 +2061,8 @@
       show();
     }
 
-    async function update(pkgs) {
+    // (ask: the question asked first, in place of the usual one)
+    async function update(pkgs, ask = "") {
       if (st.busy || !pkgs.length) return;
       if (!st.canInstall) {
         say("Cluster needs Android's OK to install apps first: Allow, under This phone's apps.", true);
@@ -2027,7 +2076,7 @@
         return;
       }
       const fresh = pkgs.every((p) => !(st.apps.find((a) => a.pkg === p) || {}).installed); // (none here yet: put on)
-      if (!confirm(`${fresh ? "Install" : "Update"} ${names(pkgs)}${fresh ? ` (${build()})` : ` to ${build()}`}? Android may ask before each.${self ? " Cluster updates itself last and closes then: open it again afterwards." : ""}`)) return;
+      if (!confirm(ask || `${fresh ? "Install" : "Update"} ${names(pkgs)}${fresh ? ` (${build()})` : ` to ${build()}`}? Android may ask before each.${self ? " Cluster updates itself last and closes then: open it again afterwards." : ""}`)) return;
       st.busy = true;
       for (const p of pkgs) st.line[p] = { text: "Waiting its turn…" };
       show();
@@ -2181,6 +2230,26 @@
       ].filter(Boolean));
     }
 
+    // (Hand Tracker ↗ where it isn't on this phone: Android installs it from the latest build, as Install does here; an
+    // iPhone can't put an app on, so its list here, with the download, put on with AltStore as before)
+    const PKG = { full: "com.handtracker.app", mouse: "com.handtracker.mouse", remote: "com.handtracker.remote", converter: "com.handtracker.converter",
+      clustercall: "com.handtracker.clustercall" };
+    offerApp = async (kind) => {
+      if (ios) {
+        if (!st.iphone) await look();
+        const a = (st.iphone || []).find((x) => x.kind === kind);
+        $("phoneAppsBox").hidden = false;
+        show();
+        $("phoneAppsBox").scrollIntoView({ block: "nearest" });
+        return say(`${a ? a.name : "That app"} isn't on this iPhone yet: download it below, then put it on with AltStore, as before.`);
+      }
+      const pkg = PKG[kind];
+      if (!st.latest) await look();
+      const a = st.apps.find((x) => x.pkg === pkg);
+      if (!a) return say(st.error || "Couldn't see this phone's apps.", true);
+      if (!st.latest || !st.latest.apps[pkg]) return say(st.error || `${a.name} isn't in GitHub's newest build.`, true);
+      update([pkg], `${a.name} isn't on this phone yet. Install it (${build()})? Android may ask first.`);
+    };
     if (U) {
       $("phoneAppsBtn").hidden = false;
       $("phoneAppsBtn").onclick = () => {

@@ -113,6 +113,11 @@ if (process.env.FAKE_APPS && platform === "android") {
       return { done, failed: [] };
     },
     async allowInstalls() {},
+    // (Hand Tracker ↗: an app started, if it's here; recorded in window.__appLaunches)
+    async launch({ pkg }) {
+      (window.__appLaunches = window.__appLaunches || []).push(pkg);
+      return { opened: !!(apps.find((a) => a.pkg === pkg) || {}).installed };
+    },
     async notices() {
       window.__notices++;
       return { granted: true };
@@ -122,6 +127,22 @@ if (process.env.FAKE_APPS && platform === "android") {
       return { remove: () => appListeners.delete(cb) };
     },
   };
+}
+
+// The iPhone app's apps (RemoteLink.swift's ClusterPlugin), when FAKE_IPHONE_APPS is set ({ kind: true|false }, then
+// window.__iphoneApps): which are here, and one opened by its link name (Hand Tracker ↗), recorded in window.__appOpens.
+if (process.env.FAKE_IPHONE_APPS && platform === "ios") {
+  window.__iphoneApps = JSON.parse(process.env.FAKE_IPHONE_APPS);
+  window.__appOpens = [];
+  Object.assign(window.Capacitor.Plugins.Cluster, {
+    async installedApps() {
+      return { apps: { ...window.__iphoneApps } };
+    },
+    async openApp({ kind }) {
+      window.__appOpens.push(kind);
+      return { opened: window.__iphoneApps[kind] === true };
+    },
+  });
 }
 
 // This copy's build, as a GitHub build's page says it (build-web.js's meta), when FAKE_BUILD_COMMIT is set.

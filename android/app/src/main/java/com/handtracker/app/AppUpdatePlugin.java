@@ -34,6 +34,9 @@ import java.util.concurrent.Executors;
  *       refused while the phone records, unless force; "progress" { pkg, name, stage: "download" |
  *       "install" | "done" | "failed" | "asks", got, size, error } as it goes
  *   allowInstalls(): Android's page where Cluster is allowed to install apps
+ *   launch({ pkg }) -> { opened }: one of the apps started, or brought up (cluster.js: Hand Tracker ↗ at the top of
+ *       Cluster's page; the user, 2026-11-30: "Have cluster include a hand tracker page"); opened false: not on
+ *       this phone (the page offers to install it)
  *   notices() -> { granted }: notifications allowed (Android 13 and later ask), for the hourly look's
  * When it opens, the hourly look is scheduled.
  */
@@ -128,6 +131,29 @@ public class AppUpdatePlugin extends Plugin {
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(i);
             call.resolve();
+        } catch (RuntimeException e) {
+            call.reject(msg(e));
+        }
+    }
+
+    @PluginMethod
+    public void launch(PluginCall call) {
+        String pkg = call.getString("pkg", "");
+        boolean ours = false;  // (only the project's own apps: AppUpdates.APPS, each in Cluster's <queries>)
+        for (String[] a : AppUpdates.APPS) ours |= a[0].equals(pkg);
+        if (!ours) {
+            call.reject("Which app?");
+            return;
+        }
+        try {
+            Intent i = getContext().getPackageManager().getLaunchIntentForPackage(pkg);
+            JSObject ret = new JSObject();
+            if (i != null) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(i);
+            }
+            ret.put("opened", i != null);
+            call.resolve(ret);
         } catch (RuntimeException e) {
             call.reject(msg(e));
         }
