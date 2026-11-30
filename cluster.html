@@ -49,6 +49,8 @@
   .card.away { opacity: 0.55; }
   .fileList { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
   .fileRow { text-align: left; overflow-wrap: anywhere; }
+  /* A device's shared folders, in its FTP link module (cluster.js) */
+  .mod .files { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
   .top { display: flex; align-items: center; gap: 10px; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--text-faint); flex: none; }
   .dot.on { background: var(--ok); }
@@ -159,7 +161,6 @@
   <div id="appNotice" class="card notice" hidden></div>
   <section id="phoneAppsBox" class="card" hidden></section>
   <section id="memberBox" class="card" hidden></section>
-  <section id="filesBox" class="card" hidden></section>
   <div class="tabs" role="tablist">
     <button role="tab" id="tabPis" aria-selected="true">Devices</button>
     <button role="tab" id="tabRigs" aria-selected="false">Camera rigs</button>

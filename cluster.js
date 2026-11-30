@@ -401,20 +401,40 @@
     };
   }
   // ---------- a Pi's shared folders, over its FTP link (the Cluster app on Android: its Ftp plugin) ----------
+  // Each device's inside its own card, in its FTP link module (the user, 2026-11-29: "move the file explorer for the ftp
+  // for each device inside their device module rather than at the top of the page"), opened and closed with its card's
+  // Shared folders button; several devices' at once. (Its card is drawn again every few seconds: what's open, where, and
+  // what was said stay, by the device's name.)
   const Ftp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Ftp;
-  const files = { pi: null, path: "/", entries: [], busy: false, error: "", note: "" };
+  const shownFiles = new Map(); // device's name -> { pi, path, entries, busy, error, note }
+  const filesBoxes = new Map(); // device's name -> its box in the card showing now
   const sizeText = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} kB` : `${n} B`);
-  function filesButton(pi) {
+  const ftpReady = (pi) => {
     const f = Ftp && mod(pi.node, "ftp");
     const st = (f && f.on && f.status) || {};
-    if (!st.ready || !(st.folders || []).length) return null;
-    const b = el("button", { textContent: "Shared folders", title: `${pi.name}'s shared folders (${st.folders.join(", ")}), over its FTP link` });
-    b.onclick = () => openFiles(pi, "/");
+    return st.ready && (st.folders || []).length ? st : null;
+  };
+  function filesButton(pi) {
+    const st = ftpReady(pi);
+    if (!st) return null;
+    const isOpen = shownFiles.has(pi.name);
+    const b = el("button", { textContent: "Shared folders", title: isOpen ? "Close its shared folders" : `${pi.name}'s shared folders (${st.folders.join(", ")}), over its FTP link` });
+    b.setAttribute("aria-pressed", String(isOpen));
+    b.onclick = () => (shownFiles.has(pi.name) ? closeFiles(pi.name) : openFiles(pi, "/"));
     return b;
   }
+  function closeFiles(name) {
+    shownFiles.delete(name);
+    filesBoxes.delete(name);
+    render();
+  }
   async function openFiles(pi, path) {
-    Object.assign(files, { pi, path, busy: true, error: "", note: files.pi === pi ? files.note : "" });
-    renderFiles();
+    const opening = !shownFiles.has(pi.name);
+    const files = shownFiles.get(pi.name) || { note: "", entries: [] };
+    Object.assign(files, { pi, path, busy: true, error: "" });
+    shownFiles.set(pi.name, files);
+    if (opening) render(); // (its button shown pressed, its box in its card)
+    else renderFiles(pi.name);
     try {
       const a = await Ftp.list({ host: pi.target, path });
       files.entries = (a.entries || []).sort((x, y) => (x.dir === y.dir ? x.name.localeCompare(y.name) : x.dir ? -1 : 1));
@@ -423,22 +443,30 @@
       files.error = (e && e.message) || String(e);
     }
     files.busy = false;
-    renderFiles();
+    renderFiles(pi.name);
   }
   const joinPath = (dir, name) => `${dir.replace(/\/+$/, "")}/${name}`;
-  function renderFiles() {
-    const box = $("filesBox");
-    if (!box) return;
-    if (!files.pi) {
-      box.hidden = true;
-      return;
+  // (its box, for its FTP link module in its card: null while they aren't open)
+  function filesBox(pi) {
+    const files = shownFiles.get(pi.name);
+    if (!files || !ftpReady(pi)) {
+      filesBoxes.delete(pi.name);
+      return null;
     }
-    box.hidden = false;
+    files.pi = pi; // (the device as it was last heard from)
+    const box = el("div", { className: "files" });
+    filesBoxes.set(pi.name, box);
+    fillFiles(box, files);
+    return box;
+  }
+  function renderFiles(name) {
+    const box = filesBoxes.get(name), files = shownFiles.get(name);
+    if (box && files) fillFiles(box, files);
+  }
+  function fillFiles(box, files) {
+    const name = files.pi.name;
     const close = el("button", { textContent: "✕", title: "Close" });
-    close.onclick = () => {
-      files.pi = null;
-      renderFiles();
-    };
+    close.onclick = () => closeFiles(name);
     const up = el("button", { textContent: "↑ Up", disabled: files.path === "/" || files.busy });
     up.onclick = () => openFiles(files.pi, files.path.replace(/\/[^/]*\/?$/, "") || "/");
     const send = el("button", { textContent: "Send a file here", disabled: files.path === "/" || files.busy, title: "A file from this phone, into this folder on the device" });
@@ -449,30 +477,30 @@
       } catch (e) {
         files.note = (e && e.message) || String(e);
       }
-      openFiles(files.pi, files.path);
+      if (shownFiles.get(name) === files) openFiles(files.pi, files.path);
     };
     const make = el("button", { textContent: "New folder", disabled: files.path === "/" || files.busy });
     make.onclick = async () => {
-      const name = (prompt("The new folder's name:") || "").trim();
-      if (!name || /[\/\\]/.test(name)) return;
+      const folder = (prompt("The new folder's name:") || "").trim();
+      if (!folder || /[\/\\]/.test(folder)) return;
       try {
-        await Ftp.mkdir({ host: files.pi.target, path: joinPath(files.path, name) });
+        await Ftp.mkdir({ host: files.pi.target, path: joinPath(files.path, folder) });
       } catch (e) {
         files.note = (e && e.message) || String(e);
       }
-      openFiles(files.pi, files.path);
+      if (shownFiles.get(name) === files) openFiles(files.pi, files.path);
     };
-    const rows = files.entries.map((e) => {
+    const rows = (files.entries || []).map((e) => {
       const row = el("button", { className: "fileRow", textContent: e.dir ? `📁 ${e.name}` : `${e.name} · ${sizeText(e.size)}` });
       row.onclick = async () => {
         if (e.dir) return openFiles(files.pi, joinPath(files.path, e.name));
         const into = window.Capacitor && window.Capacitor.getPlatform && window.Capacitor.getPlatform() === "ios" ? "this iPhone's files (the Files app)" : "this phone's Downloads";
         if (!confirm(`Fetch ${e.name} (${sizeText(e.size)}) into ${into}?`)) return;
         files.note = `Fetching ${e.name}…`;
-        renderFiles();
+        renderFiles(name);
         const handle = await Ftp.addListener("progress", (p) => {
           files.note = `Fetching ${p.name}: ${p.size > 0 ? Math.round((100 * p.got) / p.size) : sizeText(p.got)}${p.size > 0 ? "%" : ""}`;
-          renderFiles();
+          renderFiles(name);
         });
         try {
           const got = await Ftp.download({ host: files.pi.target, path: joinPath(files.path, e.name), name: e.name, size: e.size });
@@ -482,12 +510,12 @@
         } finally {
           if (handle && handle.remove) handle.remove();
         }
-        renderFiles();
+        renderFiles(name);
       };
       return row;
     });
     box.replaceChildren(
-      el("div", { className: "top" }, el("b", {}, `${files.pi.name}'s shared folders`), el("span", { className: "sub" }, files.path), close),
+      el("div", { className: "top" }, el("b", {}, "Shared folders"), el("span", { className: "sub" }, files.path), close),
       el("div", { className: "buttons" }, up, send, make),
       files.busy ? el("div", { className: "sub" }, "Looking…") : "",
       files.error ? el("div", { className: "warn-line" }, files.error) : "",
@@ -627,6 +655,10 @@
       const a = el("a", { href: st.link.url, target: "_blank", rel: "noopener", textContent: String(st.link.title || st.link.url) });
       block.append(el("div", { className: "summary" }, a));
     }
+    if (m.name === "ftp" && live) {
+      const box = filesBox(pi);
+      if (box) block.append(box);
+    }
     if (m.name === "rig" && st.cameras && st.cameras.length) block.append(cameraLine(st.cameras));
     if (m.name === "rig" && st.space) block.append(el("div", { className: "cams" }, `Space: ${st.space}`));
     if (m.name === "health" && st.boots && st.boots.length) block.append(bootsBox(st.boots));
@@ -693,7 +725,7 @@
     return box;
   }
 
-  function header(pi) {
+  function header(pi, { files = false } = {}) {
     const node = pi.node || {};
     const health = mod(node, "health");
     const model = health && health.status && health.status.model ? health.status.model.replace(/ Model B| Rev [\d.]+/g, "") : "";
@@ -718,7 +750,7 @@
         open.has(pi.name) ? open.delete(pi.name) : open.add(pi.name);
         render();
       };
-      const shared = filesButton(pi);
+      const shared = files && filesButton(pi);
       if (shared) top.append(shared);
       top.append(gear);
     }
@@ -726,7 +758,7 @@
   }
 
   function piCard(pi) {
-    const card = el("div", { className: "card" + (pi.answering ? "" : " away") }, header(pi));
+    const card = el("div", { className: "card" + (pi.answering ? "" : " away") }, header(pi, { files: true }));
     const node = pi.node;
     if (!node) return card;
     for (const m of node.modules.filter((x) => x.on)) card.append(moduleBlock(pi, m));
