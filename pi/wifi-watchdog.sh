@@ -22,7 +22,20 @@
 # packages are being installed (it waits for those), not when
 # the Pi has another way out (a cable), and at most once an hour and three times a day (in between, the
 # driver is reloaded again every half hour). Off a network with nothing wrong with the chip (out of
-# range, the router off, the hotspot on), it does nothing. Everything it does goes to the journal:
+# range, the router off, the hotspot on), it does nothing.
+#
+# IPv6 when the router's IPv4 stops: while wlan0 is on a network whose router passes nothing over IPv4
+# for 2 looks (no answer to a ping, and the internet doesn't answer over IPv4 either), IPv6 is switched on
+# in that saved network, when it's off there only because network-tuning.sh took it off (the router at
+# home hangs that way: pi, 2026-12-01 13:20, its IPv4 answering nothing for over half an hour while its
+# IPv6 still worked, and pi cut off from Tailscale all that time). The Pi stays online over IPv6:
+# Tailscale through its relays (its own packets are kept off IPv6 meanwhile: direct over IPv6, its tunnel
+# has worked only one way here), the router's IPv6 DNS asked first. The same when NetworkManager joins a
+# network twice in 10 minutes and gets no address (its router's DHCP not answering): its next join is over
+# IPv6. IPv6 goes off again once IPv4 works for 3 looks in a row (with no IPv4 address at all, the network
+# is joined again every 20 minutes to ask for one), or when nothing gets through over IPv6 either for 3
+# looks (then it isn't tried again for half an hour). While the Pi gets through over IPv6, a silent router
+# isn't a reason to reload the driver. Everything it does goes to the journal:
 #     journalctl -t hand-tracker-wifi-watchdog
 #     hand-tracker-wifi-watchdog status        (what it has seen)
 set -euo pipefail
@@ -37,6 +50,16 @@ fi
 
 if [ "${1:-}" = "--remove" ]; then
   systemctl disable --now hand-tracker-wifi-watchdog.timer >/dev/null 2>&1 || true
+  # (IPv6 switched on for a network while its router's IPv4 was out: off again, as network tuning has it)
+  FALLBACK=/var/lib/hand-tracker-wifi-watchdog/ipv6-fallback
+  if [ -f "$FALLBACK" ]; then
+    uuid=$(head -n 1 "$FALLBACK")
+    if [ -n "$uuid" ] && [ -e /etc/NetworkManager/dispatcher.d/91-hand-tracker-wlan0-ipv6 ]; then
+      nmcli connection modify "$uuid" ipv6.method disabled ipv6.dns-priority 0 >/dev/null 2>&1 || true
+      nmcli -t -f UUID,DEVICE connection show --active 2>/dev/null | grep -qxF "$uuid:wlan0" && nmcli device reapply wlan0 >/dev/null 2>&1 || true
+    fi
+  fi
+  nft delete table inet hand_tracker_v6_fallback >/dev/null 2>&1 || true
   rm -f "$UNIT.timer" "$UNIT.service" "$CHECK"
   rm -rf /run/hand-tracker-wifi-watchdog /var/lib/hand-tracker-wifi-watchdog
   systemctl daemon-reload
@@ -61,9 +84,10 @@ cat > "$CHECK" <<'PY'
 # wlan0 counts as on a network when NetworkManager has it on one (the hotspot only with a phone on it)
 # and it receives something, or nothing says the chip is in trouble, and its router answers (a ping, or
 # at least the ARP it sends then; one that can't be told either way counts as answering), or another device
-# on its network does (then it's the router that has stopped, not wlan0). The chip counts as in trouble when
-# its driver (brcmfmac) writes one of TROUBLE's lines to the kernel's log, or wlan0 disappears.
-import fcntl, json, os, re, subprocess, sys, syslog, time, urllib.request
+# on its network does (then it's the router that has stopped, not wlan0), or it gets through over IPv6 while
+# its router's IPv4 is out (IPv6 switched on for that: the IPv6 fallback, FALLBACK). The chip counts as in
+# trouble when its driver (brcmfmac) writes one of TROUBLE's lines to the kernel's log, or wlan0 disappears.
+import collections, fcntl, json, os, re, socket, subprocess, sys, syslog, time, urllib.request
 
 IF = "wlan0"
 HOTSPOT = "Hand Tracker hotspot"   # (hotspot-setup.sh's connection)
@@ -79,6 +103,18 @@ TROUBLE = re.compile(r"PSM's watchdog has fired|escan_timeout|[Ss]canning suppre
                      r"[Ff]irmware has halted|bus is down|\(-110\)|status -110")
 # A clip Hand Tracker is recording, its file open while it's written (electron/main.js's CLIP_PART)
 CLIP = re.compile(r"/\.recording-[\w-]{1,40}\.(mp4|webm)\.part$")
+# The IPv6 fallback: IPv6 switched on in a saved network while its router passes nothing over IPv4
+TUNING = "/etc/NetworkManager/dispatcher.d/91-hand-tracker-wlan0-ipv6"   # (network-tuning.sh's: IPv6 off on wlan0)
+FALLBACK = os.path.join(KEEP, "ipv6-fallback")   # (its UUID, when, its name: network-tuning.sh's dispatcher reads it too)
+NFT = "hand_tracker_v6_fallback"                 # (the table keeping Tailscale's own packets off IPv6 meanwhile)
+V4 = ("1.1.1.1", "8.8.8.8")                      # (the internet over IPv4: either's port 443 answering ...)
+V6 = ("2606:4700:4700::1111", "2001:4860:4860::8888")   # (... and over IPv6)
+V4_OUT = 2         # looks in a row with nothing through the router over IPv4: IPv6 switched on
+V4_BACK = 3        # looks in a row with IPv4 working again: IPv6 off again
+V6_DEAD = 3        # looks with nothing through over IPv6 either: IPv6 off again ...
+V6_PAUSE = 1800    # ... and not tried again for half an hour
+NO_ADDRESS = 2     # joins of a network in 10 minutes that got no address (its DHCP not answering): IPv6 for its next
+REJOIN = 20        # looks over IPv6 with no IPv4 address at all: the network joined again, to ask for one
 
 
 def run(cmd, timeout):
@@ -143,20 +179,138 @@ class Pi:
         return con or "a network", ""
 
     def gateway(self):
-        """wlan0's router (its default route's) and whether it answers: (address, True or False), or
-        (address, None) when that can't be told, (None, None) with no router on wlan0."""
+        """wlan0's router (its default route's), whether it answers (True or False, or None when that can't be
+        told) and whether it answered a ping: (address, answers, pinged), (None, None, False) with no router on
+        wlan0."""
         m = re.search(r"\bvia (\S+)", run(["ip", "-4", "route", "show", "default", "dev", IF], 10) or "")
         if not m:
-            return None, None
+            return None, None, False
         gw = m.group(1)
         if run(["ping", "-n", "-q", "-c", "3", "-i", "0.3", "-W", "1", "-I", IF, gw], 10) is not None:
-            return gw, True
+            return gw, True, True
         neigh = run(["ip", "neigh", "show", gw, "dev", IF], 10) or ""
         if re.search(r"\bREACHABLE\b", neigh):
-            return gw, True   # (it answers ARP, only not pings)
+            return gw, True, False   # (it answers ARP, only not pings)
         if re.search(r"\b(FAILED|INCOMPLETE)\b", neigh) or not neigh.strip():
-            return gw, False
-        return gw, None
+            return gw, False, False
+        return gw, None, False
+
+    def con_uuid(self):
+        """The saved network NetworkManager has wlan0 on, or is joining (its UUID), or ""."""
+        for line in (run(["nmcli", "-t", "-f", "UUID,DEVICE", "connection", "show", "--active"], 20) or "").splitlines():
+            uuid, _, dev = line.partition(":")
+            if dev == IF:
+                return uuid
+        return ""
+
+    def con_name(self, uuid):
+        return (run(["nmcli", "-g", "connection.id", "connection", "show", uuid], 20) or "").strip() or uuid
+
+    def ipv6_method(self, uuid):
+        """That saved network's IPv6 (its ipv6.method: "disabled", "auto", ...), or "" when it can't be told."""
+        return (run(["nmcli", "-g", "ipv6.method", "connection", "show", uuid], 20) or "").strip()
+
+    def tuned(self):
+        """Whether network-tuning.sh takes IPv6 off the saved Wi-Fi networks here (its dispatcher is in)."""
+        return os.path.exists(TUNING)
+
+    def set_ipv6(self, uuid, on):
+        """IPv6 switched on (its DNS asked first) or off in that saved network, and wlan0 given the change at
+        once if it's on that network (reapplied: it stays on it). Whether that worked."""
+        if run(["nmcli", "connection", "modify", uuid, "ipv6.method", "auto" if on else "disabled",
+                "ipv6.dns-priority", "50" if on else "0"], 30) is None:
+            return False
+        if self.con_uuid() == uuid:
+            run(["nmcli", "device", "reapply", IF], 30)
+        return True
+
+    def internet(self, six):
+        """Whether the internet answers over wlan0 by IPv6 (six) or IPv4: port 443 of either of two well-known
+        addresses, 3 s each."""
+        for host in (V6 if six else V4):
+            s = socket.socket(socket.AF_INET6 if six else socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, IF.encode())
+                s.settimeout(3)
+                s.connect((host, 443))
+                return True
+            except OSError:
+                pass
+            finally:
+                s.close()
+        return False
+
+    def tailscale_off_ipv6(self, on):
+        """Tailscale's own packets kept off IPv6 on wlan0 (on), or let through again: direct over IPv6, its
+        tunnel has worked only one way here (pie, 2026-10: "tailscale ping" answered, SSH timed out), so it
+        goes through its relays meanwhile (by TCP, over IPv6 too). Whether it's as asked."""
+        if not on:
+            run(["nft", "delete", "table", "inet", NFT], 10)
+            return True
+        port = 41641   # (tailscaled's own, unless /etc/default/tailscaled says another)
+        try:
+            with open("/etc/default/tailscaled") as f:
+                m = re.search(r"^\s*PORT=[\"']?(\d+)", f.read(), re.M)
+            if m:
+                port = int(m.group(1))
+        except OSError:
+            pass
+        if not 0 < port < 65536:
+            return False   # (a port of its own choosing each start: nothing to keep off)
+        rules = ("table inet {t}\ndelete table inet {t}\ntable inet {t} {{\n"
+                 "  chain tsout {{\n"
+                 "    type filter hook output priority 0; policy accept;\n"
+                 "    oifname \"{i}\" meta nfproto ipv6 udp sport {p} drop\n"
+                 "  }}\n"
+                 "  chain tsin {{\n"
+                 "    type filter hook input priority 0; policy accept;\n"
+                 "    iifname \"{i}\" meta nfproto ipv6 udp dport {p} drop\n"
+                 "  }}\n"
+                 "}}\n").format(t=NFT, i=IF, p=port)
+        try:
+            return subprocess.run(["nft", "-f", "-"], input=rules, capture_output=True, text=True,
+                                  timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def rejoin(self, uuid):
+        """wlan0 joins that saved network again (holding the hotspot's keeper's lock, as it does when it joins
+        one). Whether it's on it then."""
+        try:
+            lock = open("/run/hand-tracker-hotspot.lock", "a")
+        except OSError:
+            lock = None
+        try:
+            for _ in range(60 if lock else 0):
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(1)
+            return run(["nmcli", "--wait", "45", "connection", "up", uuid, "ifname", IF], 60) is not None
+        finally:
+            if lock:
+                lock.close()
+
+    def joins(self, cursor):
+        """What NetworkManager wrote about wlan0's joins since cursor (the last look): ("start", UUID) when it
+        starts joining a saved network, ("no address", None) when that failed for want of an address (its
+        router's DHCP not answering), in order; and the new cursor."""
+        base = ["journalctl", "-u", "NetworkManager", "-q", "--no-pager", "-o", "cat", "--show-cursor"]
+        out = run(base + (["--after-cursor", cursor] if cursor else ["--since", "-2min"]), 30) or ""
+        if not cursor and "-- cursor: " not in out:
+            out = "\n".join(l for l in (run(base + ["-n", "1"], 30) or "").splitlines() if l.startswith("-- cursor: "))
+        events, new = [], cursor
+        for line in out.splitlines():
+            if line.startswith("-- cursor: "):
+                new = line[len("-- cursor: "):].strip()
+                continue
+            m = re.search(r"device \(%s\): Activation: starting connection '.*' \(([0-9A-Fa-f-]{36})\)" % IF, line)
+            if m:
+                events.append(("start", m.group(1).lower()))
+            elif re.search(r"device \(%s\): state change: ip-config -> failed \(reason 'ip-config-unavailable'" % IF, line):
+                events.append(("no address", None))
+        return events, new
 
     def neighbour(self, gw):
         """Another device on wlan0's network that answers (its address), or None: one wlan0 has lately
@@ -296,8 +450,46 @@ class Fake(Pi):
         return (self.w["network"], "") if self.w.get("network") else (None, self.w.get("why", "disconnected"))
 
     def gateway(self):
-        g = self.w.get("gateway")   # ([address, answers]: True, False or None)
-        return (g[0], g[1]) if g else (None, None)
+        g = self.w.get("gateway")   # ([address, answers (True, False or None), pinged (answers is True if left out)])
+        return (g[0], g[1], g[2] if len(g) > 2 else g[1] is True) if g else (None, None, False)
+
+    def con_uuid(self):
+        return self.w.get("uuid", "u-home") if self.w.get("network") else self.w.get("joining", "")
+
+    def con_name(self, uuid):
+        return self.w.get("names", {}).get(uuid, uuid)
+
+    def ipv6_method(self, uuid):
+        return self.w.get("ipv6", {}).get(uuid, "disabled")
+
+    def tuned(self):
+        return self.w.get("tuned", True)
+
+    def set_ipv6(self, uuid, on):
+        self.w.setdefault("ipv6", {})[uuid] = "auto" if on else "disabled"
+        self.w.setdefault("did", []).append("ipv6 %s %s" % ("on" if on else "off", uuid))
+        self._keep()
+        return self.w.get("nmcli", True)
+
+    def internet(self, six):
+        return self.w.get("inet6" if six else "inet4", not six)   # (unless said: IPv4 gets through, IPv6 doesn't)
+
+    def tailscale_off_ipv6(self, on):
+        if self.w.get("tsOff", False) != on:   # (only a change noted)
+            self.w["tsOff"] = on
+            self.w.setdefault("did", []).append("tailscale %s ipv6" % ("off" if on else "back on"))
+            self._keep()
+        return True
+
+    def rejoin(self, uuid):
+        self.w.setdefault("did", []).append("rejoin " + uuid)
+        self._keep()
+        return True
+
+    def joins(self, cursor):
+        events, self.w["joins"] = self.w.get("joins", []), []   # (each seen once)
+        self._keep()
+        return [tuple(e) for e in events], str(int(cursor or 0) + 1)
 
     def neighbour(self, gw):
         return self.w.get("neighbour")   # (another device on the network that answers, or None)
@@ -414,6 +606,161 @@ def restart_or_wait(pi, s):
         reload(pi, s)
 
 
+def fallback_on():
+    """The saved network IPv6 is switched on for while its router's IPv4 is out: (its UUID, since when, its
+    name), or None."""
+    try:
+        with open(FALLBACK) as f:
+            parts = f.read().split("\n")
+    except OSError:
+        return None
+    uuid = parts[0].strip()
+    if not uuid:
+        return None
+    try:
+        since = float(parts[1])
+    except (IndexError, ValueError):
+        since = time.time()
+    return uuid, since, (parts[2].strip() if len(parts) > 2 else "") or uuid
+
+
+def v6_start(pi, s, uuid, name, why):
+    """IPv6 switched on for that saved network (the fallback); whether it is."""
+    os.makedirs(KEEP, exist_ok=True)
+    tmp = FALLBACK + ".new"
+    with open(tmp, "w") as f:   # (first: network tuning's dispatcher then leaves its IPv6 on at a join)
+        f.write("%s\n%d\n%s\n" % (uuid, pi.now(), name))
+    os.replace(tmp, FALLBACK)
+    if not pi.set_ipv6(uuid, True):
+        os.remove(FALLBACK)
+        s["v6failed"] = pi.now()
+        pi.say("%s, but IPv6 couldn't be switched on for %s (nmcli refused)." % (why, name))
+        return False
+    off = pi.tailscale_off_ipv6(True)
+    s["v6"] = {"looks": 0, "back": 0, "dead": 0, "noV4": 0, "worked": False}
+    pi.say("%s: IPv6 switched on for %s, to stay online over IPv6 while that lasts%s." % (
+        why, name, " (Tailscale through its relays)" if off else " (Tailscale's own packets couldn't be kept off IPv6)"))
+    return True
+
+
+def v6_end(pi, s, fb, why):
+    """The fallback over: IPv6 off again in its network (when network tuning is still there to want it off)."""
+    uuid, since, name = fb
+    tuned = pi.tuned()
+    if tuned:
+        pi.set_ipv6(uuid, False)
+    pi.tailscale_off_ipv6(False)
+    try:
+        os.remove(FALLBACK)
+    except OSError:
+        pass
+    s.pop("v6", None)
+    took = minutes(max(0, int((pi.now() - since) // 60)))
+    pi.say(("%s: IPv6 off again for %s (it was on for %s)." if tuned else
+            "%s: the IPv6 fallback for %s is over (it was on for %s), its IPv6 left as it is.") % (why, name, took))
+
+
+def paused(pi, s):
+    return bool(s.get("v6failed")) and pi.now() - s["v6failed"] < V6_PAUSE
+
+
+def note_joins(pi, s):
+    """NetworkManager's joins since the last look: the ones that got no address, by network, kept 10 minutes."""
+    events, s["nmCursor"] = pi.joins(s.get("nmCursor"))
+    for kind, uuid in events:
+        if kind == "start":
+            s["joining"] = uuid
+        elif kind == "no address" and s.get("joining"):
+            s.setdefault("noAddress", []).append([s["joining"], pi.now()])
+    s["noAddress"] = [x for x in s.get("noAddress", []) if pi.now() - x[1] < 600]
+
+
+def v6_on_network(pi, s, name, gw, pinged):
+    """The IPv6 fallback while wlan0 is on a network (not the hotspot): switched on when its router has passed
+    nothing over IPv4 for V4_OUT looks, kept while IPv6 gets through, off again when IPv4 is back or IPv6
+    doesn't help. True when wlan0 gets through over IPv6 while its router's IPv4 is out (nothing to reload)."""
+    uuid = pi.con_uuid()
+    fb = fallback_on()
+    if fb and uuid and fb[0] != uuid:
+        v6_end(pi, s, fb, "On another network now (%s)" % name)
+        fb = None
+    if not fb:
+        out = bool(gw) and not pinged and not pi.internet(False)
+        s["v4out"] = s.get("v4out", 0) + 1 if out else 0
+        if not out:
+            if s.pop("v6own", None):
+                pi.say("Its router (%s) passes things over IPv4 again." % gw)
+            return False
+        method = pi.ipv6_method(uuid) if uuid else ""
+        if method and method not in ("disabled", "ignore"):
+            # (IPv6 is on in this network already, by network tuning's leave or without it: what gets through)
+            six = pi.internet(True)
+            if six and not s.get("v6own"):
+                s["v6own"] = True
+                pi.say("Its router (%s) passes nothing over IPv4, but %s gets through over IPv6: the Wi-Fi is left alone."
+                       % (gw, name))
+            return six
+        if s["v4out"] < V4_OUT or method != "disabled" or not pi.tuned() or paused(pi, s):
+            return False
+        if v6_start(pi, s, uuid, name, "On %s, its router (%s) has passed nothing over IPv4 for %s (no answer to a "
+                    "ping, no internet over IPv4)" % (name, gw, minutes(s["v4out"]))):
+            s["v4out"] = 0
+        return False   # (IPv6 takes a moment: seen at the next look)
+    uuid = fb[0]   # (the same network, or nmcli didn't say)
+    v = s.setdefault("v6", {"looks": 0, "back": 0, "dead": 0, "noV4": 0, "worked": False})
+    v["looks"] += 1
+    if pi.ipv6_method(uuid) == "disabled":
+        # (taken off under it: network tuning put in again, or an older one's dispatcher at a join)
+        pi.set_ipv6(uuid, True)
+    pi.tailscale_off_ipv6(True)   # (after a restart the table is gone)
+    v["back"] = v["back"] + 1 if gw and pinged and pi.internet(False) else 0
+    if v["back"] >= V4_BACK:
+        v6_end(pi, s, fb, "IPv4 works again through its router (%s) for %s" % (gw, minutes(v["back"])))
+        return False
+    if pi.internet(True):
+        v["dead"] = 0
+        if not v["worked"]:
+            v["worked"] = True
+            pi.say("Online over IPv6 on %s (its router's IPv4 still passes nothing)." % name)
+        if gw:
+            v["noV4"] = 0
+        else:
+            v["noV4"] += 1
+            if v["noV4"] >= REJOIN and not pi.busy():
+                v["noV4"] = 0
+                pi.say("Still no IPv4 address on %s after %s over IPv6: joining it again, to ask its router for one."
+                       % (name, minutes(REJOIN)))
+                pi.rejoin(uuid)
+        return True
+    v["dead"] += 1
+    if v["dead"] >= V6_DEAD:
+        s["v6failed"] = pi.now()
+        v6_end(pi, s, fb, "Nothing gets through over IPv6 either, for %s" % minutes(v["dead"]))
+    return False
+
+
+def v6_off_network(pi, s):
+    """The IPv6 fallback while wlan0 is off a network: NetworkManager joining one NO_ADDRESS times in 10 minutes
+    and getting no address (its router's DHCP not answering) switches IPv6 on for it, so its next join is over
+    IPv6; off again if its joins still get no address."""
+    fb = fallback_on()
+    if fb:
+        if sum(1 for u, t in s.get("noAddress", []) if u == fb[0] and t > fb[1]) >= NO_ADDRESS:
+            s["v6failed"] = pi.now()
+            v6_end(pi, s, fb, "Joining %s still gets no address with IPv6 on" % fb[2])
+        return
+    for uuid, n in collections.Counter(u for u, _ in s.get("noAddress", [])).most_common():
+        if n < NO_ADDRESS or paused(pi, s) or not pi.tuned():
+            return
+        if pi.ipv6_method(uuid) != "disabled":
+            continue
+        name = pi.con_name(uuid)
+        if v6_start(pi, s, uuid, name, "NetworkManager joined %s %d times in 10 minutes but got no address (its "
+                    "router's DHCP not answering)" % (name, n)):
+            s["noAddress"] = []
+        return
+
+
 def look(pi, s):
     s["looks"] = s.get("looks", 0) + 1
     lines, s["cursor"] = pi.kernel(s.get("cursor"))
@@ -427,10 +774,16 @@ def look(pi, s):
     moving = rx is not None and s.get("rx") is not None and rx != s["rx"]
     s["rx"] = rx
     name, why = pi.network()
+    note_joins(pi, s)
+    fb = fallback_on()
+    if fb and not pi.tuned():
+        v6_end(pi, s, fb, "Network tuning is gone (the network's IPv6 is its own again)")
     silent = False
     if name and not name.startswith("the hotspot"):
-        gw, answers = pi.gateway()
-        if answers is False:
+        gw, answers, pinged = pi.gateway()
+        if v6_on_network(pi, s, name, gw, pinged):
+            pass   # (through over IPv6 while its router's IPv4 is out: nothing to reload)
+        elif answers is False:
             other = pi.neighbour(gw)
             if other:
                 # (wlan0 reaches its network: the router has stopped by itself, and reloading wlan0 wouldn't help)
@@ -444,6 +797,8 @@ def look(pi, s):
         elif answers and s.get("routerOnly"):
             pi.say("Its router (%s) answers again." % gw)
             s.pop("routerOnly", None)
+    elif not name:
+        v6_off_network(pi, s)
     on = bool(name) and (moving or not trouble) and not silent
     s["last"] = {"at": pi.now(), "on": name if on else None, "trouble": len(trouble),
                  "why": "" if on else (why or "nothing received, with the chip in trouble")}
@@ -515,6 +870,9 @@ def status(pi, s):
     print("Restarts for it in the last day: %d" % len(t) + "".join(" " + time.strftime("%m-%d %H:%M", time.localtime(x)) for x in t))
     if s.get("waiting"):
         print("Waiting to restart: " + s["waiting"])
+    fb = fallback_on()
+    print("IPv6 fallback: " + ("on for %s since %s (its router's IPv4 out)" % (fb[2], time.strftime("%m-%d %H:%M", time.localtime(fb[1])))
+                               if fb else "off"))
 
 
 def main():

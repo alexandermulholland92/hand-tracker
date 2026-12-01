@@ -154,11 +154,13 @@ for that Pi.
   that's already on a Pi (put in by hand) shows on, and isn't run again until a newer build changes
   its script.
   - **Wi-Fi recovery** (`pi/wifi-watchdog.sh`): the Wi-Fi chip's driver reloaded when the chip
-    locks up, and the Pi restarted if that doesn't bring it back.
+    locks up, and the Pi restarted if that doesn't bring it back. While the router passes nothing
+    over IPv4 (or hands out no addresses), IPv6 is switched on for its network, so the Pi stays
+    online over IPv6 (Tailscale through its relays), and off again once IPv4 works.
   - **Tailscale recovery** (`pi/tailscale-watchdog.sh`): Tailscale started again when it stays
-    offline although the Pi has a network.
+    offline although the Pi has a network (over IPv4 or IPv6).
   - **Network tuning** (`pi/network-tuning.sh`): the Wi-Fi rejoin fix (no IPv6 in the saved Wi-Fi
-    networks), BBR, and Tailscale's packets first on Wi-Fi.
+    networks, except while Wi-Fi recovery has it on for one), BBR, and Tailscale's packets first on Wi-Fi.
   - **Freeze restart + kept logs** (`pi/freeze-restart.sh`): the Pi restarted when it freezes for
     30 seconds, 10 seconds after a kernel panic, or when something stays stuck in the kernel for 2
     minutes (a drive or a driver that stopped answering: the watchdog misses that, as systemd still

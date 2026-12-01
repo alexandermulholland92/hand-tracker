@@ -13,7 +13,9 @@
 #  - No IPv6 on wlan0: with it, a Pi on some networks gets a Tailscale tunnel that only works
 #    one way ("tailscale ping" answers, but SSH and web pages time out). Tailscale then uses
 #    IPv4, which works. It's off in the saved Wi-Fi networks themselves (what each had is kept,
-#    and --remove gives it back). The Pi's hotspot and Ethernet keep their IPv6.
+#    and --remove gives it back). The Pi's hotspot and Ethernet keep their IPv6. So does a network
+#    the Wi-Fi recovery (pi/wifi-watchdog.sh) switches IPv6 on for while its router passes nothing
+#    over IPv4 (the router at home hangs that way: pi, 2026-12-01), until it switches it off again.
 set -euo pipefail
 
 SYSCTL=/etc/sysctl.d/90-hand-tracker-network.conf
@@ -116,10 +118,15 @@ cat > "$DISPATCH" <<'EOF'
 #!/bin/sh
 # Hand Tracker (pi/network-tuning.sh): no IPv6 on wlan0, in the saved Wi-Fi network it joins.
 #   91-hand-tracker-wlan0-ipv6 wlan0 saved UUID   that saved network without IPv6 (network-tuning.sh)
+# Except the network FALLBACK names: the Wi-Fi recovery (pi/wifi-watchdog.sh) switched IPv6 on for it
+# while its router passes nothing over IPv4, and switches it off again itself.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 SAVED=/etc/hand-tracker/wlan0-ipv6
+FALLBACK=/var/lib/hand-tracker-wifi-watchdog/ipv6-fallback
+fallback() { [ -n "$1" ] && head -n 1 "$FALLBACK" 2>/dev/null | grep -qxF -- "$1"; }
 # A saved network without IPv6, what it had kept for network-tuning.sh --remove (false: no change).
 no_ipv6() {
+  fallback "$1" && return 1
   was=$(nmcli -g ipv6.method connection show "$1" 2>/dev/null)
   [ -n "$was" ] && [ "$was" != disabled ] || return 1
   grep -q "^$1 " "$SAVED" 2>/dev/null || echo "$1 $was" >> "$SAVED"
@@ -127,7 +134,7 @@ no_ipv6() {
 }
 [ "$1" = wlan0 ] || exit 0
 case "$2" in
-  pre-up) echo 1 > /proc/sys/net/ipv6/conf/wlan0/disable_ipv6 ;;
+  pre-up) fallback "$CONNECTION_UUID" || echo 1 > /proc/sys/net/ipv6/conf/wlan0/disable_ipv6 ;;
   up) if no_ipv6 "$CONNECTION_UUID"; then
         nmcli device reapply wlan0 >/dev/null 2>&1 || echo 1 > /proc/sys/net/ipv6/conf/wlan0/disable_ipv6
       fi ;;

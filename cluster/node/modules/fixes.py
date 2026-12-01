@@ -3,7 +3,8 @@ fixes.py - Cluster module: the repository's Raspberry Pi fixes (pi/*.sh) put on 
 each with a switch of its own for this Pi. They're all off on a Pi until switched on there; one that's
 already on the Pi (put in by hand) is taken as it is and shows on.
   Wi-Fi recovery (pi/wifi-watchdog.sh): the Wi-Fi chip's driver reloaded when the chip locks up, and the
-    Pi restarted if that doesn't bring it back.
+    Pi restarted if that doesn't bring it back; IPv6 switched on for its network while the router passes
+    nothing over IPv4, so the Pi stays online over IPv6, and off again once IPv4 works.
   Tailscale recovery (pi/tailscale-watchdog.sh): Tailscale started again when it stays offline although
     the Pi has a network.
   Network tuning (pi/network-tuning.sh): the Wi-Fi rejoin fix (no IPv6 in the saved Wi-Fi networks), BBR,
@@ -48,7 +49,7 @@ EVERY = 60
 # (setting, script in pi/, name in the app, its switch, the files that say it's on a Pi)
 FIXES = [
     ("wifiWatchdog", "wifi-watchdog", "Wi-Fi recovery",
-     "Wi-Fi recovery: the Wi-Fi chip's driver reloaded when it locks up, the device restarted if that fails",
+     "Wi-Fi recovery: the Wi-Fi chip's driver reloaded when it locks up, the device restarted if that fails, IPv6 while the router's IPv4 is out",
      ["/usr/local/sbin/hand-tracker-wifi-watchdog", "/etc/systemd/system/hand-tracker-wifi-watchdog.timer"]),
     ("tailscaleWatchdog", "tailscale-watchdog", "Tailscale recovery",
      "Tailscale recovery: Tailscale restarted when it stays offline with a network",

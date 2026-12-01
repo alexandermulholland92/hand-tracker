@@ -8,7 +8,7 @@
 #
 # A timer looks once a minute, from 3 minutes after the Pi starts. Tailscale counts as offline when it
 # isn't Running, says this Pi isn't online, or says it can't reach its coordination server, home relay
-# or is logged out. When that has lasted 3 looks in a row while the Pi has a way out (a default route),
+# or is logged out. When that has lasted 3 looks in a row while the Pi has a way out (a default route, IPv4 or IPv6),
 # tailscaled is restarted; after a restart it waits at least 5 minutes before another. Each restart is
 # written to the journal (journalctl -t hand-tracker-tailscale-watchdog). Without a network, or when
 # Tailscale was turned off on purpose (tailscale down), it does nothing.
@@ -35,11 +35,12 @@ fi
 cat > "$CHECK" <<'EOF'
 #!/bin/bash
 # hand-tracker-tailscale-watchdog: one look (pi/tailscale-watchdog.sh). Restarts tailscaled after 3
-# offline looks in a row while there's a default route; at most once in 5 minutes.
+# offline looks in a row while there's a default route (IPv4 or IPv6); at most once in 5 minutes.
 STATE=/run/hand-tracker-tailscale-watchdog
 mkdir -p "$STATE"
 say() { logger -t hand-tracker-tailscale-watchdog "$*"; }
-if ! ip route show default | grep -q .; then
+# (a way out over IPv6 counts too: the Wi-Fi recovery's IPv6 fallback, the router's IPv4 out)
+if ! { ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -q .; then
   echo 0 > "$STATE/bad"; exit 0          # (no network: nothing Tailscale could do)
 fi
 json=$(timeout 10 tailscale status --json 2>/dev/null) || json=""
