@@ -291,7 +291,9 @@ def zoom_geometry(t, zoom, mono=False):
         return
     if mono:
         W, H = NIGHT_SIZE
-        w = max(320, int(round(W / zoom / 16)) * 16)
+        # (its width a multiple of 32, its height of 2: the camera's MJPEG encoder takes no other, so 3x's 432 sent
+        # nothing; measured on pi's OAK-D-PRO-W, 2026-11-30)
+        w = max(320, int(round(W / zoom / 32)) * 32)
         h = max(180, int(round(w * H / W / 2)) * 2)
         x0, y0 = (W - w) // 2, (H - h) // 2
         t.night_crop = ((x0 / W, y0 / H, (x0 + w) / W, (y0 + h) / H), (w, h))
@@ -345,7 +347,9 @@ class NightCamera:
             (x0, y0, x1, y1), (w, h) = crop
             manip = pipeline.create(dai.node.ImageManip)
             manip.initialConfig.setCropRect(x0, y0, x1, y1)
-            manip.initialConfig.setFrameType(dai.ImgFrame.Type.GRAY8)
+            # (RAW8, the camera's own pictures' type: its MJPEG and H.264 encoders refuse GRAY8, so no picture came;
+            # measured on pi's OAK-D-PRO-W, 2026-11-30)
+            manip.initialConfig.setFrameType(dai.ImgFrame.Type.RAW8)
             manip.setMaxOutputFrameSize(w * h)
             manip.setNumFramesPool(10)
             manip.inputImage.setBlocking(False)
