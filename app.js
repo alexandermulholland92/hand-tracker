@@ -524,6 +524,7 @@
     chosenDetect: !!oakPrefs.detect,
     needObjects: !!(window.Sentry && Sentry.wantsObjects()),
     motion: !!(window.Sentry && Sentry.wantsMotion()),
+    zoom: (Number((prefs.zooms || {}).oak) || 100) / 100, // (the Zoom menu's, for the OAK camera here: on the camera)
   });
   const oakSettings = () => ({ model: Number(modelSelect.value), hands: Number(handsSelect.value), far: { ...farPrefs }, oak: oakOptions() });
   function applyOakOptions() {
@@ -817,23 +818,27 @@
   // The camera's: each camera keeps its own (its percent: 150 for 1.5x), applied as it starts (HandTracker.setZoom: its
   // own zoom, else its picture's middle part, tracked and recorded); none for a video file, a window or a picture stream.
   const zooms = prefs.zooms && typeof prefs.zooms === "object" ? prefs.zooms : {};
-  const zoomable = (camera) => camera.source === "camera" && !camera.screen && !camera.stream;
+  // (an OAK camera here: zoomed on the camera itself, which starts again with it; kept as "oak")
+  const oakHere = (camera) => camera.source === "external" && !!(window.OakSource && OakSource.isActive());
+  const zoomable = (camera) => (camera.source === "camera" && !camera.screen && !camera.stream) || oakHere(camera);
+  const zoomKey = (camera) => (oakHere(camera) ? "oak" : camera.deviceId || "default");
   function applyZoom(camera) {
-    const z = zoomable(camera) ? zooms[camera.deviceId || "default"] || 100 : 100;
+    const z = zoomable(camera) ? zooms[zoomKey(camera)] || 100 : 100;
     zoomSelect.value = String(z);
     zoomSelect.disabled = !zoomable(camera) || VideoRecorder.isRecording() || RobotMotion.isRecording();
-    if (zoomable(camera) && Math.round(HandTracker.getZoom() * 100) !== z) HandTracker.setZoom(z / 100);
+    if (zoomable(camera) && !oakHere(camera) && Math.round(HandTracker.getZoom() * 100) !== z) HandTracker.setZoom(z / 100);
   }
   HandTracker.onSourceChange(applyZoom);
   zoomSelect.addEventListener("change", () => {
-    const camera = HandTracker.getCamera(), key = camera.deviceId || "default", z = Number(zoomSelect.value) || 100;
+    const camera = HandTracker.getCamera(), key = zoomKey(camera), z = Number(zoomSelect.value) || 100;
     if (!zoomable(camera)) return;
     if (z > 100) zooms[key] = z;
     else delete zooms[key];
     const keys = Object.keys(zooms);
     if (keys.length > ROTATIONS_KEPT) delete zooms[keys[0]];
     setPref("zooms", zooms);
-    HandTracker.setZoom(z / 100);
+    if (oakHere(camera)) restartOak();
+    else HandTracker.setZoom(z / 100);
   });
   // What you see: pinched, Ctrl+scrolled (a trackpad's pinch) or double-clicked on the picture, only on this screen
   // (view-zoom.js).

@@ -213,12 +213,18 @@ def view_picture(view, colour, depth):
     return out
 
 
-def depth_picture(disparity, max_disparity, w, h):
+def depth_picture(disparity, max_disparity, w, h, zoom=1.0):
     """The depth picture as a colour picture the size of the colour one: near is red, far is
-    blue, unknown (too near, too far, or seen by one camera only) is black."""
+    blue, unknown (too near, too far, or seen by one camera only) is black. Zoomed (zoom_geometry),
+    its middle part, as the colour picture's."""
     import cv2
     import numpy as np
 
+    if zoom and zoom > 1.001:
+        dh, dw = disparity.shape[:2]
+        cw, ch = max(1, int(round(dw / zoom))), max(1, int(round(dh / zoom)))
+        x0, y0 = (dw - cw) // 2, (dh - ch) // 2
+        disparity = disparity[y0:y0 + ch, x0:x0 + cw]
     d = disparity.astype(np.float32)
     v = (d * (255.0 / max(1.0, float(max_disparity)))).clip(0, 255).astype(np.uint8)
     img = cv2.applyColorMap(v, cv2.COLORMAP_TURBO)
@@ -270,13 +276,56 @@ def night_geometry(t):
     t.crop_w = 0
 
 
+def zoom_geometry(t, zoom, mono=False):
+    """The camera zoomed into the middle of its picture (--zoom, 1 to 4; the user, 2026-11-30: "add zoom for hand tracker
+    and remote recording too", the rig's cameras' zoom), on the camera, so the hands' models, the objects, the picture and
+    its videos all have the middle part, and hands further away come out bigger. The colour camera: its ISP output made
+    zoom times its picture's size (from the 4K sensor size where 1080p's isn't enough: 3.3x at most), its picture
+    the middle of that, at the size it had (its video's centre crop); a black-and-white camera (night vision, its own
+    view): the middle of its 720P picture cut out (NightCamera's crop), at that size. Sets t.zoom (what it got),
+    t.crop_w and t.crop_h (where its picture is in the whole: the depth's, lined up with the whole), and t.resolution
+    and t.scale_nd (colour) or t.night_crop (black-and-white)."""
+    t.zoom, t.night_crop = 1.0, None
+    t.crop_h = getattr(t, "crop_h", 0)
+    if not zoom or zoom <= 1.001:
+        return
+    if mono:
+        W, H = NIGHT_SIZE
+        w = max(320, int(round(W / zoom / 16)) * 16)
+        h = max(180, int(round(w * H / W / 2)) * 2)
+        x0, y0 = (W - w) // 2, (H - h) // 2
+        t.night_crop = ((x0 / W, y0 / H, (x0 + w) / W, (y0 + h) / H), (w, h))
+        t.img_w, t.img_h, t.frame_size = w, h, w
+        t.pad_w, t.pad_h = 0, (w - h) // 2
+        t.crop_w, t.crop_h = x0, y0
+        t.zoom = W / w
+        return
+    import mediapipe_utils as mpu
+
+    want = t.img_w * zoom
+    res = (1920, 1080) if want <= 1920 else (3840, 2160)
+    if want >= res[0]:
+        size, scale = res[0], (1, 1)
+    else:
+        size, scale = mpu.find_isp_scale_params(want, res, is_height=False)
+    isp_w, isp_h = int(round(res[0] * scale[0] / scale[1])), int(round(res[1] * scale[0] / scale[1]))
+    if isp_w <= t.img_w or isp_h < t.img_h:
+        return
+    t.resolution, t.scale_nd = res, scale
+    t.crop_w, t.crop_h = (isp_w - t.img_w) // 2, (isp_h - t.img_h) // 2
+    t.zoom = isp_w / t.img_w
+    # (its 4K sensor size runs at 30 a second at most)
+    if res[0] > 1920 and (getattr(t, "internal_fps", 0) or 0) > 30:
+        t.internal_fps = t.video_fps = 30
+
+
 class NightCamera:
     """Night vision's camera as the trackers take a camera (its preview and video): the left
     (or, for --picture right, the right) black-and-white camera at 720P (its picture is grey; the hands' models get their crops of it
     as colour). With meter, the colour camera runs too, a few times a second at a tiny size, only
     to tell when it's light again (its pictures' exposure, on the "meter" stream)."""
 
-    def __init__(self, dai, pipeline, fps, meter, socket=None):
+    def __init__(self, dai, pipeline, fps, meter, socket=None, crop=None):
         self.night = True
         self.meter = meter
         self.resolution = dai.MonoCameraProperties.SensorResolution.THE_720_P
@@ -290,6 +339,19 @@ class NightCamera:
         # pictures, far-away hands' four took them all and it stopped after a few frames.
         self.mono.setNumFramesPool(10)
         self.preview = self.video = self.mono.out
+        if crop is not None:
+            # (zoomed: the middle of its picture cut out on the camera, at that size: zoom_geometry; the depth still
+            # comes from its whole picture)
+            (x0, y0, x1, y1), (w, h) = crop
+            manip = pipeline.create(dai.node.ImageManip)
+            manip.initialConfig.setCropRect(x0, y0, x1, y1)
+            manip.initialConfig.setFrameType(dai.ImgFrame.Type.GRAY8)
+            manip.setMaxOutputFrameSize(w * h)
+            manip.setNumFramesPool(10)
+            manip.inputImage.setBlocking(False)
+            manip.inputImage.setQueueSize(2)
+            self.mono.out.link(manip.inputImage)
+            self.preview = self.video = manip.out
         if meter:
             colour = pipeline.createColorCamera()
             colour.setResolution(dai.ColorCameraProperties.SensorResolution.THE_1080_P)
@@ -369,7 +431,9 @@ def add_extras(dai, pipeline, cam, stereo, extras, tracker):
         manip.inputImage.setQueueSize(1)
         manip.inputImage.setBlocking(False)
         every.outputs["out"].link(manip.inputImage)
-        if stereo is not None:
+        # (zoomed, its objects have no distance: the camera's spatial objects would take their boxes as fractions of the
+        # whole picture, the depth's, not of the middle part they're found in)
+        if stereo is not None and getattr(tracker, "zoom", 1.0) <= 1.001:
             nn = pipeline.create(dai.node.YoloSpatialDetectionNetwork)
             nn.setBoundingBoxScaleFactor(0.4)  # the middle of each box: its distance, not the background's
             nn.setDepthLowerThreshold(100)
@@ -461,7 +525,7 @@ class PictureOnly:
 
     RESOLUTION = (1920, 1080)
 
-    def __init__(self, dai, device, extras, fps=None, depth=False, mjpeg=False, frame_height=640, night=False, meter=False, mono=None):
+    def __init__(self, dai, device, extras, fps=None, depth=False, mjpeg=False, frame_height=640, night=False, meter=False, mono=None, zoom=1.0):
         import mediapipe_utils as mpu
 
         self.device = device
@@ -476,12 +540,16 @@ class PictureOnly:
         _, self.scale_nd = mpu.find_isp_scale_params(frame_height * sw / sh, self.RESOLUTION, is_height=False)
         self.img_h = int(round(sh * self.scale_nd[0] / self.scale_nd[1]))
         self.img_w = int(round(sw * self.scale_nd[0] / self.scale_nd[1]))
+        self.resolution = self.RESOLUTION
         if self.mono is not None:
             night_geometry(self)
+        zoom_geometry(self, zoom, self.mono is not None)
         cameras = device.getConnectedCameras()
         self.has_depth = bool(depth and dai.CameraBoardSocket.LEFT in cameras and dai.CameraBoardSocket.RIGHT in cameras)
         self.stereo = self.has_depth and bool(extras.get("detect") or extras.get("picture") in DEPTH_VIEWS)
         self.internal_fps = fps or 30
+        if self.resolution[0] > 1920:
+            self.internal_fps = min(self.internal_fps, 30)  # (its 4K sensor size, zoomed: 30 a second at most)
         device.startPipeline(self.create_pipeline(dai, extras))
         self.q_video = device.getOutputQueue(name="cam_out", maxSize=1, blocking=False)
 
@@ -489,10 +557,10 @@ class PictureOnly:
         pipeline = dai.Pipeline()
         pipeline.setOpenVINOVersion(version=dai.OpenVINO.Version.VERSION_2021_4)
         if self.mono is not None:
-            cam = NightCamera(dai, pipeline, self.internal_fps, self.meter, self.mono)
+            cam = NightCamera(dai, pipeline, self.internal_fps, self.meter, self.mono, crop=self.night_crop)
         else:
             cam = pipeline.createColorCamera()
-            cam.setResolution(dai.ColorCameraProperties.SensorResolution.THE_1080_P)
+            cam.setResolution(dai.ColorCameraProperties.SensorResolution.THE_1080_P if self.resolution[0] <= 1920 else dai.ColorCameraProperties.SensorResolution.THE_4_K)
             cam.setBoardSocket(dai.CameraBoardSocket.RGB)
             cam.setInterleaved(False)
             cam.setIspScale(self.scale_nd[0], self.scale_nd[1])
@@ -613,7 +681,7 @@ def simulate(args):
     base = [(0, 0), (-.04, -.03), (-.08, -.07), (-.11, -.10), (-.13, -.13), (-.035, -.12), (-.04, -.17), (-.043, -.20), (-.045, -.23),
             (0, -.125), (0, -.18), (0, -.215), (0, -.245), (.03, -.115), (.035, -.165), (.038, -.195), (.04, -.22), (.055, -.10), (.065, -.135), (.07, -.16), (.075, -.18)]
     status("running", camera="Simulated OAK camera", width=w, height=h, depth=True, depthCameras=True, detect=bool(args.detect), picture=args.picture, motion=bool(args.motion),
-           hands=not args.no_hands, night=False, infrared=False,
+           hands=not args.no_hands, night=False, infrared=False, zoom=round(max(1.0, min(4.0, float(args.zoom or 1.0))), 2),
            warning="This camera has no infrared light, so it can't use night vision." if args.night == "on" else None)
     t0 = time.time()
     frame = np.zeros((h, w, 3), dtype=np.uint8)
@@ -840,6 +908,9 @@ def run(args):
 
     import numpy as np
 
+    # (its zoom: zoom_geometry; 1 again for this run if the camera won't start with it)
+    zooming = {"z": max(1.0, min(4.0, float(args.zoom or 1.0)))}
+
     class Tracker(Base):
         def __init__(self, night=False, mono=None, **kw):
             self.night = night
@@ -852,11 +923,12 @@ def run(args):
         def camera_geometry(self):
             if self.mono is not None:
                 night_geometry(self)
+            zoom_geometry(self, zooming["z"], self.mono is not None)
 
         def create_night_camera(self, pipeline):
             if self.mono is None:
                 return None
-            return NightCamera(dai, pipeline, self.internal_fps, meter=self.night and args.night == "auto", socket=self.mono)
+            return NightCamera(dai, pipeline, self.internal_fps, meter=self.night and args.night == "auto", socket=self.mono, crop=getattr(self, "night_crop", None))
 
         # Objects, the depth picture and the motion picture, alongside the hands (add_extras).
         def extend_pipeline(self, pipeline, cam, stereo):
@@ -965,7 +1037,7 @@ def run(args):
             if "pic_out" in queues:
                 disparity = queues["pic_out"].tryGet()
                 if disparity is not None:
-                    depth_now = depth_picture(disparity.getFrame(), tracker.max_disparity, w, h)
+                    depth_now = depth_picture(disparity.getFrame(), tracker.max_disparity, w, h, getattr(tracker, "zoom", 1.0))
                     if view == "depth":
                         picture = encode(depth_now)
                 if view in ("blend", "side") and depth_now is not None:
@@ -1092,7 +1164,7 @@ def run(args):
                 if hands:
                     tracker = Tracker(**common, **extra, device=device, mjpeg=mjpeg, night=night, mono=mono)
                 else:
-                    tracker = PictureOnly(dai, device, extras, fps=args.fps, depth=args.xyz, mjpeg=mjpeg, night=night, meter=night and args.night == "auto", mono=mono)
+                    tracker = PictureOnly(dai, device, extras, fps=args.fps, depth=args.xyz, mjpeg=mjpeg, night=night, meter=night and args.night == "auto", mono=mono, zoom=zooming["z"])
                 if infrared:
                     set_infrared(device, night, args.ir_dots)
         except SystemExit:
@@ -1113,6 +1185,13 @@ def run(args):
                 imu_tried = True
                 warnings.append("Its motion sensor couldn't run alongside the rest, so it isn't read.")
                 status("starting", message="Starting the OAK camera again without its motion sensor…")
+                time.sleep(2)  # until the camera is let go
+                continue
+            if zooming["z"] > 1.001:
+                # Zoomed, it wouldn't start (the 4K sensor size, say, with all the rest): started again unzoomed.
+                zooming["z"] = 1.0
+                warnings.append(f"Its zoom couldn't run alongside the rest on this camera ({text.splitlines()[0][:160] if text else 'no reason given'}), so its picture isn't zoomed.")
+                status("starting", message="Starting the OAK camera again without its zoom…")
                 time.sleep(2)  # until the camera is let go
                 continue
             if extras.get("h264"):
@@ -1163,7 +1242,7 @@ def run(args):
         status("running", camera=getattr(getattr(tracker, "device", None), "getDeviceName", lambda: "OAK camera")(), width=tracker.img_w, height=tracker.img_h,
                depth=bool(getattr(tracker, "xyz", False) or getattr(tracker, "has_depth", False)), depthCameras=stereo, id=device.getMxId(), usb=usb, jpeg="camera" if mjpeg else "computer",
                detect="det_out" in streams, picture=view, motion="motion_out" in streams or getattr(tracker, "host_motion", False), imu="imu_out" in streams, imuToCamera=imu_to_camera(device) if "imu_out" in streams else None, hands=hands,
-               h264="h264_out" in streams,
+               h264="h264_out" in streams, zoom=round(getattr(tracker, "zoom", 1.0), 2),
                night=night, infrared=infrared, warning=" ".join(dict.fromkeys(warnings)) or None)
         change = None
         try:
@@ -1232,6 +1311,7 @@ def main():
     ap.add_argument("--h264", action="store_true", help="the colour picture as H.264 too, from the camera's encoder (remote recording's full screen)")
     ap.add_argument("--night", choices=["auto", "on", "off"], default="off", help="night vision by the camera's infrared light (OAK-D Pro)")
     ap.add_argument("--ir-dots", action="store_true", help="the infrared dot projector on, day or night (better depth; dots on the black-and-white pictures)")
+    ap.add_argument("--zoom", type=float, default=1.0, help="zoomed into the middle of its picture, on the camera: 1 to 4 (zoom_geometry)")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--simulate", action="store_true")

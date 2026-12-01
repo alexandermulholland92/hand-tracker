@@ -492,6 +492,7 @@ class HandTrackerBpf:
                     _img_w = self.img_w,
                     _frame_size = self.frame_size,
                     _crop_w = self.crop_w,
+                    _crop_h = getattr(self, "crop_h", 0),
                     _IF_XYZ = "" if self.xyz else '"""',
                     _body_pre_focusing = self.body_pre_focusing,
                     _body_score_thresh = self.body_score_thresh,

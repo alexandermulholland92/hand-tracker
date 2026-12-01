@@ -139,6 +139,7 @@ const STEPS = [
   ["several-cameras-settings", [], ({ js }) => checkSeveralCamerasSettings(js)],
   ["webcam-settings", [], ({ js }) => checkWebcamSettings(js)],
   ["zoom", [], ({ js }) => checkZoom(js)],
+  ["oak-zoom", [], ({ js }) => checkOakZoom(js)],
   ["several-oak-cameras", [], ({ js }) => checkSeveralOakCameras(js)],
   ["oak-tiles-far", [], ({ js }) => checkOakTilesFar(js)],
   ["oak-options", [], ({ js }) => checkOakOptions(js)],
@@ -3696,6 +3697,37 @@ async function checkZoom(js) {
   const v = r.view || {}, vb = r.viewBack || {};
   check("Zoom what you see in Hand Tracker: Ctrl+scrolled (a trackpad's pinch) on the picture it zooms in there, only on this screen (what's tracked unchanged); plain scrolling scrolls the page; double-clicked, back",
     r.plain === 1 && v.s > 2 && v.x < 0 && v.y < 0 && /scale/.test(v.transform || "") && v.chip && v.tracked && v.tracked[0] === w[0] && vb.s === 1 && vb.transform === "", JSON.stringify({ view: v, viewBack: vb, plain: r.plain }));
+}
+
+// An OAK camera zoomed (the user, 2026-11-30: "yes fix the oak helper"): its Zoom, set under its ⚙, starts it again with
+// --zoom (oak_bridge.py's zoom_geometry, on the camera: its hands found in its picture's middle), which its helper says
+// it has; set back, unzoomed again. The main window's Zoom, with an OAK camera there, does the same for it.
+async function checkOakZoom(js) {
+  const r = await js(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const $ = (id) => document.getElementById(id);
+    const id = "oak:SIMULATED-OAK-A";
+    MultiCamera.setOakSettings(id, null);
+    const seen = [];
+    const off = desktop.oak.onStreamStatus((s) => s.status === "running" && seen.push((s.zoom || 1)));
+    await MultiCamera.start([id]);
+    for (let i = 0; i < 150 && !seen.length; i++) await sleep(200);
+    const out = { first: seen.slice(), row: CameraSettings.html({ id, tracking: true, oak: MultiCamera.oakSettings(id) }).includes('data-csset="zoom"') };
+    MultiCamera.setOakSettings(id, { zoom: 200 });
+    for (let i = 0; i < 150 && !seen.includes(2); i++) await sleep(200);
+    out.zoomed = seen.slice();
+    out.with = (() => { const w = MultiCamera._tiles()[0].oakWith; return w ? JSON.parse(w).zoom : null; })();
+    out.kept = MultiCamera.oakSettings(id).zoom;
+    MultiCamera.setOakSettings(id, null);
+    for (let i = 0; i < 150 && seen[seen.length - 1] !== 1; i++) await sleep(200);
+    out.back = seen.slice(-1)[0];
+    off();
+    MultiCamera.close();
+    await sleep(800);
+    return out;
+  })()`).catch((err) => ({ error: String((err && err.message) || err) }));
+  check("An OAK camera's Zoom (under its ⚙): it starts again zoomed on the camera (its helper says 2×), kept for it; set back, unzoomed",
+    !r.error && r.row && (r.first || [])[0] === 1 && (r.zoomed || []).includes(2) && r.with === 2 && r.kept === 200 && r.back === 1, JSON.stringify(r));
 }
 
 // Far-away hands with OAK cameras in tiles: it runs on the camera, so turning it on (or off)

@@ -299,6 +299,7 @@
     model: ["Hand model", [["lite", "Lite"], ["full", "Full"]]],
     hands: ["Hands", [[1, "One"], [2, "Two"]]],
     fps: ["Frame rate", [[0, "Automatic"], [60, "60"]]],
+    zoom: ["Zoom", [[100, "None"], [150, "1.5×"], [200, "2×"], [300, "3×"], [400, "4×"]]],
     picture: ["Picture", [["color", "Colour"], ["depth", "Depth"], ["blend", "Colour + depth"], ["side", "Colour | depth"], ["left", "Left mono"], ["right", "Right mono"]]],
     night: ["Night vision", [["auto", "Automatic"], ["on", "On"], ["off", "Off"]]],
   };
@@ -449,11 +450,12 @@
       OAK_CHOICES[k][1].map(([v, t]) => `<option value="${v}"${String(o[k]) === String(v) ? " selected" : ""}>${t}</option>`).join("") + "</select></div>";
     const sw = (k) => `<div class="row"><span class="grow">${OAK_SWITCHES[k]}</span><button type="button" class="small${o[k] ? " on" : ""}" data-oakid="${id}" data-oakset="${k}" aria-pressed="${!!o[k]}"${dis}>${o[k] ? "On" : "Off"}</button></div>`;
     const depth = o.hasDepth !== false, infrared = o.infrared !== false;
-    return `<div class="oakset" id="${setId(c.id)}">` + first + choice("model") + choice("hands") + (depth ? sw("depth") : "") + choice("fps") + sw("detect") + (typeof o.showObjects === "boolean" ? sw("showObjects") : "") + (depth ? choice("picture") : "") +
+    if (o.zoom === undefined) o.zoom = 100; // (a computer from before: none)
+    return `<div class="oakset" id="${setId(c.id)}">` + first + choice("model") + choice("hands") + (depth ? sw("depth") : "") + choice("fps") + choice("zoom") + sw("detect") + (typeof o.showObjects === "boolean" ? sw("showObjects") : "") + (depth ? choice("picture") : "") +
       (infrared ? choice("night") + sw("dots") : "") + sw("imu") +
       `<div class="sub">${infrared ? (o.infrared === null ? "Night vision needs an infrared light (OAK-D Pro); Automatic turns it on when it's dark. " : "Night vision: Automatic turns it on when it's dark. ") : "This camera has no infrared light, so no night vision. "}` +
       (depth ? "Picture: Colour + depth lays the depth over the colour picture; Colour | depth puts them side by side; Left or Right mono is that black-and-white camera, the hands found on it (Night vision On lights it). " : "") +
-      "Changed while the camera runs, it starts again with them (a few seconds).</div></div>";
+      "Zoom: its picture's middle, on the camera, so hands further away come out bigger (its objects then have no distance). Changed while the camera runs, it starts again with them (a few seconds).</div></div>";
   }
   $("camRows").addEventListener("click", (e) => {
     const b = e.target.closest && e.target.closest("button");
@@ -506,7 +508,7 @@
     }
     if (e.target.dataset.oakset) {
       const k = e.target.dataset.oakset, v = e.target.value;
-      command("oak", { oak: { id: e.target.dataset.oakid, options: { [k]: k === "hands" || k === "fps" ? Number(v) : v } } });
+      command("oak", { oak: { id: e.target.dataset.oakid, options: { [k]: k === "hands" || k === "fps" || k === "zoom" ? Number(v) : v } } });
       return;
     }
     const id = e.target.dataset.id;

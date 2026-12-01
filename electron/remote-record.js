@@ -210,7 +210,7 @@ function cleanPick(p) {
 }
 // One OAK camera's own settings, from a request: which ("oak:<id>"), and any of its hand model,
 // one or two hands, depth, frame rate, finding objects, picture, night vision, infrared dots and motion sensor.
-const OAK_CHOICES = { model: ["lite", "full"], hands: [1, 2], fps: [0, 60], picture: ["color", "depth", "blend", "side", "left", "right"], night: ["auto", "on", "off"] };
+const OAK_CHOICES = { model: ["lite", "full"], hands: [1, 2], fps: [0, 60], zoom: [100, 150, 200, 300, 400], picture: ["color", "depth", "blend", "side", "left", "right"], night: ["auto", "on", "off"] };
 function cleanOak(o) {
   if (!o || typeof o !== "object" || typeof o.id !== "string" || !/^oak:[A-Za-z0-9._-]{1,64}$/.test(o.id) || !o.options || typeof o.options !== "object") return null;
   const options = {};

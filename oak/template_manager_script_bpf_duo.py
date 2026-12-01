@@ -15,6 +15,7 @@ img_h = ${_img_h}
 img_w = ${_img_w}
 frame_size = ${_frame_size}
 crop_w = ${_crop_w}
+crop_h = ${_crop_h}  # (Hand Tracker: where its picture is in the whole, its depth's, zoomed: oak_bridge.py zoom_geometry)
 
 ${_TRACE1} ("Starting manager script node")
 
@@ -530,7 +531,7 @@ while True:
             conf_data.depthThresholds.upperThreshold = 10000
             zone_size = max(int(sqn_rr_size * frame_size / 10), 8)
             c_x = int(sqn_lms[0] * frame_size -zone_size/2 + crop_w)
-            c_y = int(sqn_lms[1] * frame_size -zone_size/2 - pad_h)
+            c_y = int(sqn_lms[1] * frame_size -zone_size/2 - pad_h + crop_h)
             rect_center = Point2f(c_x, c_y)
             rect_size = Size2f(zone_size, zone_size)
             conf_data.roi = Rect(rect_center, rect_size)
@@ -544,7 +545,7 @@ while True:
             coords = xyz_data[0].spatialCoordinates
             xyz = [coords.x, coords.y, coords.z]
             roi = xyz_data[0].config.roi
-            xyz_zone = [int(roi.topLeft().x - crop_w), int(roi.topLeft().y), int(roi.bottomRight().x - crop_w), int(roi.bottomRight().y)]
+            xyz_zone = [int(roi.topLeft().x - crop_w), int(roi.topLeft().y - crop_h), int(roi.bottomRight().x - crop_w), int(roi.bottomRight().y - crop_h)]
             ${_IF_XYZ}
 
             hand_landmarks["lm_score"].append(lm_score)

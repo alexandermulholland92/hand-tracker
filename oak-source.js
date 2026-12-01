@@ -97,6 +97,8 @@
       // Night vision (OAK-D Pro: its infrared light): Automatic unless set; its dot projector too, if asked.
       night: ["auto", "on", "off"].includes(oak.night) ? oak.night : "auto",
       dots: !!oak.dots,
+      // (zoomed into the middle of its picture, on the camera: 1.5 to 4; the main window's Zoom)
+      zoom: Number(oak.zoom) > 1 && Number(oak.zoom) <= 4 ? Number(oak.zoom) : undefined,
     };
   }
 

@@ -414,6 +414,9 @@
     model: (v) => ["lite", "full"].includes(v), hands: (v) => [1, 2].includes(v), depth: (v) => typeof v === "boolean", fps: (v) => [0, 60].includes(v),
     detect: (v) => typeof v === "boolean", picture: (v) => OakSource.VIEWS.includes(v), night: (v) => ["auto", "on", "off"].includes(v), dots: (v) => typeof v === "boolean",
     imu: (v) => typeof v === "boolean", showObjects: (v) => typeof v === "boolean",
+    // (its zoom, its percent: on the camera, its picture's middle, which its hands are found in, shown and recorded; the
+    // user, 2026-11-30, "yes fix the oak helper")
+    zoom: (v) => [100, 150, 200, 300, 400].includes(v),
   };
   const oakOwn = (id) => ((prefs && prefs.oakCameraOptions) || {})[id] || {};
   // Its settings as they are: { model, hands, depth, fps, detect, picture, night, dots, imu }. imu: its motion
@@ -422,7 +425,7 @@
     const own = oakOwn(id), main = tileOptions.oak || {};
     const o = { model: modelOf() === 1 ? "full" : "lite", hands: 2, depth: true, fps: Number(main.fps) || 0, detect: !!main.chosenDetect, picture: OakSource.VIEWS.includes(main.picture) ? main.picture : "color",
       night: ["on", "off"].includes(main.night) ? main.night : "auto", dots: !!main.dots, imu: false,
-      showObjects: true }; // (Show objects: the objects it finds drawn on its picture, here and in remote recording's previews; 2026-11-15)
+      showObjects: true, zoom: 100 }; // (Show objects: the objects it finds drawn on its picture, here and in remote recording's previews; 2026-11-15)
     for (const k of Object.keys(OAK_OWN)) if (OAK_OWN[k](own[k])) o[k] = own[k];
     return o;
   }
@@ -434,7 +437,8 @@
     const hands = tracking(t), o = oakSettingsOf(t.deviceId), main = tileOptions.oak || {};
     const options = OakSource.cameraOptions({ ...main, fps: o.fps, detect: o.detect || !!main.needObjects, picture: o.picture, night: o.night, dots: o.dots });
     // (h264: its colour picture as H.264 too, from the camera's own encoder: remote recording's full screen plays it)
-    return { lm: o.model, twoHands: o.hands !== 1, xyz: o.depth, ...(hands ? oakFar(tileOptions.far) : { far: null, allHands: false }), ...options, hands, imu: !!o.imu, h264: true };
+    return { lm: o.model, twoHands: o.hands !== 1, xyz: o.depth, ...(hands ? oakFar(tileOptions.far) : { far: null, allHands: false }), ...options, hands, imu: !!o.imu, h264: true,
+      zoom: o.zoom > 100 ? o.zoom / 100 : undefined }; // (its own zoom, never the main window's OAK camera's)
   }
   // An OAK camera keeps what it was started with: one that's running (or failed) is started
   // again when that changes (the hands, with hand tracking off or on; far-away hands; its

@@ -275,6 +275,8 @@ class OakCamera {
     if (Number.isInteger(options.fps) && options.fps >= 10 && options.fps <= 60) args.push("--fps", String(options.fps));
     if (["auto", "on", "off"].includes(options.night)) args.push("--night", options.night);
     if (options.dots) args.push("--ir-dots");
+    // (zoomed into the middle of its picture, on the camera: oak_bridge.py zoom_geometry)
+    if (Number(options.zoom) > 1 && Number(options.zoom) <= 4) args.push("--zoom", String(Number(options.zoom)));
     const proc = spawn(this.paths.python, args, { windowsHide: true });
     this.proc = proc;
     let buf = Buffer.alloc(0), err = "";

@@ -442,6 +442,7 @@ class HandTracker:
                     _img_w = self.img_w,
                     _frame_size = self.frame_size,
                     _crop_w = self.crop_w,
+                    _crop_h = getattr(self, "crop_h", 0),
                     _IF_XYZ = "" if self.xyz else '"""',
                     _IF_USE_HANDEDNESS_AVERAGE = "" if self.use_handedness_average else '"""',
                     _single_hand_tolerance_thresh= self.single_hand_tolerance_thresh,
