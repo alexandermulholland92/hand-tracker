@@ -9080,6 +9080,34 @@ async function checkModelsIn(js) {
       ar.magic === "HTPK" && ar.meshes >= 1 && ar.triangles === 12 && ar.textured && ar.uvs && ar.size.every((v) => Math.abs(v - 0.12) < 1e-3) && Math.abs(ar.bottom) < 1e-6 &&
         ar.guessed[0] === false && ar.guessed[1] === true && Math.abs(ar.guessedSize - 0.3) < 1e-3 && ar.kind === null && ar.button === true &&
         ar.back.textured && ar.back.triangles === 12 && ar.back.size.every((v) => Math.abs(v - 0.12) < 1e-3), JSON.stringify(ar));
+    // ...and a model coloured at its corners (as a depth scan and a browser build are), its colours as floats and as a
+    // glTF file's bytes (three.js 0.128 has no getComponent, and its getX gives bytes as 0-255): the pack's (sRGB) and PLY's
+    const vc = await mjs(`(async () => {
+      const T = THREE, out = {};
+      for (const kind of ["float", "bytes"]) {
+        const g = new T.BufferGeometry();
+        g.setAttribute("position", new T.Float32BufferAttribute([0, 0, 0, 0.1, 0, 0, 0, 0.1, 0], 3));
+        g.setAttribute("color", kind === "float" ? new T.Float32BufferAttribute([128 / 255, 0, 1, 0, 1, 0, 0, 0, 1], 3)
+          : new T.BufferAttribute(new Uint8Array([128, 0, 255, 0, 255, 0, 0, 0, 255]), 3, true));
+        const glb = await ModelImport.toGlb(new T.Mesh(g, new T.MeshStandardMaterial({ vertexColors: true })));
+        g.dispose();
+        try {
+          const b = (await ModelAR.pack(glb, 1)).bytes, n = new DataView(b.buffer, b.byteOffset).getUint32(4, true);
+          const m0 = JSON.parse(new TextDecoder().decode(b.subarray(8, 8 + n))).meshes[0];
+          const ply = (await ModelExport.files(glb, ["ply"], "corners"))[0].data;
+          const start = new TextDecoder().decode(ply.subarray(0, 600)).indexOf("end_header\\n") + 11;
+          const plyColours = [];
+          for (let v = 0; v < 3; v++) plyColours.push(...ply.subarray(start + v * 27 + 24, start + v * 27 + 27));
+          out[kind] = { pack: m0.colours ? Array.from(b.subarray(8 + n + m0.colours.at, 8 + n + m0.colours.at + 12)) : null, ply: plyColours };
+        } catch (e) {
+          out[kind] = { error: e.message || String(e) };
+        }
+      }
+      return out;
+    })()`);
+    const packWant = JSON.stringify([188, 0, 255, 255, 0, 255, 0, 255, 0, 0, 255, 255]), plyWant = JSON.stringify([128, 0, 255, 0, 255, 0, 0, 0, 255]);
+    check("...a model coloured at its corners (as depth scans and browser builds are): its pack for AR has its colours (sRGB: 50% red shown as 188), as PLY has (128), from float colours and from a glTF's bytes alike",
+      ["float", "bytes"].every((k) => vc[k] && JSON.stringify(vc[k].pack) === packWant && JSON.stringify(vc[k].ply) === plyWant), JSON.stringify(vc));
     check("...WebXR's depth picture (across an upright phone's view) turned the way the view is, its camera's numbers from the view (67.5 / 67.2, its middle 45 / 80) and where the phone was (y down, z ahead)",
       ps.webxr.w === 90 && ps.webxr.h === 160 && ps.webxr.fx === 67.5 && Math.abs(ps.webxr.fy - 67.2) < 1e-4 && ps.webxr.cx === 45 && ps.webxr.cy === 80 &&
         JSON.stringify(ps.webxr.at) === JSON.stringify([1000, 1050, 1159]) && JSON.stringify(ps.webxr.R) === JSON.stringify([1, 0, 0, 0, -1, 0, 0, 0, -1]) && Math.abs(ps.webxr.t[1] - 1.2) < 1e-6, JSON.stringify(ps.webxr));

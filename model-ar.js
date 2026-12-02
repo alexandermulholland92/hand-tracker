@@ -60,6 +60,15 @@
 
   const sizeText = (m) => m.size.map((v) => `${(v * 100).toFixed(v < 0.1 ? 1 : 0)}`).join(" × ") + " cm";
 
+  // A vertex colour as 0-1 values. (three.js 0.128's attributes have no getComponent, and their getX gives a
+  // normalized attribute's stored whole numbers, 0-255 or 0-65535, as a glTF file's bytes or shorts are loaded.)
+  function colourAt(attr, i) {
+    const a = attr.array;
+    const most = !attr.normalized ? 1 : a instanceof Uint8Array || a instanceof Uint8ClampedArray ? 255 : a instanceof Uint16Array ? 65535
+      : a instanceof Int8Array ? 127 : a instanceof Int16Array ? 32767 : 1;
+    return [attr.getX(i) / most, attr.getY(i) / most, attr.getZ(i) / most];
+  }
+
   // ----- The Android app's pack: plain meshes in metres -----
   // "HTPK", a 4-byte little-endian length, its JSON ({ meshes: [{ vertices, triangles, positions, normals, uvs, colours,
   // indices, colour: [r, g, b, a], texture: { at, bytes, type } }] }: each array's place in the bytes after it, 4-byte
@@ -114,8 +123,9 @@
         colours = new Uint8Array(colAttr.count * 4);
         for (let i = 0; i < colAttr.count; i++) {
           // (vertex colours: linear in glTF, sRGB for the screen)
+          const rgb = colourAt(colAttr, i);
           for (let c = 0; c < 3; c++) {
-            const v = Math.max(0, Math.min(1, colAttr.getComponent(i, c)));
+            const v = Math.max(0, Math.min(1, rgb[c]));
             colours[4 * i + c] = Math.round(255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055));
           }
           colours[4 * i + 3] = 255;

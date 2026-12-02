@@ -83,6 +83,14 @@
 
   const firstMaterial = (o) => [].concat(o.material || [])[0] || null;
   const byte = (v) => Math.max(0, Math.min(255, Math.round(v * 255)));
+  // A vertex colour as 0-1 values (three.js 0.128's getX gives a normalized attribute's stored whole numbers,
+  // 0-255 or 0-65535, as a glTF file's bytes or shorts are loaded).
+  function colourAt(attr, i) {
+    const a = attr.array;
+    const most = !attr.normalized ? 1 : a instanceof Uint8Array || a instanceof Uint8ClampedArray ? 255 : a instanceof Uint16Array ? 65535
+      : a instanceof Int8Array ? 127 : a instanceof Int16Array ? 32767 : 1;
+    return [attr.getX(i) / most, attr.getY(i) / most, attr.getZ(i) / most];
+  }
 
   // ----- PLY (binary, little-endian): x y z, nx ny nz (meshes), red green blue; faces for meshes -----
   function writePly(scene) {
@@ -101,7 +109,7 @@
         p.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
         if (nor) n.fromBufferAttribute(nor, i).applyMatrix3(normalMatrix).normalize();
         else n.set(0, 0, 0);
-        let rgb = col ? [col.getX(i), col.getY(i), col.getZ(i)] : uv ? sample(uv.getX(i), uv.getY(i)) : sample(0, 0);
+        let rgb = col ? colourAt(col, i) : uv ? sample(uv.getX(i), uv.getY(i)) : sample(0, 0);
         if (col && uv && firstMaterial(o) && firstMaterial(o).map) rgb = sample(uv.getX(i), uv.getY(i)).map((c, k) => c * rgb[k]);
         verts.push([p.x, p.y, p.z, n.x, n.y, n.z, byte(rgb[0]), byte(rgb[1]), byte(rgb[2])]);
       }
@@ -170,7 +178,7 @@
       for (let i = 0; i < pos.count; i++) {
         p.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
         // (a point cloud's colour after each point, as MeshLab and CloudCompare read it)
-        const rgb = o.isPoints ? (col ? [col.getX(i), col.getY(i), col.getZ(i)] : sample(0, 0)) : null;
+        const rgb = o.isPoints ? (col ? colourAt(col, i) : sample(0, 0)) : null;
         lines.push(rgb ? `v ${p.x} ${p.y} ${p.z} ${rgb.map((c) => c.toFixed(4)).join(" ")}` : `v ${p.x} ${p.y} ${p.z}`);
       }
       if (o.isPoints) {
