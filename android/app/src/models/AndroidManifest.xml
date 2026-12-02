@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 3D Models (the "models" flavor, 2026-12-02): the 3D Models page alone. Neither the hand mouse nor remote recording:
+     this phone's control (its camera window and its accessibility service), Sentry mode's alerts (their watcher and its
+     start after a restart) and what Cluster asks about recording aren't in it, as in Recording Converter. Its own, as
+     Hand Tracker has them: its AR (src/ar: Google's ARCore, a model seen in the room and an object scanned with the
+     phone's depth), optional so it installs on phones without ARCore. (Its requests to computers and to Cluster's
+     devices go over sockets of their own, RemotePlugin's and ClusterPlugin's: no plain-HTTP setting needed.) -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <permission android:name="com.handtracker.permission.APP_STATE" tools:node="remove" />
+    <uses-permission android:name="com.handtracker.permission.APP_STATE" tools:node="remove" />
+    <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
+    <application>
+        <service android:name=".PhoneControlService" tools:node="remove" />
+        <service android:name=".HandControlService" tools:node="remove" />
+        <service android:name=".SentryWatchService" tools:node="remove" />
+        <receiver android:name=".SentryWatchBoot" tools:node="remove" />
+        <provider android:name=".AppStateProvider" tools:node="remove" />
+        <meta-data android:name="com.google.ar.core" android:value="optional" />
+        <activity
+            android:name=".ModelArActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.NoActionBar"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode" />
+        <activity
+            android:name=".ArScanActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.NoActionBar"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode" />
+    </application>
+</manifest>

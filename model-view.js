@@ -86,8 +86,10 @@
 
   function picture(object, size = 256) {
     const T = global.THREE;
-    const renderer = new T.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    let renderer = null;
     try {
+      // (no picture, rather than no model, where 3D can't be had: WebGL turned off for the page)
+      renderer = new T.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
       renderer.setSize(size, size);
       renderer.outputEncoding = T.sRGBEncoding;
       const scene = new T.Scene();
@@ -106,8 +108,10 @@
       console.warn("The model's picture couldn't be made:", e);
       return "";
     } finally {
-      renderer.dispose();
-      if (renderer.forceContextLoss) renderer.forceContextLoss();
+      if (renderer) {
+        renderer.dispose();
+        if (renderer.forceContextLoss) renderer.forceContextLoss();
+      }
     }
   }
 

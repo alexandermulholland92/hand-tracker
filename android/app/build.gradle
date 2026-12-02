@@ -58,6 +58,12 @@ android {
             dimension "app"
             applicationId "com.handtracker.converter"
         }
+        // 3D Models (models: 3d-models.html first, 2026-12-02): the 3D Models page alone, with its AR (src/ar) and its way
+        // to Cluster's devices for building there.
+        models {
+            dimension "app"
+            applicationId "com.handtracker.models"
+        }
         // Cluster Call (clustercall: cluster-call.html first): video calls between your own devices over Tailscale.
         clustercall {
             dimension "app"
@@ -92,6 +98,7 @@ android {
         // depth; the user, 2026-12-02): Hand Tracker's alone (here and on Google Play)
         full.java.srcDirs += ["src/ar/java"]
         play.java.srcDirs += ["src/ar/java"]
+        models.java.srcDirs += ["src/ar/java"]
         cluster.java.srcDirs += ["src/calls/java"]
         clustercall.java.srcDirs += ["src/calls/java"]
         play.java.srcDirs += ["src/calls/java"]
@@ -104,6 +111,7 @@ android {
         mouse.assets.srcDirs = ["src/mouse/assets"]
         remote.assets.srcDirs = ["src/remote/assets"]
         converter.assets.srcDirs = ["src/converter/assets"]
+        models.assets.srcDirs = ["src/models/assets"]
         cluster.assets.srcDirs = ["src/cluster/assets"]
         play.assets.srcDirs = ["src/play/assets"]
     }
@@ -138,6 +146,7 @@ dependencies {
     // Hand Tracker's 3D Models: Google's ARCore (src/ar), optional on the phone (ARCore's own app from the Play Store)
     fullImplementation "com.google.ar:core:1.50.0"
     playImplementation "com.google.ar:core:1.50.0"
+    modelsImplementation "com.google.ar:core:1.50.0"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

@@ -573,6 +573,22 @@ contextBridge.exposeInMainWorld("desktop", {
       return () => ipcRenderer.removeListener("cluster:progress", listener);
     },
   },
+  // 3D Models' library as files, shared by Hand Tracker and the 3D Models app (electron/model-store.js; model-library.js
+  // uses it where shared() says so): list() -> entries; get(id) -> entry | null; glb(id) -> ArrayBuffer | null;
+  // put(entry, glb?) (glb: an ArrayBuffer, when it's new or changed); remove(id); onChange(fn(ids)) -> stop.
+  models: {
+    shared: () => ipcRenderer.invoke("models:shared"),
+    list: () => ipcRenderer.invoke("models:list"),
+    get: (id) => ipcRenderer.invoke("models:get", id),
+    glb: (id) => ipcRenderer.invoke("models:glb", id),
+    put: (entry, glb) => ipcRenderer.invoke("models:put", entry, glb),
+    remove: (id) => ipcRenderer.invoke("models:remove", id),
+    onChange: (fn) => {
+      const listener = (_event, ids) => fn(ids);
+      ipcRenderer.on("models:changed", listener);
+      return () => ipcRenderer.removeListener("models:changed", listener);
+    },
+  },
   // Cluster Call (its own app: electron/cluster-call.js): hello(device) -> { me, waiting: signals that came before the page
   // was ready, settings }; devices(device) -> your other devices on Tailscale; send(device, address, signal) -> its
   // reply; settings(change) -> { ringWhenClosed, canRingWhenClosed }; onSignal(cb): each call's signal as it comes.

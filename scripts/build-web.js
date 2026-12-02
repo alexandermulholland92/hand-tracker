@@ -45,6 +45,7 @@ const APP_FILES = [
   "sentry.js", "camera-video.js", "sentry-models.js", "models/kinds.js", "object-finder.js", "object-finder-worker.js", "second-look.js", "second-look-worker.js", "web-pc.js", "hid-core.js",
   "plant-namer.js", "plant-namer-worker.js", "plant-namer-ui.js", // (the plant namer, a beta: 2026-11-29; its model's downloaded, or the website's own copy)
   "remote-recording.html", "remote-recording.js", "recording-converter.html", "recording-converter.js",
+  "3d-models.html", "3d-models.js", // (3D Models' own app: its first page, 2026-12-02)
   "cluster.html", "cluster.js", // (Cluster's own app, on phones too)
   // (camera-tile.html loads them; a Kinect only runs in the computer apps)
   "kinect-view.js", "kinect-source.js", "body-tracker.js",

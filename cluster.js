@@ -1558,11 +1558,14 @@
   // whether its tab is showing: it opens a camera only while it is.
   // (Hand Tracker's Cluster on a phone, opened at the top of its page in place of it: a way back, as the Recording
   // Converter has)
-  const fromTracker = new URLSearchParams(location.search).get("in") === "hand-tracker";
+  // (3D Models, the app of its own, 2026-12-02: ?in=3d-models, its "Computers & devices": Cluster's devices it builds
+  // with, as Hand Tracker's are; its way back on a phone)
+  const openedIn = new URLSearchParams(location.search).get("in");
+  const fromTracker = openedIn === "hand-tracker" || openedIn === "3d-models";
   if (fromTracker && window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) {
     const back = document.createElement("a");
-    back.href = "index.html";
-    back.textContent = "← Back to tracker";
+    back.href = openedIn === "3d-models" ? "models.html" : "index.html";
+    back.textContent = openedIn === "3d-models" ? "← 3D Models" : "← Back to tracker";
     back.className = "back-link";
     document.querySelector("main > header").before(back);
   }

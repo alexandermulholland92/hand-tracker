@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- 3D Models (the "models" flavor): its own names, over src/main's. -->
+<resources>
+    <string name="app_name">3D Models</string>
+    <string name="title_activity_main">3D Models</string>
+    <string name="package_name">com.handtracker.models</string>
+    <string name="custom_url_scheme">com.handtracker.models</string>
+</resources>

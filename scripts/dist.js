@@ -7,7 +7,7 @@
  *                                          Raspberry Pi OS) and other ARM boards; built on Linux
  *   node scripts/dist.js mac               macOS (.dmg) for this Mac's processor, built on a Mac
  *   node scripts/dist.js mac --x64         macOS (.dmg) for Intel Macs (or --arm64: Apple silicon)
- *   ... --app mouse | remote | converter | cluster | clustercall   Hand Mouse, Remote Recording, Recording Converter, Cluster or Cluster Call, the
+ *   ... --app mouse | remote | converter | models | cluster | clustercall   Hand Mouse, Remote Recording, Recording Converter, 3D Models, Cluster or Cluster Call, the
  *                                          apps of their own built from this one: the same files,
  *                                          their own name, ID, start page (electron/main.js
  *                                          reads appKind) and files' names, so each installs
@@ -46,6 +46,13 @@ const APPS = {
     camera: "Recording Converter doesn't use the camera.",
     rules: [], // (no cameras, no hand mouse)
   },
+  // (3D Models: the 3D Models page alone, 2026-12-02; filming with an OAK camera's or a Kinect's depth too)
+  models: {
+    name: "3D Models", id: "com.handtracker.models", slug: "3d-models", file: "3DModels",
+    synopsis: "Build 3D models of small objects from pictures, look around them and save them in other formats",
+    camera: "3D Models films an object with the camera to build its model, and sees your hands to turn the model.",
+    rules: ["kinect", "oak"], // (OAK cameras and Kinects; no hand mouse)
+  },
   cluster: {
     name: "Cluster", id: "com.handtracker.cluster", slug: "hand-tracker-cluster", file: "Cluster",
     synopsis: "Your Raspberry Pis in one place: their health, camera rigs and updates",
@@ -65,7 +72,7 @@ const APPS = {
 const appAt = process.argv.indexOf("--app");
 const appKind = appAt >= 0 ? process.argv[appAt + 1] : null;
 if (appAt >= 0 && !APPS[appKind]) {
-  console.error("--app is mouse (Hand Mouse), remote (Remote Recording), converter (Recording Converter), cluster (Cluster) or clustercall (Cluster Call).");
+  console.error("--app is mouse (Hand Mouse), remote (Remote Recording), converter (Recording Converter), models (3D Models), cluster (Cluster) or clustercall (Cluster Call).");
   process.exit(1);
 }
 // The commit it's built from (Cluster's service reads it from a Pi's Hand Tracker, to tell whether

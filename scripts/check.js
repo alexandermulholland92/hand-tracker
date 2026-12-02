@@ -7954,6 +7954,142 @@ async function checkOwnApps() {
     w.win.destroy();
   }
 
+  // 3D Models (its own app, 2026-12-02): its first page opens the 3D Models page in its place, as the app's: no way back
+  // to a tracker, its computers and devices (each a window of its own here), and its own check (a box opened from an
+  // STL, kept in the library and read back, shown, saved in every format, taken out again).
+  {
+    const win = new BrowserWindow({
+      show: false, width: 1240, height: 900,
+      webPreferences: { preload: path.join(__dirname, "..", "electron", "preload.js"), contextIsolation: true, sandbox: true, backgroundThrottling: false },
+    });
+    try {
+      const landed = new Promise((resolve) => win.webContents.on("did-finish-load", () => win.webContents.getURL().endsWith("/models.html") && resolve(true)));
+      win.loadURL("app://hand-tracker/3d-models.html").catch(() => {}); // (its own load is cut short by the next page's)
+      out.models = { landed: await Promise.race([landed, sleep(15000).then(() => false)]) };
+      Object.assign(out.models, await win.webContents.executeJavaScript(`(async () => {
+        ${UNTIL}
+        await until(() => window.ModelsPage);
+        const link = (a) => (a.hidden ? null : [a.getAttribute("href"), a.target].join(" "));
+        const r = { title: document.title, back: !!document.querySelector("a.back-link"), menu: !$("devicesMenu").hidden,
+          computers: link($("computersLink")), cluster: link($("clusterDevicesLink")), shared: await desktop.models.shared() };
+        const st = await ModelsPage.selfTest();
+        r.selfTest = { ok: st.ok, ownApp: st.ownApp, webgl: st.webgl, shown: st.shown, formats: st.formats, error: st.error };
+        r.left = (await ModelLibrary.list()).filter((m) => m.name === "Self-test box").length;
+        return r;
+      })()`, true));
+    } catch (err) {
+      out.models = { ...(out.models || {}), error: String((err && err.message) || err) };
+    } finally {
+      win.destroy();
+    }
+  }
+
+  // The library Hand Tracker and 3D Models share on a computer (electron/model-store.js; the user: "Share on
+  // computers"): two stores on one folder, as the two apps are: what one keeps the other lists and reads, and is told
+  // of; taken out by one, gone for the other; no file half written left behind; a name that isn't a model's refused.
+  {
+    const ModelStore = require("../electron/model-store.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-check-shared-models-"));
+    const a = ModelStore.open(dir), b = ModelStore.open(dir);
+    const told = [];
+    b.onChange((ids) => told.push(...ids));
+    try {
+      const glb = Buffer.from("glTF\u0002\u0000\u0000\u0000 a stand-in for a model's bytes");
+      await a.put({ id: "mcheckshared1", name: "Kept by one app", created: 1 }, glb);
+      await sleep(800);
+      const got = await b.glb("mcheckshared1");
+      const r = { listed: (await b.list()).map((e) => e.name).join(), same: !!got && Buffer.compare(got, glb) === 0, told: told.includes("mcheckshared1") };
+      await a.put({ ...(await b.get("mcheckshared1")), name: "Renamed" }); // (an entry changed, its GLB kept)
+      r.renamed = ((await b.get("mcheckshared1")) || {}).name === "Renamed" && !!(await b.glb("mcheckshared1"));
+      told.length = 0;
+      await b.remove("mcheckshared1");
+      await sleep(800);
+      r.gone = !(await a.get("mcheckshared1")) && (await a.glb("mcheckshared1")) === null && told.includes("mcheckshared1");
+      r.files = fs.readdirSync(dir).join();
+      r.refused = await a.get("../outside").then(() => false, () => true);
+      out.sharedStore = r;
+    } catch (err) {
+      out.sharedStore = { error: String((err && err.message) || err) };
+    } finally {
+      a.close();
+      b.close();
+    }
+  }
+
+  // ...and Hand Tracker's 3D Models page with it: a model this app's page kept in its own database (before the library
+  // was shared) moved into the folder as the page opens, the database emptied; one the other app keeps, the page told
+  // of it and showing it.
+  {
+    const ModelStore = require("../electron/model-store.js");
+    const dir = process.env.HT_MODELS_DIR || path.join(app.getPath("userData"), "3d-models");
+    const win = new BrowserWindow({
+      show: false, width: 1240, height: 900,
+      webPreferences: { preload: path.join(__dirname, "..", "electron", "preload.js"), contextIsolation: true, sandbox: true, backgroundThrottling: false },
+    });
+    const js = (code) => win.webContents.executeJavaScript(code, true);
+    try {
+      await win.loadURL("app://hand-tracker/models.html");
+      await js(`new Promise((resolve, reject) => {
+        const req = indexedDB.open("hand-tracker-3d-models", 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains("models")) db.createObjectStore("models", { keyPath: "id" });
+          if (!db.objectStoreNames.contains("glb")) db.createObjectStore("glb");
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction(["models", "glb"], "readwrite");
+          tx.objectStore("models").put({ id: "mcheckmoved1", name: "Kept before", created: 5, info: {} });
+          tx.objectStore("glb").put(new Uint8Array([103, 108, 84, 70, 2, 0, 0, 0]).buffer, "mcheckmoved1");
+          tx.oncomplete = () => (db.close(), resolve(true));
+          tx.onerror = () => reject(tx.error);
+        };
+        req.onerror = () => reject(req.error);
+      })`);
+      await new Promise((resolve) => {
+        win.webContents.once("did-finish-load", resolve);
+        win.webContents.reload();
+      });
+      const r = await js(`(async () => {
+        ${UNTIL}
+        await until(() => window.ModelsPage);
+        const listed = (await ModelLibrary.list()).filter((m) => m.id === "mcheckmoved1").map((m) => m.name).join();
+        const glb = await ModelLibrary.glb("mcheckmoved1");
+        const left = await new Promise((resolve) => {
+          const req = indexedDB.open("hand-tracker-3d-models");
+          req.onsuccess = () => {
+            const db = req.result;
+            const count = db.transaction("models").objectStore("models").count();
+            count.onsuccess = () => (db.close(), resolve(count.result));
+            count.onerror = () => resolve(-1);
+          };
+          req.onerror = () => resolve(-1);
+        });
+        window.__told = [];
+        ModelLibrary.onChange((id) => window.__told.push(id || ""));
+        return { listed, bytes: glb ? glb.byteLength : 0, left };
+      })()`);
+      r.files = ["mcheckmoved1.json", "mcheckmoved1.glb"].every((f) => fs.existsSync(path.join(dir, f)));
+      const other = ModelStore.open(dir); // (the other app)
+      await other.put({ id: "mcheckother1", name: "From the other app", created: Date.now(), info: {} }, Buffer.from([103, 108, 84, 70, 2, 0, 0, 0]));
+      other.close();
+      Object.assign(r, await js(`(async () => {
+        ${UNTIL}
+        const told = await until(() => window.__told.length);
+        const shown = await until(() => document.querySelector('.model[data-id="mcheckother1"]'));
+        await ModelLibrary.remove("mcheckother1");
+        await ModelLibrary.remove("mcheckmoved1");
+        return { told: !!told, shown: !!shown, removed: !(await ModelLibrary.get("mcheckother1")) && !(await ModelLibrary.get("mcheckmoved1")) };
+      })()`));
+      r.filesGone = !fs.readdirSync(dir).some((f) => /^mcheck(moved|other)1\./.test(f));
+      out.sharedPage = r;
+    } catch (err) {
+      out.sharedPage = { error: String((err && err.message) || err) };
+    } finally {
+      win.destroy();
+    }
+  }
+
   const m = out.mouse || {}, r = out.remote || {}, rp = r.page || {}, c = out.converter || {};
   check("Hand Mouse (Windows, Mac, Linux): this computer, a phone controlling it, the Bluetooth mouse and My gestures; a phone's code to pair with, then no longer listening; this computer's camera and hand mouse at once, then both stopped",
     !m.error && m.platform === "desktop" && m.choices === "computer,linked,bluetooth,gestures" && m.code && m.linkedParts && m.linkOff && m.camera && m.mouseOn && m.cameras >= 1 && m.computerParts && m.stopped,
@@ -7966,6 +8102,15 @@ async function checkOwnApps() {
     !c.error && c.title === "Recording Converter" && c.heading === "Recording Converter" && !c.back && c.annotate && c.buttons === "Choose Recording,Convert Recordings…,Open Video…,Convert Videos…" &&
       c.selfTest && c.selfTest.ok === true,
     JSON.stringify(c));
+  const md = out.models || {}, ss = out.sharedStore || {}, sp = out.sharedPage || {};
+  check("3D Models (Windows, Mac, Linux): its first page opens the 3D Models page as the app's (no way back to a tracker), with its computers and Cluster's devices (each a window of its own), the library it shares; its own check: a box from an STL kept, read back, shown, saved in every format and taken out",
+    !md.error && md.landed && md.title === "3D Models" && !md.back && md.menu && md.computers === "remote.html _blank" && md.cluster === "cluster.html?in=3d-models _blank" && md.shared === true &&
+      md.selfTest && md.selfTest.ok === true && md.selfTest.ownApp === true && md.selfTest.webgl === true && md.selfTest.shown === true && md.left === 0,
+    JSON.stringify(md));
+  check("3D Models' library shared by Hand Tracker and the 3D Models app: what one keeps the other lists, reads and is told of; renamed; taken out by one, gone for the other; nothing half written left; a name outside it refused",
+    !ss.error && ss.listed === "Kept by one app" && ss.same && ss.told && ss.renamed && ss.gone && ss.files === "" && ss.refused, JSON.stringify(ss));
+  check("...Hand Tracker's 3D Models page moves what it kept in its own database into the shared library as it opens (the database emptied), and shows a model the other app keeps as soon as it's there",
+    !sp.error && sp.listed === "Kept before" && sp.bytes === 8 && sp.left === 0 && sp.files && sp.told && sp.shown && sp.removed && sp.filesGone, JSON.stringify(sp));
 }
 
 async function checkViewerVideo() {

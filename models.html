@@ -23,6 +23,18 @@
   header .app-icon { width: 26px; height: 26px; border-radius: 7px; }
   h1 { font-size: 19px; font-weight: 650; letter-spacing: -0.01em; margin: 0; color: var(--text-strong); }
   header .spacer { flex: 1; }
+  /* 3D Models, the app of its own: its computers and devices (models.js) */
+  #devicesMenu { position: relative; }
+  #devicesMenu > summary { list-style: none; cursor: pointer; user-select: none; display: block; color: var(--text); font-size: 13px; padding: 6px 13px;
+    border-radius: var(--radius-pill); background: var(--surface-2); border: 1px solid var(--border); }
+  #devicesMenu > summary::-webkit-details-marker { display: none; }
+  #devicesMenu > summary:hover { background: var(--surface-3); border-color: var(--accent); }
+  #devicesMenu[open] > summary { background: var(--accent-bg); border-color: var(--accent); color: var(--accent-fg); }
+  #devicesList { position: absolute; left: 0; top: calc(100% + 8px); z-index: 60; width: 300px; max-width: calc(100vw - 32px); padding: 12px 14px;
+    border-radius: var(--radius-m); background: var(--surface); border: 1px solid var(--card-border); box-shadow: var(--shadow); }
+  #devicesList a { display: block; color: var(--accent-text); font-size: 13px; line-height: 1.7; text-decoration: none; }
+  #devicesList a:hover { text-decoration: underline; }
+  #devicesList .note { font-size: 12px; color: var(--text-dim); margin-top: 6px; line-height: 1.45; }
   .card { background: var(--surface); border: 1px solid var(--card-border); border-radius: var(--radius-l); padding: 14px 16px; box-shadow: var(--shadow-s); }
   .section-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-faint); margin: 0 0 8px; }
   .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
@@ -112,6 +124,16 @@
 <header>
   <img class="app-icon" src="favicon.png" alt="" />
   <h1>3D Models</h1>
+  <!-- 3D Models, the app of its own (2026-12-02): the computers (building on one, filming with a rig's OAK) and Cluster's
+       devices (building through Cluster) it uses, added in the app itself with Hand Tracker's own pages (models.js) -->
+  <details id="devicesMenu" hidden>
+    <summary>Computers &amp; devices ▾</summary>
+    <div id="devicesList">
+      <a id="computersLink" href="remote.html">Computers and camera rigs</a>
+      <a id="clusterDevicesLink" href="cluster.html?in=3d-models">Cluster's devices</a>
+      <div class="note">Building a model on a computer, filming with a rig's OAK camera and building through Cluster use the ones added here.</div>
+    </div>
+  </details>
   <span class="spacer"></span>
   <button id="buildBtn" aria-pressed="false" title="Make a 3D model of a small object from pictures of it: film it with a camera, or open photos or a video of it">Build a model…</button>
   <button id="importBtn" class="primary" title="A 3D model from a scanning app (Polycam, RealityScan, KIRI Engine...) or from photogrammetry (Meshroom, COLMAP, OpenMVS): GLB, glTF, OBJ (with its MTL and pictures), PLY, STL or FBX, or a zip of them">Open model files…</button>

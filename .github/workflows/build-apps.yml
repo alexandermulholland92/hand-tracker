@@ -35,11 +35,12 @@ jobs:
 
       - run: npm run dist
 
-      # Hand Mouse, Remote Recording, Recording Converter and Cluster: the same app, each with
+      # Hand Mouse, Remote Recording, Recording Converter, 3D Models and Cluster: the same app, each with
       # its own name, ID and page (scripts/dist.js --app).
       - run: node scripts/dist.js portable --app mouse
       - run: node scripts/dist.js portable --app remote
       - run: node scripts/dist.js portable --app converter
+      - run: node scripts/dist.js portable --app models
       - run: node scripts/dist.js portable --app cluster
       - run: node scripts/dist.js portable --app clustercall
 
@@ -118,6 +119,7 @@ jobs:
       - run: node scripts/dist.js deb --app mouse
       - run: node scripts/dist.js deb --app remote
       - run: node scripts/dist.js deb --app converter
+      - run: node scripts/dist.js deb --app models
       - run: node scripts/dist.js deb --app cluster
       - run: node scripts/dist.js deb --app clustercall
 
@@ -127,18 +129,19 @@ jobs:
       - run: node scripts/dist.js deb --arm64 --app mouse
       - run: node scripts/dist.js deb --arm64 --app remote
       - run: node scripts/dist.js deb --arm64 --app converter
+      - run: node scripts/dist.js deb --arm64 --app models
       - run: node scripts/dist.js deb --arm64 --app cluster
       - run: node scripts/dist.js deb --arm64 --app clustercall
 
       # The packages install and remove cleanly, side by side: Hand Tracker with the USB rules OAK
       # cameras and the Kinect need (build/linux/*-oak.sh, *-kinect.sh), the OAK helper where Python
       # can read it and the Kinect's helper (its own check passing where it's installed), Remote
-      # Recording with its own OAK and Kinect rules, Hand Mouse with its own virtual mouse rule,
-      # Recording Converter with none; removing those three leaves Hand Tracker's.
+      # Recording and 3D Models with their own OAK and Kinect rules, Hand Mouse with its own virtual
+      # mouse rule, Recording Converter with none; removing those four leaves Hand Tracker's.
       - name: Install and remove the packages
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q ./dist/hand-tracker_*_amd64.deb ./dist/hand-mouse_*_amd64.deb ./dist/remote-recording_*_amd64.deb ./dist/recording-converter_*_amd64.deb ./dist/hand-tracker-cluster_*_amd64.deb ./dist/cluster-call_*_amd64.deb
+          sudo apt-get install -y -q ./dist/hand-tracker_*_amd64.deb ./dist/hand-mouse_*_amd64.deb ./dist/remote-recording_*_amd64.deb ./dist/recording-converter_*_amd64.deb ./dist/3d-models_*_amd64.deb ./dist/hand-tracker-cluster_*_amd64.deb ./dist/cluster-call_*_amd64.deb
           test -L /usr/bin/cluster-call
           test -d "/opt/Cluster Call/resources"
           test -z "$(ls /lib/udev/rules.d | grep cluster-call)"
@@ -166,8 +169,16 @@ jobs:
           test -L /usr/bin/recording-converter
           test -d "/opt/Recording Converter/resources"
           test -z "$(ls /lib/udev/rules.d | grep recording-converter)"
-          sudo apt-get remove -y -q hand-mouse remote-recording recording-converter
+          test -L /usr/bin/3d-models
+          test -d "/opt/3D Models/resources"
+          grep -q 'idVendor}=="03e7"' /lib/udev/rules.d/80-3d-models-oak.rules
+          grep -q 'idProduct}=="02c4"' /lib/udev/rules.d/80-3d-models-kinect.rules
+          test -x "/opt/3D Models/resources/app.asar.unpacked/kinect/bin/linux-x64/kinect2-helper"
+          sudo apt-get remove -y -q hand-mouse remote-recording recording-converter 3d-models
           test ! -e "/opt/Recording Converter/resources"
+          test ! -e "/opt/3D Models/resources"
+          test ! -e /lib/udev/rules.d/80-3d-models-oak.rules
+          test ! -e /lib/udev/rules.d/80-3d-models-kinect.rules
           test ! -e /lib/udev/rules.d/80-remote-recording-oak.rules
           test ! -e /lib/udev/rules.d/80-remote-recording-kinect.rules
           test ! -e /lib/udev/rules.d/70-hand-mouse-uinput.rules
@@ -240,13 +251,13 @@ jobs:
           : > mac-build.log
           for cpu in "arm64:mac-arm64:arm64" "x64:mac:x86_64"; do
             flag="--${cpu%%:*}"; rest="${cpu#*:}"; dir="${rest%%:*}"; arch="${rest##*:}"
-            for app in ":Hand Tracker:com.handtracker.app" "mouse:Hand Mouse:com.handtracker.mouse" "remote:Remote Recording:com.handtracker.remote" "converter:Recording Converter:com.handtracker.converter" "cluster:Cluster:com.handtracker.cluster" "clustercall:Cluster Call:com.handtracker.clustercall"; do
+            for app in ":Hand Tracker:com.handtracker.app" "mouse:Hand Mouse:com.handtracker.mouse" "remote:Remote Recording:com.handtracker.remote" "converter:Recording Converter:com.handtracker.converter" "models:3D Models:com.handtracker.models" "cluster:Cluster:com.handtracker.cluster" "clustercall:Cluster Call:com.handtracker.clustercall"; do
               kind="${app%%:*}"; rest="${app#*:}"; name="${rest%%:*}"; id="${rest##*:}"
               node scripts/dist.js mac "$flag" ${kind:+--app "$kind"} 2>&1 | tee -a mac-build.log
               check "$dir" "$name" "$arch" "$id" "${cpu%%:*}"
             done
           done
-          echo "The Mac apps (Hand Tracker, Hand Mouse, Remote Recording, Recording Converter; Apple silicon and Intel) are signed, with the input helper and the right ffmpeg"
+          echo "The Mac apps (Hand Tracker, Hand Mouse, Remote Recording, Recording Converter, 3D Models, Cluster, Cluster Call; Apple silicon and Intel) are signed, with the input helper and the right ffmpeg"
 
       # The end of a failed build's output, as an annotation on the run (anyone can read those;
       # the log needs signing in).
@@ -402,7 +413,9 @@ jobs:
           echo "The hand browser opened a page and the hand mouse clicked its link"
           # Hand Mouse (its hand browser, the same check), Remote Recording (its rig: the same
           # check, remote recording's part included), Recording Converter (its own: a recording
-          # converted to every motion format and read back, viewer.js) and Cluster (a Pi
+          # converted to every motion format and read back, viewer.js), 3D Models (its own: a box
+          # opened from an STL, kept in its library and read back, shown, saved in every format,
+          # models.js) and Cluster (a Pi
           # simulated here, cluster/node, reached through the app's Cluster plugin: cluster.js;
           # then this iPhone as a member, with its own Python, ffmpeg, the animal model's tools,
           # Transmission, and its FTP link to the simulated Pi's shared folder, pyftpdlib 2.2.0's).
@@ -414,7 +427,7 @@ jobs:
           PYTHONPATH="$PWD/pyftpdlib-2.2.0" HT_CLUSTER_FTP_FOLDERS="$PWD/ftp-shared/shared" "${{ steps.pi-python.outputs.python-path }}" cluster/node/ht_cluster.py --simulate --port 47830 > cluster-sim.log 2>&1 &
           # (the simulated Pi answering before the app asks it: started in the background, it takes a few seconds)
           for i in $(seq 1 60); do curl -s -m 5 -o /dev/null -H "X-HT-Cluster: 1" http://127.0.0.1:47830/api/node && break; sleep 1; done
-          for kind in mouse remote converter cluster; do
+          for kind in mouse remote converter models cluster; do
             extra=""; wait=90
             if [ "$kind" = cluster ]; then
               extra="--python python-ios/Python.xcframework --ffmpeg build/ffmpeg-ios --ort build/ort-ios --wheels build/ios-wheels --transmission build/transmission-ios --libtorrent build/libtorrent-ios"; wait=300
@@ -448,8 +461,8 @@ jobs:
           mkdir -p Payload dist
           cp -R "$app" Payload/
           zip -qr "dist/HandTracker-$version-ios-unsigned.ipa" Payload
-          # Hand Mouse, Remote Recording, Recording Converter and Cluster, made from it.
-          for both in mouse:HandMouse remote:RemoteRecording converter:RecordingConverter cluster:Cluster clustercall:ClusterCall; do
+          # Hand Mouse, Remote Recording, Recording Converter, 3D Models, Cluster and Cluster Call, made from it.
+          for both in mouse:HandMouse remote:RemoteRecording converter:RecordingConverter models:3DModels cluster:Cluster clustercall:ClusterCall; do
             extra=""
             [ "${both%%:*}" = cluster ] && extra="--python python-ios/Python.xcframework --ffmpeg build/ffmpeg-ios --ort build/ort-ios --wheels build/ios-wheels --transmission build/transmission-ios --libtorrent build/libtorrent-ios"
             # shellcheck disable=SC2086
@@ -619,4 +632,4 @@ jobs:
         run: |
           gh release delete latest-build --yes --cleanup-tag || true
           gh release create latest-build dist/* --target "$GITHUB_SHA" --prerelease --title "Latest build" \
-            --notes "Built from $(echo "$GITHUB_SHA" | cut -c1-7) on main. Windows: HandTracker-*-portable.exe (no install). Mac: HandTracker-*-mac-arm64.dmg (Apple silicon) or HandTracker-*-mac-x64.dmg (Intel); the first time, open it from System Settings → Privacy & Security → Open Anyway. Linux: hand-tracker_*_amd64.deb (sudo apt install ./hand-tracker_*_amd64.deb). Raspberry Pi 4/5 and other 64-bit ARM Linux: hand-tracker_*_arm64.deb. Android: HandTracker-*.apk. iPhone and iPad: HandTracker-*-ios-unsigned.ipa, installed with Sideloadly or AltStore and your Apple ID (re-install every 7 days with a free Apple ID). Chrome (the hand mouse for web pages): HandTracker-*-chrome-extension.zip, unzipped and loaded in chrome://extensions with Developer mode on (Load unpacked). Apps of their own, for each of these the same way: Hand Mouse (the hand mouse alone): HandMouse-*; Remote Recording (controlling camera rigs, or being one): RemoteRecording-*; Recording Converter (opening and converting recordings and videos): RecordingConverter-*; Cluster (your Raspberry Pis in one place: health, camera rigs, updates; each Pi joins with cluster/setup.sh): Cluster-* (Windows, Mac, Linux, Android, iPhone; PiCluster-*.apk and .ipa are the same, for phones whose Cluster app is from before its rename); on Linux hand-mouse_*.deb, remote-recording_*.deb, recording-converter_*.deb and hand-tracker-cluster_*.deb."
+            --notes "Built from $(echo "$GITHUB_SHA" | cut -c1-7) on main. Windows: HandTracker-*-portable.exe (no install). Mac: HandTracker-*-mac-arm64.dmg (Apple silicon) or HandTracker-*-mac-x64.dmg (Intel); the first time, open it from System Settings → Privacy & Security → Open Anyway. Linux: hand-tracker_*_amd64.deb (sudo apt install ./hand-tracker_*_amd64.deb). Raspberry Pi 4/5 and other 64-bit ARM Linux: hand-tracker_*_arm64.deb. Android: HandTracker-*.apk. iPhone and iPad: HandTracker-*-ios-unsigned.ipa, installed with Sideloadly or AltStore and your Apple ID (re-install every 7 days with a free Apple ID). Chrome (the hand mouse for web pages): HandTracker-*-chrome-extension.zip, unzipped and loaded in chrome://extensions with Developer mode on (Load unpacked). Apps of their own, for each of these the same way: Hand Mouse (the hand mouse alone): HandMouse-*; Remote Recording (controlling camera rigs, or being one): RemoteRecording-*; Recording Converter (opening and converting recordings and videos): RecordingConverter-*; 3D Models (building 3D models of small objects from pictures, looking around them, saving them in other formats): 3DModels-*; Cluster (your Raspberry Pis in one place: health, camera rigs, updates; each Pi joins with cluster/setup.sh): Cluster-* (Windows, Mac, Linux, Android, iPhone; PiCluster-*.apk and .ipa are the same, for phones whose Cluster app is from before its rename); on Linux hand-mouse_*.deb, remote-recording_*.deb, recording-converter_*.deb, 3d-models_*.deb and hand-tracker-cluster_*.deb."

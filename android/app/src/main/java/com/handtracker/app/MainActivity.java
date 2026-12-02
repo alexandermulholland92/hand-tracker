@@ -29,7 +29,10 @@ public class MainActivity extends BridgeActivity {
         boolean cluster = getResources().getBoolean(R.bool.cluster_app);
         // Cluster Call has only its own (ClusterCallPlugin: its calls, in its own code, so by name).
         boolean call = getResources().getBoolean(R.bool.cluster_call);
-        boolean converter = getResources().getBoolean(R.bool.recording_converter) || cluster || call;
+        // 3D Models has neither the hand mouse nor remote recording either: its AR (ModelArPlugin) and its way to
+        // Cluster's devices (ClusterPlugin), for building models there.
+        boolean models = getResources().getBoolean(R.bool.models_app);
+        boolean converter = getResources().getBoolean(R.bool.recording_converter) || cluster || call || models;
         // (Hand Tracker itself: none of the apps of its own)
         boolean full = !converter && !getResources().getBoolean(R.bool.remote_recording) && !getResources().getBoolean(R.bool.hand_mouse);
         registerPlugin(RemotePlugin.class);
@@ -45,9 +48,10 @@ public class MainActivity extends BridgeActivity {
             }
         }
         // (Hand Tracker's Cluster page, at the top of its own: your devices running Cluster's service, as Cluster has them)
-        if (full) registerPlugin(ClusterPlugin.class);
-        // 3D Models' own AR with ARCore (src/ar: Hand Tracker's alone, so by name): models in the room, scans with depth
-        if (full) {
+        if (full || models) registerPlugin(ClusterPlugin.class);
+        // 3D Models' own AR with ARCore (src/ar: Hand Tracker's and 3D Models', so by name): models in the room, scans
+        // with depth
+        if (full || models) {
             try {
                 registerPlugin(Class.forName("com.handtracker.app.ModelArPlugin").asSubclass(com.getcapacitor.Plugin.class));
             } catch (ClassNotFoundException ignored) {

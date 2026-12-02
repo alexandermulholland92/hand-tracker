@@ -97,6 +97,7 @@ app/src/main/assets/public
 app/src/mouse/assets
 app/src/remote/assets
 app/src/converter/assets
+app/src/models/assets
 app/src/clustercall/assets
 app/src/cluster/assets
 app/src/play/assets

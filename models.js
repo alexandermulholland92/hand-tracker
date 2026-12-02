@@ -13,15 +13,51 @@
   const remember = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} };
   const recall = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 
+  // 3D Models, the app of its own (3d-models.js marked the tab; the user, 2026-12-02): no tracker to go back to.
+  let ownApp = false;
+  try {
+    ownApp = sessionStorage.getItem("hand-tracker:app") === "models";
+  } catch {}
   // In the phone apps this page replaces the tracker's screen (app.js opens it in place): a way back.
   const cap = window.Capacitor;
-  if (cap && cap.isNativePlatform && cap.isNativePlatform()) {
+  const native = !!(cap && cap.isNativePlatform && cap.isNativePlatform());
+  if (native && !ownApp) {
     const back = Object.assign(document.createElement("a"), { href: "index.html", textContent: "← Back to tracker", className: "back-link" });
     back.style.cssText = "font-size:13px;margin-right:4px";
     document.querySelector("h1").before(back);
   }
+  // Its computers and devices, added in the app itself (the user: "Add them in the new app"), with Hand Tracker's own
+  // pages: the computers and camera rigs (remote.html) and Cluster's devices (cluster.html). A window of each in the
+  // computer apps (Cluster's devices there: the Cluster app's, as Hand Tracker has them); in place on a phone, each with
+  // its way back here; Cluster's only where the app can reach them (Android's Cluster plugin).
+  if (ownApp) {
+    $("devicesMenu").hidden = false;
+    const comp = $("computersLink"), clus = $("clusterDevicesLink");
+    if (window.desktop) {
+      for (const a of [comp, clus]) {
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent += " ↗";
+      }
+    }
+    clus.hidden = native && !(cap.Plugins && cap.Plugins.Cluster);
+    // (a link followed: the menu closed behind it)
+    $("devicesList").addEventListener("click", (e) => {
+      if (e.target.closest("a")) $("devicesMenu").open = false;
+    });
+  }
 
-  const view = ModelView.create($("view"), { grid: true });
+  // (3D needs WebGL. Where it can't be had now — a browser that turned it off for the site after its graphics card was
+  // reset, as Chrome does — the library still lists, opens files into, renames, deletes and saves models; showing one
+  // says what brings 3D back.)
+  let view = null;
+  let noView = "";
+  try {
+    view = ModelView.create($("view"), { grid: true });
+  } catch (e) {
+    console.warn(e);
+    noView = `3D can't be shown here now (${(e && e.message) || e}). Close the ${native ? "app" : "browser"} and open it again to have it back.`;
+  }
   let openId = null;
   let openEntry = null;
   let models = [];
@@ -141,7 +177,7 @@
   function close() {
     openId = null;
     openEntry = null;
-    view.show(new THREE.Group());
+    if (view) view.show(new THREE.Group());
     $("viewEmpty").hidden = false;
     $("modelTitle").textContent = "";
     $("fitBtn").disabled = $("exportBtn").disabled = $("arBtn").disabled = true;
@@ -159,6 +195,7 @@
     }
     status(`Opening ${entry.name}…`);
     try {
+      if (!view) throw new Error(noView);
       await view.show(glb);
     } catch (e) {
       status(e.message, "error");
@@ -198,11 +235,11 @@
     status(`Its real size: ${describeSize(openEntry)}.`, "ok");
   });
 
-  $("fitBtn").addEventListener("click", () => view.frame());
+  $("fitBtn").addEventListener("click", () => view && view.frame());
   $("gridBtn").addEventListener("click", () => {
     const on = $("gridBtn").getAttribute("aria-pressed") !== "true";
     $("gridBtn").setAttribute("aria-pressed", String(on));
-    view.setGrid(on);
+    if (view) view.setGrid(on);
   });
 
   // ----- Saving it in several formats at once (model-export.js; the user: "make sure you can save and export to
@@ -360,7 +397,7 @@
       HandTracker.onHandLandmarks((data) => {
         if (!handsOn) return;
         const cam = HandTracker.getCamera && HandTracker.getCamera();
-        const pinches = view.hands(data.hands, { mirrored: !cam || cam.facing !== "environment" });
+        const pinches = view ? view.hands(data.hands, { mirrored: !cam || cam.facing !== "environment" }) : [];
         $("handHint").classList.toggle("pinching", pinches > 0);
       });
       handsOn = true;
@@ -381,7 +418,7 @@
     try {
       if (window.HandTracker && HandTracker.stop) HandTracker.stop();
     } catch {}
-    view.hands([]);
+    if (view) view.hands([]);
     $("handsBtn").setAttribute("aria-pressed", "false");
     $("handPreview").hidden = $("handHint").hidden = $("handsCamera").hidden = true;
   }
@@ -801,12 +838,56 @@
 
   // ----- Start -----
   ModelLibrary.onChange(() => refresh());
-  (async () => {
+  const started = (async () => {
     await refresh();
     const asked = new URLSearchParams(location.search).get("id");
     const first = (asked && models.find((m) => m.id === asked)) || models.find((m) => m.id === recall(LAST));
     if (first) await open(first.id);
     if (!models.length) status("Open a model from a scanning app or photogrammetry to start.");
   })();
-  window.ModelsPage ={ importFiles, open, view, refresh, get openId() { return openId; } };
+
+  // 3D Models' own check (the iPhone simulator's: the app launched with -HTSelfTest; the automated checks call it too):
+  // a box, as a 3D printing app saves one (an STL), opened as Open model files… opens one, kept in this device's library,
+  // listed and read back, shown, saved in every format, then taken out again. Its result goes to the log.
+  async function selfTest() {
+    await started.catch(() => {});
+    const out = { ownApp, back: !!document.querySelector("a.back-link"), devices: !$("devicesMenu").hidden, title: document.title };
+    let id = null;
+    try {
+      const stl = ["solid box"];
+      const c = (i) => [i & 1 ? 0.05 : -0.05, i & 2 ? 0.03 : -0.03, i & 4 ? 0.02 : -0.02];
+      for (const [a, b, d] of [[0, 2, 3], [0, 3, 1], [4, 5, 7], [4, 7, 6], [0, 1, 5], [0, 5, 4], [2, 6, 7], [2, 7, 3], [0, 4, 6], [0, 6, 2], [1, 3, 7], [1, 7, 5]]) {
+        stl.push(" facet normal 0 0 0", "  outer loop", ...[a, b, d].map((i) => `   vertex ${c(i).join(" ")}`), "  endloop", " endfacet");
+      }
+      stl.push("endsolid box");
+      const model = await ModelImport.fromFiles([new File([stl.join("\n")], "self-test box.stl")]);
+      out.opened = { triangles: model.info.triangles, size: model.info.size };
+      id = await ModelLibrary.add({ name: "Self-test box", glb: model.glb, source: "file", thumb: ModelView.picture(model.object, 64), info: model.info, metresPerUnit: null });
+      const listed = (await ModelLibrary.list()).some((m) => m.id === id);
+      const glb = await ModelLibrary.glb(id);
+      out.library = { listed, bytes: glb ? glb.byteLength : 0, same: !!glb && glb.byteLength === model.glb.byteLength };
+      out.webgl = !!view;
+      if (view) {
+        await open(id);
+        out.shown = openId === id;
+      }
+      const saved = await ModelExport.files(glb, ModelExport.FORMATS.map((f) => f.id), "self-test");
+      const size = (d) => (typeof d === "string" ? d.length : d ? d.byteLength : 0);
+      out.formats = saved.map((f) => `${f.ext}:${size(f.data)}`).join();
+      out.ok = ownApp && !out.back && out.opened.triangles === 12 && listed && out.library.same && (!view || out.shown) &&
+        ModelExport.FORMATS.every((f) => saved.some((x) => x.format === f.id && size(x.data) > 0));
+    } catch (e) {
+      out.error = (e && e.message) || String(e);
+      out.ok = false;
+    } finally {
+      if (id) {
+        await ModelLibrary.remove(id).catch(() => {});
+        await refresh();
+      }
+    }
+    return out;
+  }
+  if (window.__htSelfTest && ownApp) selfTest().then((out) => console.log("HT-SELFTEST " + JSON.stringify(out)));
+
+  window.ModelsPage = { importFiles, open, view, refresh, selfTest, ownApp, get openId() { return openId; } };
 })();

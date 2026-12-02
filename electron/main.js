@@ -55,6 +55,8 @@ const APPS = {
   mouse: { name: "Hand Mouse", page: "hand-mouse.html", id: "com.handtracker.mouse", slug: "hand-mouse", size: { width: 600, height: 900 } },
   remote: { name: "Remote Recording", page: "remote-recording.html", id: "com.handtracker.remote", slug: "remote-recording", size: { width: 1320, height: 940 } },
   converter: { name: "Recording Converter", page: "viewer.html", id: "com.handtracker.converter", slug: "recording-converter", size: { width: 920, height: 960 } },
+  // (3D Models: the 3D Models page alone, 2026-12-02; 3d-models.html marks it as the app's and opens models.html)
+  models: { name: "3D Models", page: "3d-models.html", id: "com.handtracker.models", slug: "3d-models", size: { width: 1240, height: 900 } },
   // (Cluster: the Raspberry Pis running Cluster's service, cluster/node: cluster.html)
   cluster: { name: "Cluster", page: "cluster.html", id: "com.handtracker.cluster", slug: "hand-tracker-cluster", size: { width: 1080, height: 920 } },
   // (Cluster Call: calls between your own devices over Tailscale: cluster-call.html, electron/cluster-call.js)
@@ -324,7 +326,7 @@ function createWindow(page = "index.html", size = { width: 1320, height: 940 }, 
       const target = new URL(url).pathname.replace(/^\//, "");
       // (Hand Tracker's links at the top: its Cluster Call window, and Cluster in a window of its own — one of each)
       if (target === "cluster-call.html" && APP.kind === "full" && clusterCall) clusterCall.showWindow();
-      else if (target === "cluster.html" && APP.kind === "full") showClusterWindow();
+      else if (target === "cluster.html" && (APP.kind === "full" || APP.kind === "models")) showClusterWindow();
       else if (PAGES.has(target)) createWindow(target, PAGES.get(target));
     } else if (/^https?:\/\//.test(url)) {
       shell.openExternal(url);
@@ -362,7 +364,7 @@ function buildMenu() {
       submenu: [
         {
           label: "Open Recording Converter",
-          visible: !["mouse", "converter", "cluster"].includes(APP.kind), // (the converter's own app is it)
+          visible: !["mouse", "converter", "cluster", "models"].includes(APP.kind), // (the converter's own app is it; 3D Models is its page alone)
           accelerator: "CmdOrCtrl+Shift+O",
           click: () => createWindow("viewer.html", { width: 920, height: 960 }),
         },
@@ -527,7 +529,9 @@ async function openOurApp(kind) {
 // ---------- Cluster (its own app): the Pis running Cluster's service (cluster.js) ----------
 // Hand Tracker opens it too, in a window of its own (the user, 2026-11-29: "have a cluster section there as well", at
 // the top beside Recording Converter and Remote Recording): the same list of devices as Cluster's, from its file.
-if (APP.kind === "cluster" || APP.kind === "full") {
+// (3D Models too, 2026-12-02: its builds through Cluster, and its "Computers & devices" opening this page, with the Cluster
+// app's devices as Hand Tracker has them)
+if (APP.kind === "cluster" || APP.kind === "full" || APP.kind === "models") {
   const { Cluster } = require("./cluster");
   let cluster = null;
   const pisFile = () => (APP.kind === "cluster" ? path.join(app.getPath("userData"), "cluster-pis.json") : path.join(app.getPath("appData"), "Cluster", "cluster-pis.json"));
@@ -570,6 +574,34 @@ if (APP.kind === "cluster" || APP.kind === "full") {
   // (3D Models' builds through Cluster, model-cluster.js: its pictures' zip a piece at a time, its model's files back)
   handle("cluster:upload-piece", (_e, what) => theCluster().uploadPiece(what || {}));
   handle("cluster:result-piece", (_e, what) => theCluster().resultPiece(what || {}));
+}
+
+// ---------- 3D Models' library on this computer (electron/model-store.js) ----------
+// Hand Tracker's 3D Models page and the 3D Models app share it (the user, 2026-12-02: "Share on computers"): files in a
+// folder both use, beside the apps' seen.json; run from the source folder (and in the checks), this app's own folder, or
+// HT_MODELS_DIR. The other apps' pages keep theirs as before (model-library.js: IndexedDB).
+const MODELS_SHARED = APP.kind === "full" || APP.kind === "models";
+let modelStore = null;
+function theModelStore() {
+  if (modelStore) return modelStore;
+  const dir = process.env.HT_MODELS_DIR || (app.isPackaged ? path.join(app.getPath("appData"), "Hand Tracker Apps", "3d-models") : path.join(app.getPath("userData"), "3d-models"));
+  modelStore = require("./model-store").open(dir);
+  // (a change, this app's or the other's: every window told, its 3D Models page and its main page's model)
+  modelStore.onChange((ids) => {
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("models:changed", ids);
+  });
+  return modelStore;
+}
+handle("models:shared", () => MODELS_SHARED);
+if (MODELS_SHARED) {
+  handle("models:list", () => theModelStore().list());
+  handle("models:get", (_e, id) => theModelStore().get(String(id || "")));
+  handle("models:glb", async (_e, id) => {
+    const b = await theModelStore().glb(String(id || ""));
+    return b ? b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) : null;
+  });
+  handle("models:put", (_e, entry, glb) => theModelStore().put(entry, glb == null ? null : glb).then(() => true));
+  handle("models:remove", (_e, id) => theModelStore().remove(String(id || "")).then(() => true));
 }
 
 // ---------- OptiTrack Motive: live NatNet data ----------
@@ -2990,7 +3022,7 @@ function showClusterWindow() {
     clusterWin.focus();
     return;
   }
-  clusterWin = createWindow("cluster.html?in=hand-tracker", APPS.cluster.size);
+  clusterWin = createWindow(`cluster.html?in=${APP.kind === "models" ? "3d-models" : "hand-tracker"}`, APPS.cluster.size);
   clusterWin.on("closed", () => (clusterWin = null));
 }
 

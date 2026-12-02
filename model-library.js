@@ -3,7 +3,10 @@
  * photogrammetry data to use as a 3d render?"): each one a GLB, with its name, where it came from, a picture of it,
  * its size in the real world when that's known, and where it sits for each camera (the live hands drawn inside it).
  * Kept in IndexedDB, which every platform the app runs on has (the computer apps, the website, the phones' apps):
- * a small entry per model in "models", its GLB in "glb" (so listing them doesn't read every GLB).
+ * a small entry per model in "models", its GLB in "glb" (so listing them doesn't read every GLB). In the computer apps
+ * (2026-12-02: 3D Models an app of its own, its library "shared on computers"), Hand Tracker's and the 3D Models app's
+ * pages keep one library as files in a folder both use instead (electron/model-store.js, through desktop.models), what
+ * a page kept in its own database before moved there once.
  *
  *   await ModelLibrary.list()                -> entries, newest first (no GLB): { id, name, created, updated, source,
  *                                               bytes, thumb (a PNG data URL), info, metresPerUnit, placements, marks }
@@ -13,7 +16,8 @@
  *   await ModelLibrary.update(id, changes)   -> the entry as it is now (the GLB too, if changes.glb)
  *   await ModelLibrary.remove(id)
  *   ModelLibrary.onChange(fn)                -> a function that stops it; fn() when this page or another of this
- *                                               app's pages (or windows) changes the library
+ *                                               app's pages (or windows) changes the library (on a computer, the
+ *                                               other app's too)
  *
  *   info          { vertices, triangles, points, textured, size: [x, y, z] } (in the model's own units)
  *   source        "file" (opened from a file), "mat" (built on this device from a marker mat), "colmap" (COLMAP +
@@ -45,11 +49,11 @@
     });
   }
 
-  // The old database, only if it's there (opening one that isn't would make it: that's undone, so Sentry's makes it
-  // as its own when it's needed)
-  function openOld() {
+  // A database only if it's there (opening one that isn't would make it: that's undone, so the old one is Sentry's to
+  // make as its own when it's needed)
+  function openIfThere(name) {
     return new Promise((resolve) => {
-      const req = indexedDB.open(OLD_DB);
+      const req = indexedDB.open(name);
       req.onupgradeneeded = () => req.transaction.abort();
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
@@ -57,20 +61,36 @@
     });
   }
 
+  // Every model in a database, with its GLB.
+  function readAll(db) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(["models", "glb"], "readonly");
+      const out = [];
+      tx.objectStore("models").getAll().onsuccess = (e) => {
+        for (const entry of e.target.result || []) tx.objectStore("glb").get(entry.id).onsuccess = (g) => out.push({ entry, glb: g.target.result });
+      };
+      tx.oncomplete = () => resolve(out);
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  function emptied(db) {
+    return new Promise((resolve) => {
+      const tx = db.transaction(["models", "glb"], "readwrite");
+      tx.objectStore("models").clear();
+      tx.objectStore("glb").clear();
+      tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
+    });
+  }
+
+  const hasStores = (db) => db.objectStoreNames.contains("models") && db.objectStoreNames.contains("glb");
+
   async function moveOld() {
-    const old = await openOld();
+    const old = await openIfThere(OLD_DB);
     if (!old) return;
     try {
-      if (!old.objectStoreNames.contains("models") || !old.objectStoreNames.contains("glb")) return;
-      const kept = await new Promise((resolve, reject) => {
-        const tx = old.transaction(["models", "glb"], "readonly");
-        const out = [];
-        tx.objectStore("models").getAll().onsuccess = (e) => {
-          for (const entry of e.target.result || []) tx.objectStore("glb").get(entry.id).onsuccess = (g) => out.push({ entry, glb: g.target.result });
-        };
-        tx.oncomplete = () => resolve(out);
-        tx.onerror = () => reject(tx.error);
-      });
+      if (!hasStores(old)) return;
+      const kept = await readAll(old);
       if (!kept.length) return;
       const db = await openNew();
       try {
@@ -87,24 +107,57 @@
       } finally {
         db.close();
       }
-      // (then emptied there, so they're moved once)
-      await new Promise((resolve) => {
-        const tx = old.transaction(["models", "glb"], "readwrite");
-        tx.objectStore("models").clear();
-        tx.objectStore("glb").clear();
-        tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
-      });
+      await emptied(old); // (then emptied there, so they're moved once)
     } finally {
       old.close();
     }
   }
 
   let moving = null;
-  async function open() {
+  function movedOld() {
     if (!moving) moving = moveOld().catch((e) => console.warn("3D models: the models kept under the old name couldn't be moved", e));
-    await moving;
+    return moving;
+  }
+  async function open() {
+    await movedOld();
     return openNew();
   }
+
+  // ----- The computer apps' library: files in a folder Hand Tracker and the 3D Models app share -----
+  // (desktop.models, electron/model-store.js; shared() says whether this app is one of the two: the others keep theirs
+  // here, in the page's database, as before)
+  const files = global.desktop && global.desktop.models ? global.desktop.models : null;
+  let folder = null;
+  function inFolder() {
+    if (!folder) {
+      folder = !files ? Promise.resolve(null) : Promise.resolve(files.shared()).then(async (shared) => {
+        if (!shared) return null;
+        await moveToFolder().catch((e) => console.warn("3D models: the models kept in this app couldn't be moved to the library it shares", e));
+        return files;
+      }, () => null);
+    }
+    return folder;
+  }
+  // What this app's page kept in its own database (before the library was shared) moved into the folder, once: each
+  // one not there yet, then the database emptied (only when all of them are there).
+  async function moveToFolder() {
+    await movedOld();
+    const db = await openIfThere(DB);
+    if (!db) return;
+    try {
+      if (!hasStores(db)) return;
+      const kept = await readAll(db);
+      if (!kept.length) return;
+      for (const { entry, glb: bytes } of kept) {
+        if (!entry || !entry.id || !bytes || (await files.get(entry.id))) continue; // (no GLB: nothing to show; there already: moved before)
+        await files.put(entry, bytes);
+      }
+      await emptied(db);
+    } finally {
+      db.close();
+    }
+  }
+  const arrayBuffer = (b) => (!b ? null : b instanceof ArrayBuffer ? b : ArrayBuffer.isView(b) ? b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) : null);
 
   // fn(stores) inside one transaction over both stores; resolves with what fn's last request gave.
   async function within(mode, fn) {
@@ -135,6 +188,8 @@
     if (channel) channel.postMessage({ id });
   }
   if (channel) channel.onmessage = (e) => listeners.forEach((fn) => fn(e.data && e.data.id));
+  // (the folder's: any window of either app changing it, told to every window of both by the app)
+  if (files && files.onChange) files.onChange((ids) => listeners.forEach((fn) => fn(ids && ids.length === 1 ? ids[0] : undefined)));
 
   function newId() {
     const r = new Uint8Array(6);
@@ -143,12 +198,19 @@
   }
 
   async function list() {
-    const all = (await within("readonly", (s) => s.models.getAll())) || [];
+    const f = await inFolder();
+    const all = (f ? await f.list() : await within("readonly", (s) => s.models.getAll())) || [];
     return all.sort((a, b) => (b.created || 0) - (a.created || 0));
   }
 
-  const get = (id) => within("readonly", (s) => s.models.get(id)).then((e) => e || null);
-  const glb = (id) => within("readonly", (s) => s.glb.get(id)).then((b) => b || null);
+  async function get(id) {
+    const f = await inFolder();
+    return (f ? await f.get(id) : await within("readonly", (s) => s.models.get(id))) || null;
+  }
+  async function glb(id) {
+    const f = await inFolder();
+    return f ? arrayBuffer(await f.glb(id)) : (await within("readonly", (s) => s.glb.get(id))) || null;
+  }
 
   async function add({ name, glb: bytes, source = "file", thumb = "", info = {}, metresPerUnit = null }) {
     if (!(bytes instanceof ArrayBuffer)) throw new Error("A model's GLB is an ArrayBuffer.");
@@ -157,11 +219,15 @@
       id: newId(), name: String(name || "Model").slice(0, 120), created: now, updated: now, source,
       bytes: bytes.byteLength, thumb, info, metresPerUnit, placements: {}, marks: [],
     };
-    await within("readwrite", (s) => {
-      s.glb.put(bytes, entry.id);
-      return s.models.put(entry);
-    });
-    changed(entry.id);
+    const f = await inFolder();
+    if (f) await f.put(entry, bytes); // (the app tells every window, this one too)
+    else {
+      await within("readwrite", (s) => {
+        s.glb.put(bytes, entry.id);
+        return s.models.put(entry);
+      });
+      changed(entry.id);
+    }
     return entry.id;
   }
 
@@ -171,20 +237,28 @@
     const { glb: bytes, id: _ignored, ...rest } = changes;
     const next = { ...entry, ...rest, updated: Date.now() };
     if (bytes) next.bytes = bytes.byteLength;
-    await within("readwrite", (s) => {
-      if (bytes) s.glb.put(bytes, id);
-      return s.models.put(next);
-    });
-    changed(id);
+    const f = await inFolder();
+    if (f) await f.put(next, bytes || null);
+    else {
+      await within("readwrite", (s) => {
+        if (bytes) s.glb.put(bytes, id);
+        return s.models.put(next);
+      });
+      changed(id);
+    }
     return next;
   }
 
   async function remove(id) {
-    await within("readwrite", (s) => {
-      s.glb.delete(id);
-      return s.models.delete(id);
-    });
-    changed(id);
+    const f = await inFolder();
+    if (f) await f.remove(id);
+    else {
+      await within("readwrite", (s) => {
+        s.glb.delete(id);
+        return s.models.delete(id);
+      });
+      changed(id);
+    }
   }
 
   function onChange(fn) {

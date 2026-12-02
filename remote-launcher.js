@@ -338,15 +338,21 @@
 
   // Opened from Remote Recording (the app of its own, remote-recording.js): back to its choices.
   // Otherwise, in the Windows and Linux app this page is a window of its own: no way "back".
-  let fromRemoteApp = false;
+  // (3D Models, the app of its own, 2026-12-02: its "Computers & devices", in place on a phone: back to it)
+  let fromApp = "";
   try {
-    fromRemoteApp = sessionStorage.getItem("hand-tracker:app") === "remote";
+    fromApp = sessionStorage.getItem("hand-tracker:app") || "";
   } catch {}
-  if (fromRemoteApp) {
+  if (fromApp === "remote") {
     const a = $("back").querySelector("a");
     a.href = "remote-recording.html";
     a.textContent = "← Remote Recording";
     document.title = "Control a rig · Remote Recording";
+  } else if (fromApp === "models" && !inDesktopApp) {
+    const a = $("back").querySelector("a");
+    a.href = "models.html";
+    a.textContent = "← 3D Models";
+    document.title = "Computers · 3D Models";
   } else if (inDesktopApp) $("back").hidden = true;
   // The apps show the computer's page here; the website opens the computer's own page.
   $("whereNote").textContent = inApp

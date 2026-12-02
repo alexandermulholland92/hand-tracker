@@ -1277,8 +1277,61 @@ async function checkOwnApps() {
     w.win.destroy();
   }
 
+  // 3D Models, Android (2026-12-02): its first page, then the 3D Models page in its place; its computers and Cluster's
+  // devices, each Hand Tracker's own page in place with its way back here; its own check.
+  w = await open(`app://${HOST}/3d-models.html?fakeapp=models`, "/models.html");
+  try {
+    const loaded = (page) => new Promise((resolve) => w.win.webContents.once("did-finish-load", () => resolve(w.win.webContents.getURL().includes(page))));
+    out.modelsAndroid = { url: w.win.webContents.getURL().replace(/^app:\/\/[^/]+/, ""), ...(await w.js(`(async () => {
+      ${UNTIL}
+      await until(() => window.ModelsPage);
+      const $ = (id) => document.getElementById(id);
+      const link = (a) => (a.hidden ? null : [a.getAttribute("href"), a.target].filter(Boolean).join(" "));
+      return { title: document.title, back: !!document.querySelector("a.back-link"), plugins: Object.keys(Capacitor.Plugins).sort().join(),
+        menu: !$("devicesMenu").hidden, computers: link($("computersLink")), cluster: link($("clusterDevicesLink")) };
+    })()`)) };
+    out.modelsAndroid.canGoBack = (w.win.webContents.navigationHistory || w.win.webContents).canGoBack();
+    let next = loaded("remote.html");
+    await w.js(`document.getElementById("computersLink").click(); true`);
+    out.modelsAndroid.computersOpened = await next;
+    out.modelsAndroid.computersBack = await w.js(`(() => { const a = document.querySelector("#back a"); return { shown: !document.getElementById("back").hidden, text: a.textContent, href: a.getAttribute("href") }; })()`);
+    next = loaded("models.html");
+    await w.js(`document.querySelector("#back a").click(); true`);
+    out.modelsAndroid.computersBacked = await next;
+    next = loaded("cluster.html");
+    await w.js(`(async () => { ${UNTIL} await until(() => window.ModelsPage); document.getElementById("clusterDevicesLink").click(); return true; })()`);
+    out.modelsAndroid.clusterOpened = await next;
+    out.modelsAndroid.clusterBack = await w.js(`(async () => {
+      ${UNTIL}
+      const a = await until(() => document.querySelector("a.back-link"));
+      const ht = document.getElementById("handTrackerLink");
+      return a ? { text: a.textContent, href: a.getAttribute("href"), noHandTracker: !ht || ht.hidden } : null;
+    })()`);
+    next = loaded("models.html");
+    await w.js(`document.querySelector("a.back-link").click(); true`);
+    out.modelsAndroid.clusterBacked = await next;
+    const st = await w.js(`(async () => { ${UNTIL} await until(() => window.ModelsPage); return ModelsPage.selfTest(); })()`);
+    out.modelsAndroid.selfTest = st && { ok: st.ok, ownApp: st.ownApp, webgl: st.webgl, shown: st.shown, formats: st.formats, error: st.error };
+  } catch (err) {
+    out.modelsAndroid = { ...(out.modelsAndroid || {}), error: String((err && err.message) || err) };
+  } finally {
+    w.win.destroy();
+  }
+
+  // 3D Models, iPhone: its self-test, run by itself on the 3D Models page.
+  w = await open(`app://${HOST}/3d-models.html?fakeplatform=ios&selftest=1`, "/models.html");
+  try {
+    const st = await w.selfTest();
+    out.modelsIos = { url: w.win.webContents.getURL().replace(/^app:\/\/[^/]+/, ""), selfTest: st && { ok: st.ok, ownApp: st.ownApp, back: st.back, devices: st.devices, webgl: st.webgl, error: st.error } };
+  } catch (err) {
+    out.modelsIos = { error: String((err && err.message) || err) };
+  } finally {
+    w.win.destroy();
+  }
+
   const ma = out.mouseAndroid || {}, mi = out.mouseIos || {}, ra = out.remoteAndroid || {}, ri = out.remoteIos || {};
   const ca = out.converterAndroid || {}, ci = out.converterIos || {};
+  const da = out.modelsAndroid || {}, di = out.modelsIos || {};
   check("Hand Mouse (Android): its four choices only (this phone, a PC, Bluetooth mouse, My gestures); My gestures starts the camera, Back lets it go",
     !ma.error && ma.platform === "android" && ma.choices === "phone,pc,bluetooth,gestures" && ma.noApp && ma.camera && ma.shown && ma.released && ma.chooser, JSON.stringify(ma));
   check("Hand Mouse (Android): This phone's page has no gesture actions (A PC's has), and those set up there still run while it controls the phone; its hand mouse settings stay",
@@ -1300,6 +1353,16 @@ async function checkOwnApps() {
       ca.selfTest && ca.selfTest.ok === true && ca.selfTest.ownApp === true, JSON.stringify(ca));
   check("Recording Converter (iPhone): its self-test runs by itself on the converter and passes",
     !ci.error && ci.url === "/viewer.html" && ci.selfTest && ci.selfTest.ok === true && ci.selfTest.ownApp === true && ci.selfTest.back === false, JSON.stringify(ci));
+  const cb = da.computersBack || {}, lb = da.clusterBack || {};
+  check("3D Models (Android): its first page opens the 3D Models page in its place (Back leaves the app), with only its own plugins (Cluster's, for building there) and no Back to tracker; Computers & devices opens the computers' list and Cluster's devices in place, each with its way back to 3D Models",
+    !da.error && da.url === "/models.html" && !da.canGoBack && da.title === "3D Models" && !da.back && da.plugins === "Cluster,Filesystem,Remote,Share" && da.menu &&
+      da.computers === "remote.html" && da.cluster === "cluster.html?in=3d-models" && da.computersOpened && cb.shown && cb.text === "← 3D Models" && cb.href === "models.html" && da.computersBacked &&
+      da.clusterOpened && lb.text === "← 3D Models" && lb.href === "models.html" && lb.noHandTracker && da.clusterBacked,
+    JSON.stringify(da));
+  check("3D Models (Android): its own check passes: a box opened from an STL, kept in the phone's library and read back, shown, saved in every format, then taken out",
+    !da.error && da.selfTest && da.selfTest.ok === true && da.selfTest.ownApp === true && da.selfTest.webgl === true && da.selfTest.shown === true, JSON.stringify(da.selfTest || da));
+  check("3D Models (iPhone): its self-test runs by itself on the 3D Models page and passes",
+    !di.error && di.url === "/models.html" && di.selfTest && di.selfTest.ok === true && di.selfTest.ownApp === true && di.selfTest.back === false && di.selfTest.devices === true, JSON.stringify(di));
 }
 
 // The iPhone app (ios/: the same bundle, with Capacitor's iOS bridge, stood in for here with

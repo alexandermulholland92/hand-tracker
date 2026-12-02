@@ -2,12 +2,14 @@
  * ios-variant.js — the iPhone and iPad apps of their own, made from the built iPhone app (on a
  * Mac: GitHub's iPhone job, .github/workflows/build-apps.yml): the same app, with its own pages,
  * ID and name, so each installs beside Hand Tracker.
- *   node scripts/ios-variant.js <App.app> mouse|remote|converter|cluster|clustercall <out folder>
+ *   node scripts/ios-variant.js <App.app> mouse|remote|converter|models|cluster|clustercall <out folder>
  *     mouse:     Hand Mouse — only the hand mouse's files (build-web.js --hand-mouse), its page first
  *     remote:    Remote Recording — all of Hand Tracker's files (its rig is Hand Tracker's page),
  *                opening on remote-recording.html (Capacitor's server.appStartPath)
  *     converter: Recording Converter — all of Hand Tracker's files, opening on
  *                recording-converter.html (the Recording Converter, viewer.html, on its own)
+ *     models:    3D Models — all of Hand Tracker's files, opening on 3d-models.html (the 3D Models page,
+ *                models.html, on its own; 2026-12-02)
  *     clustercall: Cluster Call — all of Hand Tracker's files, opening on cluster-call.html
  *     cluster:   Cluster — only its own few files (build-web.js --cluster: cluster.html as its
  *                page), for the Raspberry Pis running Cluster's service (RemoteLink.swift's
@@ -32,6 +34,8 @@ const APPS = {
   mouse: { id: "com.handtracker.mouse", name: "Hand Mouse", camera: "Hand Mouse follows your hand with the camera." },
   remote: { id: "com.handtracker.remote", name: "Remote Recording", camera: "Remote Recording records hand motion with the cameras when a phone or browser starts it.", start: "remote-recording.html" },
   converter: { id: "com.handtracker.converter", name: "Recording Converter", camera: "Recording Converter doesn't use the camera.", start: "recording-converter.html" },
+  // (3D Models: the 3D Models page alone, its Object Capture and AR Quick Look as Hand Tracker has them)
+  models: { id: "com.handtracker.models", name: "3D Models", camera: "3D Models films an object with the camera to build its model, and sees your hands to turn the model.", start: "3d-models.html" },
   // (Cluster: its Call tab, all of Cluster Call, 2026-11-29: the camera and microphone for a call)
   cluster: { id: "com.handtracker.cluster", name: "Cluster", camera: "Cluster's Call tab sends your camera's picture to the device you're calling.",
     microphone: "Cluster's Call tab sends your voice to the device you're calling." },
@@ -42,7 +46,7 @@ const APPS = {
 const [from, kind, outDir] = process.argv.slice(2);
 const own = APPS[kind];
 if (!from || !own || !outDir) {
-  console.error("node scripts/ios-variant.js <App.app> mouse|remote|converter|cluster|clustercall <out folder>");
+  console.error("node scripts/ios-variant.js <App.app> mouse|remote|converter|models|cluster|clustercall <out folder>");
   process.exit(1);
 }
 
