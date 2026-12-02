@@ -17,6 +17,8 @@
     { name: "Hand Mouse", file: "HandMouse", deb: "hand-mouse", mouse: true, camera: true },
     { name: "Remote Recording", file: "RemoteRecording", deb: "remote-recording", mouse: false, camera: true },
     { name: "Recording Converter", file: "RecordingConverter", deb: "recording-converter", mouse: false, camera: false },
+    // (3D Models' own app, 2026-12-02: it films objects with the camera to build their models)
+    { name: "3D Models", file: "3DModels", deb: "3d-models", mouse: false, camera: true },
     // (Cluster on Android: 64-bit phones only, its Python and the rest being built for those)
     { name: "Cluster", file: "Cluster", deb: "hand-tracker-cluster", mouse: false, camera: false, arm64Only: true },
     { name: "Cluster Call", file: "ClusterCall", deb: "cluster-call", mouse: false, camera: true },

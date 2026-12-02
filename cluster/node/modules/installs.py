@@ -30,6 +30,7 @@ APPS = (
     ("hand-mouse", "Hand Mouse", "mouse"),
     ("remote-recording", "Remote Recording", "remote"),
     ("recording-converter", "Recording Converter", "converter"),
+    ("3d-models", "3D Models", "models"),
     ("hand-tracker-cluster", "Cluster", "cluster"),
     ("cluster-call", "Cluster Call", "clustercall"),
 )

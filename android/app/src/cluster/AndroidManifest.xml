@@ -33,6 +33,7 @@
         <package android:name="com.handtracker.mouse" />
         <package android:name="com.handtracker.remote" />
         <package android:name="com.handtracker.converter" />
+        <package android:name="com.handtracker.models" />
         <package android:name="com.handtracker.clustercall" />
     </queries>
     <!-- (plain HTTP, its calls' signals to your other devices' apps over Tailscale, as in Cluster Call) -->

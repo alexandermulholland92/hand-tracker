@@ -429,6 +429,7 @@ const OUR_APPS = [
   { kind: "mouse", name: "Hand Mouse", file: "HandMouse", deb: "hand-mouse" },
   { kind: "remote", name: "Remote Recording", file: "RemoteRecording", deb: "remote-recording" },
   { kind: "converter", name: "Recording Converter", file: "RecordingConverter", deb: "recording-converter" },
+  { kind: "models", name: "3D Models", file: "3DModels", deb: "3d-models" },
   { kind: "cluster", name: "Cluster", file: "Cluster", deb: "hand-tracker-cluster" },
   { kind: "clustercall", name: "Cluster Call", file: "ClusterCall", deb: "cluster-call" },
 ];

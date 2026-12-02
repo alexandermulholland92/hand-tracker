@@ -222,7 +222,7 @@ app.whenReady().then(async () => {
     // Hand Tracker's apps on the Pi (modules/installs.py): an Install button only for each one not there.
     const installButtons = buttons.filter((b) => /^Install /.test(b));
     check("The Pi's missing apps each have an Install button (none for one it has)",
-      installButtons.length > 0 && installButtons.every((b) => ["Install Hand Tracker", "Install Hand Mouse", "Install Remote Recording", "Install Recording Converter", "Install Cluster", "Install Cluster Call"].includes(b)),
+      installButtons.length > 0 && installButtons.every((b) => ["Install Hand Tracker", "Install Hand Mouse", "Install Remote Recording", "Install Recording Converter", "Install 3D Models", "Install Cluster", "Install Cluster Call"].includes(b)),
       installButtons);
     // This computer's apps: Cluster here, each of the others with a download of this system's file.
     const mine = await until(() => js(`(async () => {
@@ -233,7 +233,7 @@ app.whenReady().then(async () => {
     })()`));
     const fileRe = process.platform === "win32" ? /-1\.\d+\.\d+-portable\.exe$/ : process.platform === "darwin" ? /-mac-(arm64|x64)\.dmg$/ : /_(amd64|arm64)\.deb$/;
     check("This computer's apps: Cluster here, the others not yet, each with a download of this system's file from the Latest build",
-      !!mine && mine.list.length === 6 && mine.list.find((a) => a.kind === "cluster").here && mine.list.filter((a) => !a.here).every((a) => fileRe.test(a.file)
+      !!mine && mine.list.length === 7 && mine.list.find((a) => a.kind === "cluster").here && mine.list.filter((a) => !a.here).every((a) => fileRe.test(a.file)
         && a.url.startsWith("https://github.com/alexandermulholland92/hand-tracker/releases/download/latest-build/")) && /This computer's apps/.test(mine.btn) && /not on this computer/.test(mine.box),
       mine);
     await js(`document.getElementById("phoneAppsBox").hidden = true; true`);

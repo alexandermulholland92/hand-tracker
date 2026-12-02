@@ -2129,7 +2129,8 @@
           const built = document.querySelector('meta[name="hand-tracker-build"]');
           const v = (built && built.dataset.version) || "1.1.0";
           const IPHONE_APPS = [["full", "Hand Tracker", "HandTracker"], ["mouse", "Hand Mouse", "HandMouse"], ["remote", "Remote Recording", "RemoteRecording"],
-            ["converter", "Recording Converter", "RecordingConverter"], ["cluster", "Cluster", "Cluster"], ["clustercall", "Cluster Call", "ClusterCall"]];
+            ["converter", "Recording Converter", "RecordingConverter"], ["models", "3D Models", "3DModels"], ["cluster", "Cluster", "Cluster"],
+            ["clustercall", "Cluster Call", "ClusterCall"]];
           st.iphone = IPHONE_APPS.map(([kind, name, file]) => ({ kind, name, here: kind === "cluster" || here[kind] === true, file: `${file}-${v}-ios-unsigned.ipa`,
             url: `https://github.com/alexandermulholland92/hand-tracker/releases/download/latest-build/${file}-${v}-ios-unsigned.ipa` }));
         } catch {
@@ -2349,7 +2350,7 @@
     // (Hand Tracker ↗ where it isn't on this phone: Android installs it from the latest build, as Install does here; an
     // iPhone can't put an app on, so its list here, with the download, put on with AltStore as before)
     const PKG = { full: "com.handtracker.app", mouse: "com.handtracker.mouse", remote: "com.handtracker.remote", converter: "com.handtracker.converter",
-      clustercall: "com.handtracker.clustercall" };
+      models: "com.handtracker.models", clustercall: "com.handtracker.clustercall" };
     offerApp = async (kind) => {
       if (ios) {
         if (!st.iphone) await look();

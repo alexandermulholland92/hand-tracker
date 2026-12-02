@@ -70,6 +70,7 @@ final class AppUpdates {
             {"com.handtracker.mouse", "Hand Mouse", "HandMouse"},
             {"com.handtracker.remote", "Remote Recording", "RemoteRecording"},
             {"com.handtracker.converter", "Recording Converter", "RecordingConverter"},
+            {"com.handtracker.models", "3D Models", "3DModels"}, // (2026-12-02: 3D Models' own app)
             {"com.handtracker.clustercall", "Cluster Call", "ClusterCall"}, // (2026-11-27: offered to phones without it too)
             {"com.handtracker.cluster", "Cluster", "Cluster", "PiCluster"},
     };

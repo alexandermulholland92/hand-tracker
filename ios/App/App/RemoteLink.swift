@@ -221,7 +221,7 @@ public class ClusterPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "installedApps", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openApp", returnType: CAPPluginReturnPromise),
     ]
-    static let KINDS = ["full", "mouse", "remote", "converter", "cluster", "clustercall"]
+    static let KINDS = ["full", "mouse", "remote", "converter", "models", "cluster", "clustercall"]
 
     // Which of the project's apps are on this iPhone: each answers to its own link name (handtracker-<kind>: scripts/
     // ios-variant.js), which iOS lets Cluster ask about (its LSApplicationQueriesSchemes). -> { apps: { kind: true|false } }

@@ -7,7 +7,8 @@ from this project's GitHub "Latest build" release and checks first.
 
   ht-cluster-root install-hand-tracker   the latest build's Hand Tracker .deb for this Pi, put in
   ht-cluster-root install-app APP        another of the project's apps from the latest build, put in (APP: hand-mouse,
-                                         remote-recording, recording-converter, hand-tracker-cluster, cluster-call)
+                                         remote-recording, recording-converter, 3d-models, hand-tracker-cluster,
+                                         cluster-call)
   ht-cluster-root update-cluster         the latest build's cluster/node files, into /opt/ht-cluster (with the
                                          Cluster page's files, which the service serves itself, in web/)
   ht-cluster-root page                   the Cluster page's files for the version of the service that's here,
@@ -253,7 +254,7 @@ def install_hand_tracker():
 
 # The project's other apps a Pi can have (their .deb packages, each named as its app: scripts/dist.js), put in from
 # Cluster's page (modules/installs.py). Hand Tracker itself is install-hand-tracker's.
-APPS = ("hand-mouse", "remote-recording", "recording-converter", "hand-tracker-cluster", "cluster-call")
+APPS = ("hand-mouse", "remote-recording", "recording-converter", "3d-models", "hand-tracker-cluster", "cluster-call")
 
 
 def install_app(app):
