@@ -80,12 +80,17 @@ public class ObjectCapturePlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func available(_ call: CAPPluginCall) {
         if #available(iOS 17.0, *) {
             #if canImport(RealityKit) && !targetEnvironment(simulator)
-            if ObjectCaptureSession.isSupported {
-                call.resolve(["ok": true])
-                return
+            // (ObjectCaptureSession belongs to the main thread: asked there)
+            DispatchQueue.main.async {
+                if ObjectCaptureSession.isSupported {
+                    call.resolve(["ok": true])
+                } else {
+                    call.resolve(["ok": false, "why": "Object Capture needs an iPhone or iPad with LiDAR (a Pro model)."])
+                }
             }
-            #endif
+            #else
             call.resolve(["ok": false, "why": "Object Capture needs an iPhone or iPad with LiDAR (a Pro model)."])
+            #endif
         } else {
             call.resolve(["ok": false, "why": "Object Capture needs iOS 17 or later."])
         }

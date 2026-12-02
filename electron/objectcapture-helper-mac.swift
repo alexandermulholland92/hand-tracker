@@ -25,7 +25,10 @@ struct ObjectCaptureHelper {
             exit(1)
         }
         if args.first == "--check" {
-            if PhotogrammetrySession.isSupported {
+            // (macOS 13 and later can ask whether this Mac can run it; on macOS 12 a Mac that can't says so when it builds)
+            var supported = true
+            if #available(macOS 13.0, *) { supported = PhotogrammetrySession.isSupported }
+            if supported {
                 say(["ok": true])
             } else {
                 say(["ok": false, "why": "This Mac can't run Object Capture (it needs Apple silicon, or an Intel Mac with a 4 GB AMD graphics card)."])
