@@ -45,12 +45,26 @@
     return Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("") === model.sha256;
   }
 
-  // A phone's copies, kept in IndexedDB.
+  // A phone's copies, kept in IndexedDB. (3D Models' library kept its models under this same name in its first days,
+  // 2026-12-02: where it came first the database has no "files", which is then added; whatever version it's at.)
   function openDb() {
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB, 1);
-      req.onupgradeneeded = () => req.result.createObjectStore("files");
-      req.onsuccess = () => resolve(req.result);
+      const req = indexedDB.open(DB);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains("files")) req.result.createObjectStore("files");
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        if (db.objectStoreNames.contains("files")) return resolve(db);
+        const version = db.version + 1;
+        db.close();
+        const up = indexedDB.open(DB, version);
+        up.onupgradeneeded = () => {
+          if (!up.result.objectStoreNames.contains("files")) up.result.createObjectStore("files");
+        };
+        up.onsuccess = () => resolve(up.result);
+        up.onerror = () => reject(up.error);
+      };
       req.onerror = () => reject(req.error);
     });
   }

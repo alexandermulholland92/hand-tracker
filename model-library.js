@@ -24,11 +24,15 @@
  */
 
 (function (global) {
-  const DB = "hand-tracker-models";
+  const DB = "hand-tracker-3d-models";
+  // (In its first days, 2026-12-02, it was "hand-tracker-models", the name Sentry's models are kept under on a phone
+  // (sentry-models.js): whichever came first made it without the other's stores, so the other's failed ("One of the
+  // specified object stores was not found"). Models kept there are moved here once.)
+  const OLD_DB = "hand-tracker-models";
   const channel = typeof global.BroadcastChannel === "function" ? new global.BroadcastChannel(DB) : null;
   const listeners = new Set();
 
-  function open() {
+  function openNew() {
     return new Promise((resolve, reject) => {
       const req = indexedDB.open(DB, 1);
       req.onupgradeneeded = () => {
@@ -39,6 +43,67 @@
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
+  }
+
+  // The old database, only if it's there (opening one that isn't would make it: that's undone, so Sentry's makes it
+  // as its own when it's needed)
+  function openOld() {
+    return new Promise((resolve) => {
+      const req = indexedDB.open(OLD_DB);
+      req.onupgradeneeded = () => req.transaction.abort();
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    });
+  }
+
+  async function moveOld() {
+    const old = await openOld();
+    if (!old) return;
+    try {
+      if (!old.objectStoreNames.contains("models") || !old.objectStoreNames.contains("glb")) return;
+      const kept = await new Promise((resolve, reject) => {
+        const tx = old.transaction(["models", "glb"], "readonly");
+        const out = [];
+        tx.objectStore("models").getAll().onsuccess = (e) => {
+          for (const entry of e.target.result || []) tx.objectStore("glb").get(entry.id).onsuccess = (g) => out.push({ entry, glb: g.target.result });
+        };
+        tx.oncomplete = () => resolve(out);
+        tx.onerror = () => reject(tx.error);
+      });
+      if (!kept.length) return;
+      const db = await openNew();
+      try {
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(["models", "glb"], "readwrite");
+          for (const { entry, glb: bytes } of kept) {
+            tx.objectStore("models").put(entry);
+            if (bytes) tx.objectStore("glb").put(bytes, entry.id);
+          }
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error("The model library couldn't be written (out of space?)."));
+        });
+      } finally {
+        db.close();
+      }
+      // (then emptied there, so they're moved once)
+      await new Promise((resolve) => {
+        const tx = old.transaction(["models", "glb"], "readwrite");
+        tx.objectStore("models").clear();
+        tx.objectStore("glb").clear();
+        tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
+      });
+    } finally {
+      old.close();
+    }
+  }
+
+  let moving = null;
+  async function open() {
+    if (!moving) moving = moveOld().catch((e) => console.warn("3D models: the models kept under the old name couldn't be moved", e));
+    await moving;
+    return openNew();
   }
 
   // fn(stores) inside one transaction over both stores; resolves with what fn's last request gave.
