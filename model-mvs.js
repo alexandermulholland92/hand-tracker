@@ -26,18 +26,46 @@
   const pause = () => new Promise((r) => setTimeout(r, 0));
 
   // ----- 1. The cameras: COLMAP in the browser -----
-  async function cameras(shots, onProgress) {
+  // (colmap-wasm's own estimatePoses matches 48 pairs of pictures in one go on the graphics card, every picture's
+  // features in one buffer: on a phone, one go can run for many seconds, and a graphics card that long at work is reset,
+  // after which Chrome keeps WebGL and WebGPU from the site (the user's phone on hand-tracker.com, 2026-12-02, 93 and
+  // 129 pictures: "WebGPU is not available", then the hand tracking's "Error creating WebGL context"). So its steps
+  // are run here one by one, the pairs matched a few at a time, as many as take about MATCH_MS, with only their
+  // pictures' features.)
+  const MATCH_MS = 100;
+  async function cameras(shots, onProgress, stopped = () => false) {
     const lib = await import(new URL("node_modules/colmap-wasm/dist/index.js", document.baseURI).href);
     const images = shots.map((s, i) => ({ name: `picture${String(i + 1).padStart(4, "0")}.jpg`, data: s.blob }));
     const stages = { features: [0.02, 0.2], matching: [0.2, 0.25], mapping: [0.25, 0.45] };
-    const { reconstruction } = await lib.estimatePoses(images, {
-      pairs: lib.sequentialPairs(images.length, { window: 10, loop: true }),
-      onProgress: ({ stage, done, total }) => {
-        const [a, b] = stages[stage] || [0, 0];
-        const words = { features: "Finding features", matching: "Matching them (on the graphics card)", mapping: "Placing the cameras" }[stage] || stage;
-        onProgress({ stage, progress: a + (b - a) * (total ? done / total : 0), message: stage === "mapping" ? `${words}…` : `${words}: ${done} of ${total}` });
-      },
-    });
+    const say = (stage, done, total) => {
+      const [a, b] = stages[stage];
+      const words = { features: "Finding features", matching: "Matching them (on the graphics card)", mapping: "Placing the cameras" }[stage];
+      onProgress({ stage, progress: a + (b - a) * (total ? done / total : 0), message: stage === "mapping" ? `${words}…` : `${words}: ${done} of ${total}` });
+    };
+    const features = await lib.extractFeatures(images, { onProgress: (done, total) => say("features", done, total) });
+    const pairs = lib.sequentialPairs(images.length, { window: 10, loop: true });
+    const matches = [];
+    const matcher = await lib.SiftMatcher.create();
+    try {
+      for (let s = 0, n = 1; s < pairs.length; ) {
+        if (stopped()) throw new Error("Stopped.");
+        const chunk = pairs.slice(s, s + n);
+        const used = [...new Set(chunk.flat())]; // (these pairs' pictures, numbered among themselves)
+        const at = new Map(used.map((im, k) => [im, k]));
+        const started = performance.now();
+        const got = await matcher.match(used.map((im) => features[im].descriptors), chunk.map(([a, b]) => [at.get(a), at.get(b)]), { batch: chunk.length });
+        const ms = performance.now() - started;
+        for (const m of got) matches.push({ ...m, a: used[m.a], b: used[m.b] });
+        s += chunk.length;
+        say("matching", s, pairs.length);
+        n = Math.max(1, Math.min(2 * n, 48, Math.floor((n * MATCH_MS) / Math.max(1, ms))));
+      }
+    } finally {
+      matcher.destroy();
+    }
+    say("mapping", 0, 1);
+    const reconstruction = await lib.reconstruct(images.map((im) => im.name), features, matches);
+    say("mapping", 1, 1);
     return reconstruction;
   }
 
@@ -258,7 +286,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     const halt = () => {
       if (stopped()) throw new Error("Stopped.");
     };
-    const rec = await cameras(shots, onProgress);
+    const rec = await cameras(shots, onProgress, stopped);
     halt();
     const placed = rec.images.map((im, i) => ({ i, im })).filter((x) => x.im.registered);
     if (placed.length < 6) throw new Error(`Only ${placed.length} of the ${shots.length} pictures could be placed: film slowly all the way round, with the object filling the middle of the picture.`);
