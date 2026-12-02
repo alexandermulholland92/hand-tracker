@@ -14,6 +14,8 @@
         android:label="Hand Tracker's apps' calls"
         android:protectionLevel="signature" />
     <uses-permission android:name="com.handtracker.permission.CALL_HOST" />
+    <!-- 3D Models' AR (src/ar: Google's ARCore): optional, so the app still installs on phones without it -->
+    <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
     <queries>
         <package android:name="com.handtracker.clustercall" />
         <package android:name="com.handtracker.cluster" />
@@ -42,5 +44,17 @@
             android:authorities="${applicationId}.callhost"
             android:exported="true"
             android:permission="com.handtracker.permission.CALL_HOST" />
+        <!-- 3D Models' AR (src/ar): a model seen in the room, and an object scanned with the phone's depth -->
+        <meta-data android:name="com.google.ar.core" android:value="optional" />
+        <activity
+            android:name=".ModelArActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.NoActionBar"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode" />
+        <activity
+            android:name=".ArScanActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.NoActionBar"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode" />
     </application>
 </manifest>

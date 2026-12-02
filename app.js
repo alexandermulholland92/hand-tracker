@@ -351,6 +351,16 @@
       cameraSelect.appendChild(opt);
       if (OakSource.isActive()) cameraSelect.value = "__oak";
     }
+    // Each Kinect plugged in (Xbox One or Xbox 360; kinect-source.js: the hands found here, each with its depth)
+    if (window.KinectSource && KinectSource.available()) {
+      for (const k of KinectSource.known()) {
+        const opt = document.createElement("option");
+        opt.value = `__kinect:${k.id}`;
+        opt.textContent = `${k.name} (${k.id.slice(-4)})`;
+        cameraSelect.appendChild(opt);
+      }
+      if (KinectSource.isActive() && [...cameraSelect.options].some((o) => o.value === `__kinect:${KinectSource.id()}`)) cameraSelect.value = `__kinect:${KinectSource.id()}`;
+    }
     const current2 = HandTracker.getCamera();
     if (current2.stream) {
       // A capture rig watched live (rig-live.js).
@@ -576,6 +586,32 @@
       showStageError(err);
     }
   }
+  // A Kinect as Hand Tracker's camera (kinect-source.js; the user, 2026-12-02: "Make sure it works with the Kinect too",
+  // a 3D model lined up by touch and by itself with its depth): the hands found here, each with its distance.
+  async function useKinect(id) {
+    stageMessage.hidden = false;
+    stageMessage.className = "";
+    stageMessage.textContent = "Starting the Kinect…";
+    try {
+      await KinectSource.start(id);
+    } catch (err) {
+      showStageError(err);
+    }
+  }
+  if (window.KinectSource) {
+    KinectSource.onStatus((s) => {
+      if (s.status === "running") {
+        stageMessage.hidden = true;
+        showSourceNote(`${s.camera || "Kinect"}: hands found in its pictures, each with its distance from its depth (Show → Distance).${s.night ? " Its infrared picture (it's dark)." : ""}`);
+      } else if (s.status === "error") {
+        showStageError(new Error(s.message));
+      } else if (s.status === "stopped" && KinectSource.isActive() && s.code) {
+        showStageError(new Error(`The Kinect stopped${s.detail ? `: ${s.detail}` : "."}`));
+      }
+    });
+    // (the Kinects plugged in, listed once, then the camera list made again)
+    if (KinectSource.available()) KinectSource.list().then((found) => found.length && populateCameras()).catch(() => {});
+  }
   // Model, hands and far-away settings are the camera's own: restart it with the new ones.
   const restartOak = () => OakSource.isActive() && useOak();
   OakSource.onStatus((s) => {
@@ -607,6 +643,10 @@
     }
     if (cameraSelect.value === "__oak") {
       useOak();
+      return;
+    }
+    if (/^__kinect:/.test(cameraSelect.value)) {
+      useKinect(cameraSelect.value.slice(9));
       return;
     }
     OakSource.stop();
@@ -1136,6 +1176,12 @@
     const data = RobotMotion.stop();
     data.display_mirrored = mirrorOn; // lets the viewer draw paths the way they looked on screen
     data.image_size = [stage.width, stage.height]; // landmark x/y are normalized separately; exporters need the aspect
+    // (the 3D model shown with the hands, where it was: the Recording Converter plays the take inside it)
+    const sceneModel = window.ModelPlace && ModelPlace.sceneInfo();
+    if (sceneModel) {
+      data.scene_model = sceneModel;
+      data.notes.push("scene_model: the 3D model shown with the hands while this was recorded (3D Models), placed in the camera's space: position in metres (x right, y down, z away from the camera), quaternion [x, y, z, w], scale in metres per model unit. Its GLB stays in the model library of the device that recorded it.");
+    }
     if (HandTracker.isFileMirrored()) {
       data.notes.push("Tracked from a video recorded mirrored, flipped back before tracking, so Left/Right and positions are as a normal camera would have seen them.");
     }
@@ -1884,7 +1930,7 @@
   // ---------- Startup ----------
   async function main() {
     // (Cluster Call and Cluster at the top: Hand Tracker's, not Remote Recording's rig, which shows this page too)
-    if (/[?&]rig=1(&|$)/.test(location.search)) for (const id of ["clusterCallLink", "clusterLink"]) if (document.getElementById(id)) document.getElementById(id).hidden = true;
+    if (/[?&]rig=1(&|$)/.test(location.search)) for (const id of ["clusterCallLink", "clusterLink", "modelsLink"]) if (document.getElementById(id)) document.getElementById(id).hidden = true;
     videoFileInput.accept = VideoFormats.IMPORT_ACCEPT;
     setToggle(overlayToggle, overlayOn, "Overlay");
     setToggle(mirrorToggle, mirrorOn, "Mirror");
@@ -1903,6 +1949,12 @@
       if (viewerLink) {
         viewerLink.removeAttribute("target");
         viewerLink.textContent = "Recording Converter";
+      }
+      // (3D Models too: models.html has its own way back)
+      const modelsLink = document.getElementById("modelsLink");
+      if (modelsLink) {
+        modelsLink.removeAttribute("target");
+        modelsLink.textContent = "3D Models";
       }
       // (Cluster Call and Cluster open in place too, where this app has what each needs: its calls, and Cluster's
       // requests to your devices)
@@ -2096,6 +2148,7 @@
       VideoRecorder.frame(); // after labels, so recordings match what's on screen
 
       Hand3D.update(hands);
+      if (window.ModelPlace) ModelPlace.update(hands, HandTracker.getCamera()); // (a 3D model with the hands)
       const camNow = HandTracker.getCamera();
       PcControl.update(hands, gestureOf, mirrorOn, camNow.width && camNow.height ? camNow.width / camNow.height : 16 / 9);
       if (window.Theremin) Theremin.update(hands, { mirror: mirrorOn, aspect: camNow.width && camNow.height ? camNow.width / camNow.height : 16 / 9 });

@@ -89,6 +89,7 @@ const PAGES = new Map([
   ["index.html", { width: 920, height: 960 }],
   ["viewer.html", { width: 920, height: 960 }],
   ["remote.html", { width: 760, height: 820 }],
+  ["models.html", { width: 1240, height: 900 }], // (3D Models: 2026-12-01)
 ]);
 // Keys that work even while the app is minimized: the hand mouse and the floating keyboard on/off.
 const SHORTCUTS = { mouse: "CommandOrControl+Alt+M", keyboard: "CommandOrControl+Alt+K" };
@@ -96,7 +97,11 @@ const SHORTCUTS = { mouse: "CommandOrControl+Alt+M", keyboard: "CommandOrControl
 const ALLOWED_PERMISSIONS = new Set(["media", "fullscreen", "clipboard-sanitized-write", "bluetooth"]);
 // Motion capture exports, and remote recording's and Sentry mode's videos and photos.
 // (wav: the baby monitor's sound clips, baby-monitor.js)
-const SAVE_EXTENSIONS = new Set(["json", "csv", "bvh", "glb", "c3d", "trc", "npz", "mcap", "webm", "mp4", "jpg", "wav", "mkv"]);
+const SAVE_EXTENSIONS = new Set(["json", "csv", "bvh", "glb", "c3d", "trc", "npz", "mcap", "webm", "mp4", "jpg", "wav", "mkv",
+  // (3D Models' formats, 2026-12-01: model-export.js; an OBJ's pictures as png or jpg)
+  "gltf", "obj", "mtl", "ply", "stl", "usdz", "png",
+  // (3D Models' marker mat to print: model-mat.js)
+  "pdf"]);
 const readFile = promisify(fs.readFile); // callback fs is asar-aware in packaged builds
 
 const MIME = {
@@ -562,6 +567,9 @@ if (APP.kind === "cluster" || APP.kind === "full") {
     return theCluster().upload({ ...what, files }, report(event));
   });
   handle("cluster:download", (event, what) => theCluster().download(what, report(event)));
+  // (3D Models' builds through Cluster, model-cluster.js: its pictures' zip a piece at a time, its model's files back)
+  handle("cluster:upload-piece", (_e, what) => theCluster().uploadPiece(what || {}));
+  handle("cluster:result-piece", (_e, what) => theCluster().resultPiece(what || {}));
 }
 
 // ---------- OptiTrack Motive: live NatNet data ----------
@@ -807,6 +815,18 @@ function registerOakIpc() {
     single.stop();
     return true;
   });
+  // A depth picture from the main window's OAK camera (started with depthFrames), or a tile's (by its id): with the
+  // colour picture taken with it (3D Models, 2026-12-01: a model's real size, scanning with depth, lining up).
+  const depthOut = (d) => ({ ...d, depth: new Uint8Array(d.depth), colour: d.colour ? new Uint8Array(d.colour) : null });
+  handle("oak:depth", async (event, { id = null, widest = 640 } = {}) => {
+    const cam = id ? (oakStreams.get(String(id)) || {}).cam : single;
+    if (!cam || !cam.requestDepth) throw new Error("That OAK camera isn't running.");
+    return depthOut(await cam.requestDepth(Number(widest) || 640));
+  });
+  // The OAK cameras running now (3D Models films with one of these before starting one of its own): the main window's,
+  // and the tiles' (by their ids).
+  const runs = (cam) => !!(cam && (cam.proc || cam.timer));
+  handle("oak:running", () => ({ main: runs(single), tiles: [...oakStreams.entries()].filter(([, s]) => runs(s.cam)).map(([id]) => id) }));
 
   // Several OAK cameras at once (the tiles of "Several cameras", multi-camera.js): a helper
   // each, its frames and statuses tagged with the camera's id. A frame is dropped while the
@@ -931,6 +951,8 @@ class SimulatedOak {
     const side = options.picture === "side";
     const wide = side ? Buffer.concat(Array.from({ length: h }, (_, y) => Buffer.concat([pixels.subarray(y * w * 4, (y + 1) * w * 4), Buffer.alloc(w * 4, 0).fill(Buffer.from([40, 40, 200, 255]))]))) : pixels;
     const jpeg = nativeImage.createFromBitmap(wide, { width: side ? w * 2 : w, height: h }).toJPEG(70);
+    this.jpeg = jpeg;
+    this.depthFrames = !!options.depthFrames; // (depth pictures on request: requestDepth)
     const T = [[0, 0], [-0.04, -0.03], [-0.08, -0.07], [-0.11, -0.1], [-0.13, -0.13], [-0.035, -0.12], [-0.04, -0.17], [-0.043, -0.2], [-0.045, -0.23],
       [0, -0.125], [0, -0.18], [0, -0.215], [0, -0.245], [0.03, -0.115], [0.035, -0.165], [0.038, -0.195], [0.04, -0.22], [0.055, -0.1], [0.065, -0.135], [0.07, -0.16], [0.075, -0.18]];
     const t0 = Date.now();
@@ -959,6 +981,7 @@ class SimulatedOak {
       // (an infrared camera, as an OAK-D Pro: night vision as asked, Automatic taken to be light)
       infrared: true, night: options.night === "on", nightMode: options.night || "off", dots: !!options.dots, lm: options.lm || "lite", twoHands: !!options.twoHands, xyz: !!options.xyz,
       imu: !!options.imu, imuToCamera: options.imu ? [[1, 0, 0], [0, 1, 0], [0, 0, 1]] : null, // (its motion sensor on its camera's own axes)
+      depthFrames: !!options.depthFrames, // (depth pictures on request: requestDepth)
       h264 }); // (h264: its colour picture's H.264 too, when asked)
     let imuAt = t0 - 30; // (the time of its motion sensor's last reading)
     this.timer = setInterval(() => {
@@ -966,7 +989,9 @@ class SimulatedOak {
       const now = Date.now();
       const t = (now - t0) / 1000;
       const cx = 0.5 + 0.2 * Math.sin(t), cy = 0.75;
-      const hand = { lm: T.map(([x, y]) => [cx + x, cy + y, 0]), world: T.map(([x, y]) => [x * 0.75, y * 0.75, 0]), label: "Left", anatomical: false, score: 0.97, lm_score: 0.95, xyz: [120, -40, 850] };
+      // (its index fingertip measured where the hand's shape puts it, 5 mm nearer, as oak_bridge.py --simulate's)
+      const hand = { lm: T.map(([x, y]) => [cx + x, cy + y, 0]), world: T.map(([x, y]) => [x * 0.75, y * 0.75, 0]), label: "Left", anatomical: false, score: 0.97, lm_score: 0.95, xyz: [120, -40, 850],
+        tip: [Math.round(120 + T[8][0] * 750), Math.round(-40 + T[8][1] * 750), 845] };
       // (CLOCK-<ms>: its own clock started that long after it did, as a real helper's starts
       // once its camera's running, seconds after its tile opened)
       const frame = { t: Math.round(t * 1000) - clockLate, u: now, w, h, fps: 30, hands: options.hands === false ? [] : [hand] };
@@ -1026,6 +1051,41 @@ class SimulatedOak {
     this.timer = null;
     this.onMessage({ status: "stopped", code: 0, detail: "" });
   }
+
+  // As oak_bridge.py's simulated_depth (SIM_BOX): a 10 cm box (turned 20° about the up axis) 650 mm away, 40 mm right
+  // and 30 mm down, in front of a wall 900 mm away; its focal length 0.8 of its width, its middle the picture's.
+  static depthOf(w, h) {
+    const f = 0.8 * w, c = [40, 30, 650], half = 50, a = (20 * Math.PI) / 180, ca = Math.cos(a), sa = Math.sin(a);
+    const o = [ca * -c[0] - sa * -c[2], -c[1], sa * -c[0] + ca * -c[2]];
+    const out = new Uint16Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const dx = (x - w / 2) / f, dy = (y - h / 2) / f;
+        const d = [ca * dx - sa, dy, sa * dx + ca];
+        let tmin = -Infinity, tmax = Infinity;
+        for (let k = 0; k < 3; k++) {
+          const t1 = (-half - o[k]) / d[k], t2 = (half - o[k]) / d[k];
+          tmin = Math.max(tmin, Math.min(t1, t2));
+          tmax = Math.min(tmax, Math.max(t1, t2));
+        }
+        out[y * w + x] = tmax >= tmin && tmin > 0 ? Math.round(tmin) : 900;
+      }
+    }
+    return out;
+  }
+
+  // Its depth picture on request (started with depthFrames), as OakCamera.requestDepth gives a real one.
+  requestDepth(widest = 640) {
+    if (!this.timer) return Promise.reject(new Error("The OAK camera isn't running."));
+    if (!this.depthFrames) return Promise.reject(new Error("This camera isn't measuring depth: turn its depth on (an OAK-D)."));
+    const W = 640, H = 360, k = Math.max(1, Math.ceil(W / Math.max(32, Number(widest) || 640)));
+    const full = SimulatedOak.full || (SimulatedOak.full = SimulatedOak.depthOf(W, H));
+    const w = Math.ceil(W / k), h = Math.ceil(H / k);
+    const small = new Uint16Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) small[y * w + x] = full[y * k * W + x * k];
+    return Promise.resolve({ w, h, fx: (0.8 * W) / k, fy: (0.8 * W) / k, cx: W / 2 / k, cy: H / 2 / k, u: Date.now(), unit: "mm",
+      depth: Buffer.from(small.buffer), colour: this.jpeg, colourW: W, colourH: H });
+  }
 }
 
 // ---------- the Kinect for Xbox One (kinect.js) ----------
@@ -1062,6 +1122,9 @@ function registerKinectIpc() {
       if (kinectStreams.get(id) !== stream && msg.status !== "stopped") return;
       if (viewer.isDestroyed()) return stopKinectStream(id);
       if (msg.frame) {
+        // (its last picture and depth kept, for 3D Models: kinectDepth)
+        stream.last = { header: msg.frame, jpeg: msg.jpeg, depth: msg.depth, at: Date.now() };
+        for (const w of (stream.waiting || []).splice(0)) w(stream.last);
         if (stream.busy) return;
         stream.busy = true;
         viewer.send("kinect:frame", { id, header: msg.frame, jpeg: u8(msg.jpeg), depth: u8(msg.depth), body: u8(msg.body), audio: stream.audio });
@@ -1080,6 +1143,13 @@ function registerKinectIpc() {
     });
     return true;
   });
+  // A running Kinect's depth picture with its picture (3D Models: kinectDepth), and the Kinects running now (3D Models
+  // films with one of these before starting one of its own).
+  handle("kinect:depth", async (event, { id, widest = 640 } = {}) => {
+    const d = await kinectDepth(String(id || ""), Number(widest) || 640);
+    return { ...d, depth: new Uint8Array(d.depth), colour: d.colour ? new Uint8Array(d.colour) : null };
+  });
+  handle("kinect:running", () => [...kinectStreams.entries()].filter(([, s]) => kinectRunning(s)).map(([id]) => id));
   // A Kinect for Xbox 360's audio firmware (Linux and the Mac): the person's copy of Microsoft's audios.bin, chosen here and kept.
   handle("kinect:choose-firmware", async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -1183,7 +1253,42 @@ function stopKinectStream(id) {
   if (!stream) return;
   kinectStreams.delete(id);
   if (stream.take) stream.take.abort();
+  for (const w of (stream.waiting || []).splice(0)) w(null);
   stream.cam.stop();
+}
+
+// A Kinect's depth picture, lined up with its picture (its helper's depth map: millimetres for each part of it), as an
+// OAK camera's requestDepth gives one (3D Models, the user, 2026-12-02: "Make sure it works with the Kinect too": its
+// depth scan, a built model's real size and lining a model up, here and on a rig): its last frame's, or its next one's
+// when that's a second old, every k-th depth (none blurred into another) to be at most widest across, with its camera's
+// focal lengths and middle for it. -> { w, h, fx, fy, cx, cy, u, depth (16-bit mm), colour (its JPEG), colourW, colourH }
+const kinectRunning = (stream) => !!(stream && stream.last && Date.now() - stream.last.at < 3000);
+function kinectDepth(id, widest = 640) {
+  const stream = kinectStreams.get(String(id));
+  if (!stream) return Promise.reject(new Error("That Kinect isn't running."));
+  const fresh = stream.last && Date.now() - stream.last.at < 1000 ? stream.last : null;
+  const next = fresh ? Promise.resolve(fresh) : new Promise((resolve, reject) => {
+    const waiter = (f) => {
+      clearTimeout(timer);
+      if (f) resolve(f);
+      else reject(new Error("The Kinect stopped."));
+    };
+    const timer = setTimeout(() => {
+      stream.waiting = (stream.waiting || []).filter((w) => w !== waiter);
+      reject(new Error("The Kinect didn't send a picture."));
+    }, 4000);
+    (stream.waiting = stream.waiting || []).push(waiter);
+  });
+  return next.then(({ header, jpeg, depth }) => {
+    const m = header && header.map;
+    if (!m || !(m.w > 0 && m.h > 0) || !depth || depth.length < m.w * m.h * 2) throw new Error("This Kinect isn't sending its depth.");
+    const all = new Uint16Array(Uint8Array.from(depth.subarray(0, m.w * m.h * 2)).buffer);
+    const k = Math.max(1, Math.ceil(m.w / Math.max(32, Number(widest) || 640)));
+    const w = Math.ceil(m.w / k), h = Math.ceil(m.h / k), out = new Uint16Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out[y * w + x] = all[y * k * m.w + x * k];
+    return { w, h, fx: m.fx / k, fy: m.fy / k, cx: m.cx / k, cy: m.cy / k, u: header.u || Date.now(), depth: Buffer.from(out.buffer), colour: jpeg ? Buffer.from(jpeg) : null,
+      colourW: header.w, colourH: header.h };
+  });
 }
 
 // ---------- the PlayStation 4 camera (ps4cam.js) ----------
@@ -1517,17 +1622,36 @@ const autostart = {
 // (a page can't reach a device on the network itself): only what RIG_HOST and RIG_PATH allow
 // (remote-record.js).
 const RIG_ANSWER_BYTES = 4 << 20;
-function rigRequest({ rig, path: where, method = "GET", body = null, key = "" } = {}) {
+// The COLMAP + OpenMVS builder (photogrammetry.js), one for this app: 3D Models' builds here, and those for other
+// devices through remote recording's server (/api/model/...).
+let photoBuilder = null;
+function sharedPhotogrammetry() {
+  return (photoBuilder = photoBuilder || new (require("./photogrammetry").Photogrammetry)({ dataDir: app.getPath("userData") }));
+}
+
+// (a 3D model built on another computer: its requests that send something, the pictures and depth among them as
+// bytes, MODEL_UPLOAD most; slower than the others)
+const MODEL_POST = /^\/api\/model\/(start|add|depth|build|cancel|finish)\b/;
+const MODEL_UPLOAD = /^\/api\/model\/(add|depth)\b/;
+const MODEL_UPLOAD_MOST = 16 << 20;
+
+// (connectMs: how long to wait for an answer, 10 s at most: a 3D model's requests that send or build wait a minute)
+function rigRequest({ rig, path: where, method = "GET", body = null, key = "", connectMs = 10000 } = {}) {
   const m = RIG_HOST.exec(String(rig || ""));
   const port = m ? Number(m[5]) : 0;
   if (!m || port < 1 || port > 65535) throw new Error("That isn't a computer's name and port.");
-  if (!RIG_PATH.test(String(where || "")) || (method === "POST") !== (where === "/api/command" || where === "/api/talk" || /^\/api\/imu/.test(where)) || !["GET", "POST"].includes(method)) throw new Error("Not a remote recording request.");
-  if (body != null && (typeof body !== "string" || body.length > 8192)) throw new Error("Too long.");
+  where = String(where || "");
+  const posts = where === "/api/command" || where === "/api/talk" || /^\/api\/imu/.test(where) || MODEL_POST.test(where);
+  if (!RIG_PATH.test(where) || (method === "POST") !== posts || !["GET", "POST"].includes(method)) throw new Error("Not a remote recording request.");
+  const upload = MODEL_UPLOAD.test(where);
+  if (upload ? !(body instanceof Uint8Array) || body.length > MODEL_UPLOAD_MOST : body != null && (typeof body !== "string" || body.length > 8192)) throw new Error("Too long.");
   const headers = {};
   if (/^[A-Za-z0-9_-]{8,64}$/.test(String(key || ""))) headers["X-Key"] = key;
-  if (body) Object.assign(headers, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) });
+  if (upload) body = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+  if (body) Object.assign(headers, { "Content-Type": upload ? "application/octet-stream" : "application/json", "Content-Length": Buffer.byteLength(body) });
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: m[1].replace(/^\[|\]$/g, ""), port, path: where, method, headers, timeout: 10000 }, (res) => {
+    const slow = /^\/api\/model\/(?!tools)/.test(where);
+    const req = http.request({ host: m[1].replace(/^\[|\]$/g, ""), port, path: where, method, headers, timeout: slow ? 60000 : Math.max(500, Math.min(10000, Number(connectMs) || 10000)) }, (res) => {
       const chunks = [];
       let size = 0;
       res.on("data", (c) => {
@@ -1602,6 +1726,16 @@ function registerRemoteIpc() {
     bluetoothPassword: (text) => checkBluetoothPassword(rigBluetooth.secret(), text), // a phone on the Bluetooth network
     imu: (id, name, text) => (imuWanted ? imuIn.ingest(id, name, text) : -1), // a motion sensor's readings sent to the page (electron/imu-in.js); -1: they're off
     history: (span, after) => roomHistory.get(span, after), // the device settings page's graphs (room-history.js)
+    // (an OAK camera's depth picture, by its id: a tile's, else the main window's; 3D Models' depth scan from a rig)
+    depth: (id, widest) => {
+      // (a Kinect's: its tile's depthId, "kinect:<its id>")
+      if (/^kinect:/.test(String(id))) return kinectDepth(String(id).slice(7), widest);
+      const s = oakStreams.get(String(id));
+      if (s && s.cam && s.cam.requestDepth) return s.cam.requestDepth(widest);
+      return Promise.reject(new Error("That camera isn't running here as an OAK camera."));
+    },
+    // (3D models built here from another device's pictures: this computer's COLMAP + OpenMVS, photogrammetry.js)
+    model: () => sharedPhotogrammetry(),
   });
   // CPU, GPU, memory and space read every second for those graphs (the last hour of seconds, a week of
   // minutes: kept while the app runs); the Space line's CPU, GPU and memory are the latest reading.
@@ -2081,6 +2215,32 @@ function registerIpc() {
     if (!dir) return { canceled: true, results: [] };
     return { dir, results: await writeFiles(dir, baseName, files) };
   });
+
+  // ---------- 3D models built from pictures on this computer: COLMAP + OpenMVS (photogrammetry.js; 3D Models'
+  // "Build a model", 2026-12-01) ----------
+  const photogrammetry = sharedPhotogrammetry;
+  const photoProgress = (event, id) => (p) => {
+    if (!event.sender.isDestroyed()) event.sender.send("photo:progress", { id, ...p });
+  };
+  handle("photo:tools", () => photogrammetry().tools());
+  handle("photo:get-tools", (event) => photogrammetry().getTools(photoProgress(event, "tools")));
+  handle("photo:start", () => photogrammetry().start());
+  handle("photo:add", (event, { id, name, bytes }) => photogrammetry().addImage(String(id), String(name || "picture.jpg"), bytes));
+  handle("photo:add-depth", (event, { id, n, meta, bytes }) => photogrammetry().addDepth(String(id), Number(n), meta || {}, bytes));
+  handle("photo:build", async (event, { id, engine }) => {
+    const pg = photogrammetry();
+    try {
+      // (engine "apple": Apple's Object Capture on a Mac, else COLMAP + OpenMVS)
+      const r = await pg.build(String(id), photoProgress(event, String(id)), { engine: engine === "apple" ? "apple" : "colmap" });
+      pg.finish(String(id));
+      // (OpenMVS's model: an OBJ with its MTL and pictures, made one GLB by the page)
+      return { ok: true, files: r.files.map((f) => ({ name: f.name, data: new Uint8Array(f.data) })), images: r.images, registered: r.registered, seconds: r.seconds, upright: r.upright,
+        metresPerUnit: r.metresPerUnit, realPoints: r.realPoints, realSpread: r.realSpread };
+    } catch (e) {
+      return { ok: false, error: e.message, log: pg.finish(String(id), { keepLog: true }) };
+    }
+  });
+  handle("photo:cancel", (event, { id }) => photogrammetry().cancel(String(id)));
 
   // A camera's clip (remote recording's videos, Sentry's) written to disk a second at a time as it's
   // recorded, rather than kept in the window's memory until it ends (2026-11-14: Sentry's clips on pi were

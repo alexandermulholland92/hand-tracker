@@ -713,7 +713,9 @@
     let extras = results.extras || []; // per hand, from an external source: { score, xyz }
     if (tracked && tracked.extras && !results.extras) {
       // (Its depth in the camera's own axes: turned as the picture was.)
-      extras = (tracked.extras(rawList) || []).map((e) => (e && e.xyz && rotation ? { ...e, xyz: [...turnVector(e.xyz[0], e.xyz[1]), e.xyz[2]] } : e));
+      // (and its index fingertip's, a Kinect as Hand Tracker's camera: kinect-source.js)
+      extras = (tracked.extras(rawList) || []).map((e) => (e && rotation && (e.xyz || e.tip) ? { ...e, ...(e.xyz ? { xyz: [...turnVector(e.xyz[0], e.xyz[1]), e.xyz[2]] } : {}),
+        ...(e.tip ? { tip: [...turnVector(e.tip[0], e.tip[1]), e.tip[2]] } : {}) } : e));
     }
 
     tickFps();
@@ -752,6 +754,8 @@
         handednessConfidence: label === "Right" ? averageRight : label === "Left" ? 1 - averageRight : score,
         trackingScore: extras[i] && extras[i].score !== undefined ? extras[i].score : null,
         distance: extras[i] && extras[i].xyz ? extras[i].xyz : null, // [x, y, z] mm from the camera (depth cameras)
+        // (the index fingertip's own place, measured at it by an OAK-D: [x, y, z] mm, or null; model-place.js)
+        tipDistance: extras[i] && extras[i].tip ? extras[i].tip : null,
         features,
         orientation: { palm, palmEuler, bones },
       });
@@ -1383,7 +1387,10 @@
         ...results,
         multiHandLandmarks: (results.multiHandLandmarks || []).map((lm) => lm.map(pt)),
         multiHandWorldLandmarks: (results.multiHandWorldLandmarks || []).map((lm) => lm.map(vec)),
-        extras: (results.extras || []).map((e) => (e && e.xyz ? { ...e, xyz: [...turnVector(e.xyz[0], e.xyz[1]), e.xyz[2]] } : e)),
+        extras: (results.extras || []).map((e) => (e && e.xyz ? {
+          ...e, xyz: [...turnVector(e.xyz[0], e.xyz[1]), e.xyz[2]],
+          ...(e.tip ? { tip: [...turnVector(e.tip[0], e.tip[1]), e.tip[2]] } : {}),
+        } : e)),
       };
     }
     if (image) lastFrame = image;

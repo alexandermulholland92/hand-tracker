@@ -46,6 +46,14 @@ public class MainActivity extends BridgeActivity {
         }
         // (Hand Tracker's Cluster page, at the top of its own: your devices running Cluster's service, as Cluster has them)
         if (full) registerPlugin(ClusterPlugin.class);
+        // 3D Models' own AR with ARCore (src/ar: Hand Tracker's alone, so by name): models in the room, scans with depth
+        if (full) {
+            try {
+                registerPlugin(Class.forName("com.handtracker.app.ModelArPlugin").asSubclass(com.getcapacitor.Plugin.class));
+            } catch (ClassNotFoundException ignored) {
+                // (a build without it)
+            }
+        }
         if (cluster) {
             registerPlugin(ClusterPlugin.class);
             registerPlugin(AppUpdatePlugin.class);

@@ -437,7 +437,8 @@
     const hands = tracking(t), o = oakSettingsOf(t.deviceId), main = tileOptions.oak || {};
     const options = OakSource.cameraOptions({ ...main, fps: o.fps, detect: o.detect || !!main.needObjects, picture: o.picture, night: o.night, dots: o.dots });
     // (h264: its colour picture as H.264 too, from the camera's own encoder: remote recording's full screen plays it)
-    return { lm: o.model, twoHands: o.hands !== 1, xyz: o.depth, ...(hands ? oakFar(tileOptions.far) : { far: null, allHands: false }), ...options, hands, imu: !!o.imu, h264: true,
+    // (depthFrames: its depth pictures on request, with its depth on: 3D Models' real size, scanning, lining up)
+    return { lm: o.model, twoHands: o.hands !== 1, xyz: o.depth, depthFrames: !!o.depth, ...(hands ? oakFar(tileOptions.far) : { far: null, allHands: false }), ...options, hands, imu: !!o.imu, h264: true,
       zoom: o.zoom > 100 ? o.zoom / 100 : undefined }; // (its own zoom, never the main window's OAK camera's)
   }
   // An OAK camera keeps what it was started with: one that's running (or failed) is started
@@ -1841,7 +1842,8 @@
           ...(t.oak ? { oak: true, night: !!t.night, chipC: typeof t.chipC === "number" ? t.chipC : null, videoId: t.oak, showObjects: oakSettingsOf(t.deviceId).showObjects !== false } : {}),
           ...(isWebcam(t) && ownVideo(t.deviceId) && !t.videoCant ? { videoId: t.deviceId, videoOnDemand: true } : {}),
           ...(t.body ? { body: bodyState(t) } : {}),
-          ...(t.kinect ? { kinect: true, night: !!t.night, bodies: st && st.bodies ? st.bodies : 0, sound: t.audio ? { angle: t.audio.angle, level: Math.max(...(t.audio.level || [0])), active: t.audio.active } : null } : {}),
+          ...(t.kinect ? { kinect: true, night: !!t.night, bodies: st && st.bodies ? st.bodies : 0, sound: t.audio ? { angle: t.audio.angle, level: Math.max(...(t.audio.level || [0])), active: t.audio.active } : null,
+            depthId: `kinect:${t.kinect}` } : {}), // (depthId: its depth pictures, for 3D Models from another device: GET /api/depth)
           ...(t.ps4 ? { ps4: true, night: !!t.night } : {}),
         };
       }),

@@ -44,6 +44,9 @@ class HandTrackerViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(ClusterCallPlugin())
         // Full screen for a call or a camera (ScreenPlugin, below).
         bridge?.registerPluginInstance(ScreenPlugin())
+        // 3D Models (ModelCapture.swift): a model in AR Quick Look, and Apple's Object Capture making one on this device.
+        bridge?.registerPluginInstance(ModelARPlugin())
+        bridge?.registerPluginInstance(ObjectCapturePlugin())
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "-HTSelfTest") {
             let page = i + 1 < args.count ? args[i + 1] : ""

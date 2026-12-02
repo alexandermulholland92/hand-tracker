@@ -31,6 +31,11 @@
  *   remote.setState(state); // what the page shows, from the main window (about twice a second)
  *   remote.setPreview(i, jpeg); // camera i's latest preview (only sent while a page asks for them)
  *   remote.setVideo(source, { u, key }, data); // a camera's H.264, one picture: an OAK camera's own
+ *   GET /api/depth?i=&widest= // camera i's next depth picture with its colour one (an OAK camera's: depth(source,
+ *        widest), 3D Models' depth scan with a rig's camera): a 4-byte length, its JSON ({ w, h, fx, fy, cx, cy, u,
+ *        colourW, colourH, depthBytes }), its depth (16-bit mm, little-endian), its colour picture (JPEG)
+ *   /api/model/... // a 3D model built on this computer from another device's pictures (model: photogrammetry.js's
+ *        builder; modelApi below)
  *     (oak_bridge.py --h264), or a webcam's made by the app; source: the state's cameras[i].videoId
  *     (which pages aren't sent)
  *   remote.setOverlay(source, frame); remote.videoWatched(source) // its frames' hands and objects, while
@@ -144,7 +149,15 @@ const VIDEO_QUALITIES = ["low", "standard", "high", "best"]; // (camera-video.js
 // networks, the takes and a slice of one). The one list: main.js and the Android checks' stand-in
 // use it, and the checks compare RemotePlugin.java's copy (Java can't load this) with it.
 const RIG_HOST = /^(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*):(\d{1,5})$/i;
-const RIG_PATH = /^\/api\/(state|command|imu(\?name=[A-Za-z0-9%._-]{1,60})?|wifi|takes|history\?span=(1h|24h|7d)(&after=\d{1,15})?|preview\?i=[0-3](&full=1)?(&after=\d{1,12})?|video\?i=[0-3]&after=\d{1,12}|take\?f=[A-Za-z0-9%._~!*'()-]{1,800}&at=\d{1,12}|listen(\?after=\d{1,12})?|talk)$/;
+const RIG_PATH = /^\/api\/(state|command|imu(\?name=[A-Za-z0-9%._-]{1,60})?|wifi|takes|history\?span=(1h|24h|7d)(&after=\d{1,15})?|preview\?i=[0-3](&full=1)?(&after=\d{1,12})?|video\?i=[0-3]&after=\d{1,12}|take\?f=[A-Za-z0-9%._~!*'()-]{1,800}&at=\d{1,12}|listen(\?after=\d{1,12})?|talk|depth\?i=\d{1,2}&widest=\d{2,4}|model\/(tools|start|(state|add|build|cancel|finish)\?id=[0-9a-f]{12}|depth\?id=[0-9a-f]{12}&n=\d{1,4}&w=\d{1,4}&h=\d{1,4}&cw=\d{1,5}&ch=\d{1,5}|file\?id=[0-9a-f]{12}&name=[A-Za-z0-9._-]{1,80}&at=\d{1,10}))$/;
+// A 3D model built here for another device (/api/model/...): the requests sent with something (POST), the build's id
+// (photogrammetry.js start's), a picture's or depth picture's most bytes, and a model file's piece (under the apps'
+// links' 4 MB answers)
+const MODEL_POST = /^\/api\/model\/(start|add|depth|build|cancel|finish)\b/;
+const MODEL_ID = /^[0-9a-f]{12}$/;
+const MODEL_UPLOAD_MAX = 16 << 20;
+const MODEL_FILE_PIECE = 2 << 20;
+const MODEL_KEEP_MS = 60 * 60 * 1000; // (a finished build's model kept this long for its device to fetch)
 
 const PAGE_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src blob:; media-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'";
 
@@ -738,8 +751,16 @@ function tailscaleName() {
 const newKey = () => crypto.randomBytes(16).toString("base64url");
 
 class RemoteRecordServer extends EventEmitter {
-  constructor({ keyStore, page, host = os.hostname(), ask, onWantPreviews = () => {}, hotspot = hotspotAddress, wifi = null, takes = null, bluetoothPassword = null, imu = null, history = null }) {
+  constructor({ keyStore, page, host = os.hostname(), ask, onWantPreviews = () => {}, hotspot = hotspotAddress, wifi = null, takes = null, bluetoothPassword = null, imu = null, history = null, depth = null, model = null }) {
     super();
+    // 3D models built here for other devices (the user, 2026-12-02: phones, the website and other computers send their
+    // pictures to this PC, "straight to this PC when it can be reached"): model() -> photogrammetry.js's builder
+    // (COLMAP + OpenMVS), for /api/model/...; each build's progress and, once built, its model files, by its id.
+    this.model = model;
+    this.builds = new Map();
+    // An OAK camera's depth pictures (by its id: depth(id, widest) -> { w, h, fx, fy, cx, cy, u, depth, colour,
+    // colourW, colourH }), for GET /api/depth (3D Models' depth scan with a rig's camera, 2026-12-02).
+    this.depth = depth;
     // The device settings page's graphs: history(span) -> { span, every, points } (room-history.js).
     this.history = history;
     // Motion sensors' readings sent to POST /api/imu (a phone's own, from the page; electron/imu-in.js):
@@ -932,6 +953,135 @@ class RemoteRecordServer extends EventEmitter {
     const base = first.url.replace(/#.*$/, "").replace(/\/$/, "");
     return `${base}/api/ha/file?f=${encodeURIComponent(name)}&t=${this.haToken(name)}`;
   }
+
+  // ---------- A 3D model built here for another device: COLMAP + OpenMVS (photogrammetry.js) ----------
+  //   GET  /api/model/tools                              -> { ready, why, canGet, host, building }
+  //   POST /api/model/start (JSON)                       -> { id } (one build at a time for other devices)
+  //   POST /api/model/add?id= (a JPEG or PNG)            -> { n }: a picture, in the order filmed
+  //   POST /api/model/depth?id=&n=&w=&h=&cw=&ch= (16-bit mm, little-endian) -> { ok }: an OAK camera's depth with
+  //        picture n (w x h, covering the cw x ch picture: the model's real size)
+  //   POST /api/model/build?id= (JSON)                   -> { ok }: built meanwhile
+  //   GET  /api/model/state?id=                          -> { stage, progress, message, done, error, and once built:
+  //        files: [{ name, size }], images, registered, seconds, upright, metresPerUnit, realPoints, realSpread }
+  //   GET  /api/model/file?id=&name=&at=                 -> MODEL_FILE_PIECE bytes of a model file from at (its whole
+  //        size in its type: "; size=")
+  //   POST /api/model/cancel?id= | /api/model/finish?id= -> { ok }: stopped | forgotten (its folder deleted)
+  // (Uploads only as application/octet-stream, the rest as JSON, and never from another website's page: as commands.)
+  async modelApi(req, res, url) {
+    if (!this.model) return this.send(res, 404, { error: "This computer doesn't build 3D models: Hand Tracker's computer app does." });
+    const what = url.pathname.slice("/api/model/".length);
+    const posted = req.method === "POST";
+    if (posted !== MODEL_POST.test(url.pathname)) return this.send(res, 405, { error: "Not that way." });
+    if (posted) {
+      const origin = req.headers.origin;
+      const type = String(req.headers["content-type"] || "");
+      const binary = what === "add" || what === "depth";
+      if ((binary ? !/^application\/octet-stream\b/i.test(type) : !/^application\/json\b/i.test(type)) || (origin && origin !== `http://${req.headers.host}`)) {
+        return this.send(res, 403, { error: "Only Hand Tracker can do that." });
+      }
+    }
+    let pg;
+    try {
+      pg = this.model();
+    } catch (e) {
+      return this.send(res, 503, { error: e.message || String(e) });
+    }
+    const now = Date.now();
+    // (a finished build's model kept a while for its device; one whose device went quiet long ago forgotten)
+    for (const [old, b] of this.builds) {
+      if (now - b.at <= MODEL_KEEP_MS) continue;
+      if (!b.done) pg.cancel(old);
+      this.builds.delete(old);
+      pg.finish(old);
+    }
+    if (what === "tools") {
+      const t = pg.tools();
+      // (a Mac without COLMAP and OpenMVS builds with Apple's Object Capture instead)
+      return this.send(res, 200, { ready: !!(t.ready || t.apple), why: t.why || "", canGet: !!t.canGet, apple: !t.ready && !!t.apple, host: this.host, building: [...this.builds.values()].some((b) => !b.done) });
+    }
+    if (what === "start") {
+      if ([...this.builds.values()].some((b) => !b.done)) return this.send(res, 409, { error: `${this.host} is building a model for another device now: try again once that's done.` });
+      const t = pg.tools();
+      if (!t.ready && !t.apple) return this.send(res, 409, { error: `${t.why || "COLMAP and OpenMVS aren't on that computer yet"}: build a model once in Hand Tracker on ${this.host} to get them.` });
+      const id = pg.start();
+      this.builds.set(id, { stage: "send", progress: 0, message: "Getting the pictures…", done: false, started: false, at: now, engine: t.ready ? "colmap" : "apple" });
+      return this.send(res, 200, { id });
+    }
+    const id = String(url.searchParams.get("id") || "");
+    const b = MODEL_ID.test(id) ? this.builds.get(id) : null;
+    if (!b) return this.send(res, 404, { error: "That model isn't being built here (any more)." });
+    b.at = now;
+    if (what === "add" || what === "depth") {
+      if (b.started || b.done) return this.send(res, 409, { error: "That model's pictures are all in already." });
+      const chunks = [];
+      let size = 0;
+      for await (const c of req) {
+        size += c.length;
+        if (size > MODEL_UPLOAD_MAX) return this.send(res, 413, { error: "Too big." });
+        chunks.push(c);
+      }
+      const bytes = Buffer.concat(chunks);
+      try {
+        if (what === "add") {
+          const png = bytes.length > 4 && bytes[0] === 0x89 && bytes[1] === 0x50;
+          if (!(png || (bytes.length > 4 && bytes[0] === 0xff && bytes[1] === 0xd8))) return this.send(res, 400, { error: "That isn't a JPEG or PNG picture." });
+          const n = await pg.addImage(id, png ? "picture.png" : "picture.jpg", bytes);
+          b.message = `Got ${n} pictures…`;
+          return this.send(res, 200, { n });
+        }
+        const q = (k) => Number(url.searchParams.get(k));
+        await pg.addDepth(id, q("n"), { w: q("w"), h: q("h"), colourW: q("cw"), colourH: q("ch") }, bytes);
+        return this.send(res, 200, { ok: true });
+      } catch (e) {
+        return this.send(res, 400, { error: e.message || String(e) });
+      }
+    }
+    if (what === "build") {
+      if (b.started || b.done) return this.send(res, 409, { error: "That model is being built already." });
+      Object.assign(b, { started: true, stage: "features", progress: 0.02, message: "Starting…" });
+      pg.build(id, (p) => Object.assign(b, { stage: p.stage || b.stage, progress: Number.isFinite(p.progress) ? p.progress : b.progress, message: p.message || b.message }), { engine: b.engine }).then(
+        (r) => {
+          Object.assign(b, { done: true, stage: "done", progress: 1, message: "Built.", at: Date.now(), result: r });
+          pg.finish(id);
+        },
+        (e) => {
+          Object.assign(b, { done: true, stage: "error", error: e.message || String(e), at: Date.now() });
+          pg.finish(id, { keepLog: true });
+        },
+      );
+      return this.send(res, 200, { ok: true });
+    }
+    if (what === "state") {
+      const r = b.result;
+      return this.send(res, 200, { stage: b.stage, progress: b.progress, message: b.message, done: b.done, error: b.error || null,
+        ...(r ? { files: r.files.map((f) => ({ name: f.name, size: f.data.length })), images: r.images, registered: r.registered, seconds: r.seconds, upright: !!r.upright,
+          metresPerUnit: r.metresPerUnit || null, realPoints: r.realPoints || 0, realSpread: r.realSpread || null } : {}) });
+    }
+    if (what === "file") {
+      const f = b.result && b.result.files.find((x) => x.name === url.searchParams.get("name"));
+      if (!f) return this.send(res, 404, { error: "No such file." });
+      const at = Math.max(0, Math.floor(Number(url.searchParams.get("at")) || 0));
+      return this.send(res, 200, Buffer.from(f.data).subarray(at, at + MODEL_FILE_PIECE), `application/octet-stream; size=${f.data.length}`);
+    }
+    if (what === "cancel") {
+      if (!b.done) {
+        pg.cancel(id);
+        if (!b.started) {
+          Object.assign(b, { done: true, stage: "error", error: "Stopped." });
+          pg.finish(id);
+        }
+      }
+      return this.send(res, 200, { ok: true });
+    }
+    if (what === "finish") {
+      if (!b.done) pg.cancel(id);
+      this.builds.delete(id);
+      pg.finish(id);
+      return this.send(res, 200, { ok: true });
+    }
+    return this.send(res, 404, { error: "Not found" });
+  }
+
   // A whole file (a video can be asked for a part at a time: Range), its type by its name.
   sendFile(req, res, file) {
     let st;
@@ -1377,8 +1527,8 @@ class RemoteRecordServer extends EventEmitter {
       // (Each camera whose H.264 is coming, or would be made once asked for (a webcam with its switch on):
       // stream "h264", for full screen. Its videoId stays here.)
       const cameras = Array.isArray(this.state.cameras) ? this.state.cameras.map((c, i) => {
-        if (!c || typeof c !== "object" || !("videoId" in c)) return c;
-        const { videoId, videoOnDemand, ...rest } = c;
+        if (!c || typeof c !== "object" || !("videoId" in c || "depthId" in c)) return c;
+        const { videoId, videoOnDemand, depthId, ...rest } = c; // (which camera's video and depth: kept here)
         return this.videoOf(i) || videoOnDemand === true ? { ...rest, stream: "h264" } : rest;
       }) : this.state.cameras;
       // (Sentry's alerts' videos shown to a page, and the baby monitor's: it may play one next, so each counts as read
@@ -1421,6 +1571,28 @@ class RemoteRecordServer extends EventEmitter {
       if (!got) return this.send(res, 204, "");
       return this.send(res, 200, got.data, `application/octet-stream; seq=${got.seq}; rate=16000`);
     }
+    // Camera i's next depth picture, lined up with its colour picture (an OAK camera's, measuring depth): 404 for
+    // others, 503 if it doesn't send one.
+    if (req.method === "GET" && url.pathname === "/api/depth") {
+      const i = Number(url.searchParams.get("i")), widest = Math.max(32, Math.min(1280, Number(url.searchParams.get("widest")) || 640));
+      // (an OAK camera's by its video's id; a Kinect's by its depthId: "kinect:<its id>")
+      const cam = Number.isInteger(i) ? ((this.state && this.state.cameras) || [])[i] : null;
+      const source = cam && typeof cam.depthId === "string" && cam.depthId ? cam.depthId : cam && cam.oak && typeof cam.videoId === "string" ? cam.videoId : null;
+      if (!source || !this.depth) return this.send(res, 404, { error: "That camera doesn't measure depth here (an OAK-D's or a Kinect's does)." });
+      let d;
+      try {
+        d = await this.depth(source, widest);
+      } catch (e) {
+        return this.send(res, /isn't running|no such|not an OAK/i.test(e.message || "") ? 404 : 503, { error: e.message || String(e) });
+      }
+      const depth = Buffer.isBuffer(d.depth) ? d.depth : Buffer.from(d.depth.buffer, d.depth.byteOffset, d.depth.byteLength);
+      const colour = d.colour ? Buffer.from(d.colour) : Buffer.alloc(0);
+      const head = Buffer.from(JSON.stringify({ w: d.w, h: d.h, fx: d.fx, fy: d.fy, cx: d.cx, cy: d.cy, u: d.u, colourW: d.colourW || null, colourH: d.colourH || null, depthBytes: depth.length }));
+      const len = Buffer.alloc(4);
+      len.writeUInt32LE(head.length, 0);
+      return this.send(res, 200, Buffer.concat([len, head, depth, colour]), "application/octet-stream");
+    }
+    if (url.pathname.startsWith("/api/model/")) return this.modelApi(req, res, url);
     if (req.method === "GET" && url.pathname === "/api/preview") {
       const i = Number(url.searchParams.get("i"));
       this.wantUntil = Date.now() + PREVIEW_WANTED_MS;

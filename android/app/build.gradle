@@ -85,6 +85,10 @@ android {
         // the apps on the phone takes its calls): in Cluster Call, and in Hand Tracker and Cluster too (the user,
         // 2026-11-29: "put a call tab in cluster", "have cluster call as a tab in hand tracker").
         full.java.srcDirs += ["src/calls/java"]
+        // 3D Models' own AR (src/ar: Google's ARCore, its models seen in the room and objects scanned with the phone's
+        // depth; the user, 2026-12-02): Hand Tracker's alone (here and on Google Play)
+        full.java.srcDirs += ["src/ar/java"]
+        play.java.srcDirs += ["src/ar/java"]
         cluster.java.srcDirs += ["src/calls/java"]
         clustercall.java.srcDirs += ["src/calls/java"]
         play.java.srcDirs += ["src/calls/java"]
@@ -128,6 +132,9 @@ dependencies {
     clusterImplementation "dev.ffmpegkit-maintained:ffmpeg-kit-full-gpl:8.1.9"
     clusterImplementation "com.microsoft.onnxruntime:onnxruntime-android:1.27.0"
     clusterImplementation "commons-net:commons-net:3.13.0"
+    // Hand Tracker's 3D Models: Google's ARCore (src/ar), optional on the phone (ARCore's own app from the Play Store)
+    fullImplementation "com.google.ar:core:1.50.0"
+    playImplementation "com.google.ar:core:1.50.0"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

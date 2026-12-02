@@ -15,6 +15,18 @@
  *     metres), and where a depth camera measured it, at its real distance too (the "mixed"
  *     view of geaxgx/depthai_hand_tracker's 3D example). "picture": as seen in the camera
  *     picture (a hand further away looks smaller). spin: turn the view by itself.
+ *
+ * A 3D model with the hands (model-place.js: a scan of an object or a room, 2026-12-01), placed in the camera's
+ * space (metres: x right, y down, z away from the camera), where "Real size" puts the hands:
+ *   Hand3D.setModel(object3d | null, placement)  // placement { position: [x, y, z], quaternion: [x, y, z, w], scale }
+ *   Hand3D.getPlacement() / Hand3D.setPlacement(placement)
+ *   Hand3D.editModel("translate" | "rotate" | "scale" | null)   // moved, turned or resized with the mouse (a gizmo)
+ *   Hand3D.onModelMoved(fn)                       // fn(placement) when that has changed it
+ *   Hand3D.pick(clientX, clientY)                 // the model's point under that spot, in its own units, or null
+ *   Hand3D.setMarks(points, current)              // spots marked on the model (its own units), current highlighted
+ *   Hand3D.setTouch([x, y, z] | null)             // a fingertip's place in the camera's space (metres), shown
+ *   Hand3D.fingertip(hand)                        // the index fingertip's place in the camera's space (metres),
+ *                                                 // or null without a depth camera's measurement
  */
 
 (function (global) {
@@ -43,6 +55,9 @@
   const TRAIL_LENGTH = 60; // ~1-2 seconds of history depending on frame rate
 
   let scene, camera, renderer, controls, containerEl, mirrorGroup;
+  let cameraSpace = null, model = null, gizmo = null, touchDot = null, marks = null;
+  const movedListeners = new Set();
+  let redraw = 0; // frames still to draw in full (a model moved, the gizmo used) with no hand in view
   let options = { shape: "picture", spin: "off" };
   const WORLD_SCALE = 8; // scene units per metre: a real hand about as big as in picture mode
   let rigs = {}; // { Left: rig, Right: rig }
@@ -106,8 +121,19 @@
     return rig;
   }
 
+  let observer = null;
   function init(container) {
     const T = global.THREE;
+    // Started again in another place (the Recording Converter opening another take): the same view moved there.
+    if (ready) {
+      if (observer) observer.disconnect();
+      containerEl = container;
+      containerEl.innerHTML = "";
+      containerEl.appendChild(renderer.domElement);
+      if (global.ResizeObserver) (observer = new global.ResizeObserver(resize)).observe(containerEl);
+      resize();
+      return;
+    }
     containerEl = container;
     const width = containerEl.clientWidth || 400;
     const height = containerEl.clientHeight || 380;
@@ -150,7 +176,18 @@
 
     rigs = { Left: makeRig(mirrorGroup, SIDES.Left), Right: makeRig(mirrorGroup, SIDES.Right) };
 
-    if (global.ResizeObserver) new global.ResizeObserver(resize).observe(containerEl);
+    // The camera's space (metres: x right, y down, z away) in the scene, as "Real size" places the hands: a
+    // metre is WORLD_SCALE, y and z turned round (half a turn about x), 1 m from the camera at the middle.
+    cameraSpace = new T.Group();
+    cameraSpace.position.set(0, 0, WORLD_SCALE);
+    cameraSpace.rotation.x = Math.PI;
+    cameraSpace.scale.setScalar(WORLD_SCALE);
+    mirrorGroup.add(cameraSpace);
+    touchDot = new T.Mesh(new T.SphereGeometry(0.012, 12, 12), new T.MeshBasicMaterial({ color: 0x51cf66 }));
+    touchDot.visible = false;
+    cameraSpace.add(touchDot);
+
+    if (global.ResizeObserver) (observer = new global.ResizeObserver(resize)).observe(containerEl);
 
     ready = true;
     animate();
@@ -170,7 +207,8 @@
     requestAnimationFrame(animate);
     const now = performance.now();
     for (const rig of Object.values(rigs)) {
-      if (rig.visible && now - rig.lastSeen > HIDE_AFTER_MS) {
+      // (a recording played back, paused: options.hold keeps what was last drawn; update hides the hands not in it)
+      if (rig.visible && !options.hold && now - rig.lastSeen > HIDE_AFTER_MS) {
         setRigVisible(rig, false);
         rig.trailPositions = [];
       }
@@ -182,8 +220,10 @@
       controls.update();
     }
     // With no hand in it, it's drawn a quarter as often (turning as fast): the graphics chip's time
-    // goes to the cameras (on a Raspberry Pi, a PS4 camera's hands are found a tenth faster).
-    if (!Object.values(rigs).some((rig) => rig.visible) && ++idleFrames % 4) return;
+    // goes to the cameras (on a Raspberry Pi, a PS4 camera's hands are found a tenth faster). A model
+    // being moved is drawn every frame.
+    if (redraw > 0) redraw--;
+    else if (!Object.values(rigs).some((rig) => rig.visible) && ++idleFrames % 4) return;
     if (renderer && scene && camera) renderer.render(scene, camera);
   }
 
@@ -281,6 +321,15 @@
       used.add(side);
       updateRig(rigs[side], hand);
     }
+    if (options.hold) {
+      for (const [side, rig] of Object.entries(rigs)) {
+        if (!used.has(side) && rig.visible) {
+          setRigVisible(rig, false);
+          rig.trailPositions = [];
+        }
+      }
+      redraw = Math.max(redraw, 2);
+    }
   }
 
   function updateTrail(rig, wristPos) {
@@ -324,5 +373,153 @@
     options = { ...options, ...opts };
   }
 
-  global.Hand3D = { init, update, getCanvas, setMirror, setOptions };
+  // ----- A 3D model with the hands, in the camera's space (metres) -----
+  const r6 = (v) => +(+v).toFixed(6);
+  const placementOf = (o) => ({ position: o.position.toArray().map(r6), quaternion: o.quaternion.toArray().map(r6), scale: r6(o.scale.x) });
+  function applyPlacement(o, p) {
+    if (!p) return;
+    if (p.position) o.position.fromArray(p.position);
+    if (p.quaternion) o.quaternion.fromArray(p.quaternion);
+    if (p.scale) o.scale.setScalar(p.scale);
+    o.updateMatrixWorld(true);
+  }
+
+  function setModel(object, placement) {
+    if (!ready) return;
+    editModel(null);
+    if (model) cameraSpace.remove(model);
+    model = object || null;
+    marks = null;
+    if (model) {
+      cameraSpace.add(model);
+      applyPlacement(model, placement);
+    }
+    redraw = 30;
+  }
+  const getPlacement = () => (model ? placementOf(model) : null);
+  function setPlacement(p) {
+    if (!model) return;
+    applyPlacement(model, p);
+    sizeMarks();
+    redraw = 30;
+  }
+
+  let gizmoScale = 1;
+  function editModel(mode) {
+    const T = global.THREE;
+    if (!ready) return;
+    if (!mode || !model || !T.TransformControls) {
+      if (gizmo) {
+        gizmo.detach();
+        scene.remove(gizmo);
+        if (gizmo.dispose) gizmo.dispose();
+        gizmo = null;
+      }
+      if (controls) controls.enabled = true;
+      redraw = 10;
+      return;
+    }
+    if (!gizmo) {
+      gizmo = new T.TransformControls(camera, renderer.domElement);
+      gizmo.addEventListener("dragging-changed", (e) => {
+        if (controls) controls.enabled = !e.value;
+        gizmoScale = model ? model.scale.x : 1;
+        if (!e.value && model) movedListeners.forEach((fn) => fn(getPlacement()));
+      });
+      gizmo.addEventListener("objectChange", () => {
+        // (resized evenly: the axis pulled furthest sets all three)
+        if (model && gizmo.getMode() === "scale") {
+          const s = model.scale.toArray();
+          const k = s.reduce((best, v) => (Math.abs(v - gizmoScale) > Math.abs(best - gizmoScale) ? v : best), s[0]);
+          model.scale.setScalar(Math.max(1e-6, k));
+          sizeMarks();
+        }
+        redraw = 30;
+      });
+      gizmo.addEventListener("change", () => (redraw = Math.max(redraw, 10)));
+      gizmo.setSize(0.8);
+      scene.add(gizmo);
+      gizmo.attach(model);
+    }
+    gizmo.setMode(mode);
+    gizmo.setSpace(mode === "scale" ? "local" : "world");
+    redraw = 30;
+  }
+
+  function onModelMoved(fn) {
+    movedListeners.add(fn);
+    return () => movedListeners.delete(fn);
+  }
+
+  // The model's point under a spot on the view (a click or tap), in the model's own units.
+  function pick(clientX, clientY) {
+    const T = global.THREE;
+    if (!ready || !model) return null;
+    const rect = renderer.domElement.getBoundingClientRect();
+    const ndc = new T.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    const ray = new T.Raycaster();
+    ray.setFromCamera(ndc, camera);
+    ray.params.Points = { threshold: 0.06 };
+    const targets = [];
+    model.traverse((o) => (o.isMesh || o.isPoints) && !o.userData.mark && targets.push(o));
+    const hit = ray.intersectObjects(targets, false)[0];
+    return hit ? model.worldToLocal(hit.point.clone()).toArray().map(r6) : null;
+  }
+
+  // Spots marked on the model, drawn on it (8 mm wide whatever the model's size): the current one yellow,
+  // those done green, the rest white.
+  function setMarks(points, current = -1, done = 0) {
+    const T = global.THREE;
+    if (!ready || !model) return;
+    if (marks) {
+      model.remove(marks);
+      marks.traverse((o) => o.geometry && o.geometry.dispose());
+    }
+    marks = new T.Group();
+    marks.userData.mark = true;
+    const geo = new T.SphereGeometry(0.008, 14, 14);
+    (points || []).forEach((p, i) => {
+      const color = i === current ? 0xffd43b : i < done ? 0x51cf66 : 0xf1f3f5;
+      const m = new T.Mesh(geo, new T.MeshBasicMaterial({ color, depthTest: false }));
+      m.renderOrder = 10;
+      m.userData.mark = true;
+      m.position.fromArray(p);
+      if (i === current) m.userData.pulse = true;
+      marks.add(m);
+    });
+    model.add(marks);
+    sizeMarks();
+    redraw = 30;
+  }
+  function sizeMarks() {
+    if (!marks || !model) return;
+    const k = 1 / Math.max(1e-9, model.scale.x);
+    marks.children.forEach((m) => m.scale.setScalar(k * (m.userData.pulse ? 1.6 : 1)));
+  }
+
+  function setTouch(point) {
+    if (!ready || !touchDot) return;
+    touchDot.visible = !!point;
+    if (point) touchDot.position.fromArray(point);
+    redraw = Math.max(redraw, 4);
+  }
+
+  // The index fingertip in the camera's space (metres), where a depth camera measured the hand: measured at the
+  // fingertip itself when the camera does (an OAK-D: tipDistance, mm; the user, 2026-12-01: "Utilize the oak cameras
+  // depth sensor for better measurements"), else the wrist at its measured place (distance, mm) and the fingertip
+  // from it by the hand's real shape (worldLandmarks), as drawn here.
+  function fingertip(hand) {
+    const tip = hand && hand.tipDistance;
+    if (tip && tip.length >= 3 && tip[2] > 0) return [tip[0] / 1000, tip[1] / 1000, tip[2] / 1000];
+    const d = hand && hand.distance;
+    const w = hand && hand.worldLandmarks;
+    if (!d || !w || w.length !== 21) return null;
+    return [d[0] / 1000 + (w[8].x - w[0].x), d[1] / 1000 + (w[8].y - w[0].y), d[2] / 1000 + (w[8].z - w[0].z)];
+  }
+
+  global.Hand3D = {
+    init, update, getCanvas, setMirror, setOptions,
+    setModel, getPlacement, setPlacement, editModel, onModelMoved, pick, setMarks, setTouch, fingertip,
+    _camera: () => camera, // (the view's camera: model-place.js finds a mark under a click with it)
+  };
 })(window);

@@ -20,6 +20,7 @@ const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const zlib = require("zlib");
 
 const UV_VERSION = "0.12.19";
 // By platform and processor. 64-bit ARM Linux: Raspberry Pi 4 and 5 and other ARM boards
@@ -242,7 +243,8 @@ class OakCamera {
   //   detect (find objects too), picture: "color" | "depth" | "blend" | "side" | "left" | "right", motion (each ninth's movement, for Sentry mode), fps,
   //   hands (false: no hand tracking, none of the hands' models on the camera: Sentry mode),
   //   night: "auto" | "on" | "off" (night vision by the camera's infrared light, OAK-D Pro), dots (its dot projector too),
-  //   h264 (its colour picture as H.264 too, from its own encoder: onMessage gets { video: { u, key }, data } for each) }
+  //   h264 (its colour picture as H.264 too, from its own encoder: onMessage gets { video: { u, key }, data } for each),
+  //   depthFrames (depth pictures on request: requestDepth) }
   // (device: which OAK camera, by its id; the first one found otherwise)
   start(options, onMessage) {
     this.stop();
@@ -277,22 +279,70 @@ class OakCamera {
     if (options.dots) args.push("--ir-dots");
     // (zoomed into the middle of its picture, on the camera: oak_bridge.py zoom_geometry)
     if (Number(options.zoom) > 1 && Number(options.zoom) <= 4) args.push("--zoom", String(Number(options.zoom)));
+    if (options.depthFrames) args.push("--depth-frames");
     const proc = spawn(this.paths.python, args, { windowsHide: true });
     this.proc = proc;
+    this.depthWaiting = [];
     let buf = Buffer.alloc(0), err = "";
     proc.stdout.on("data", (d) => {
       buf = Buffer.concat([buf, d]);
       const { messages, rest } = readMessages(buf);
       buf = rest;
-      // (--h264: each encoded picture its own message, { video: { u, key }, data })
-      for (const m of messages) onMessage(m.header.status ? m.header : m.header.h264 ? { video: m.header.h264, data: m.jpeg } : { frame: m.header, jpeg: m.jpeg });
+      for (const m of messages) {
+        // (depth pictures asked for, and the colour picture taken with each: requestDepth's)
+        if (m.header.depthframe || m.header.depthcolour) {
+          this.depthMessage(m);
+          continue;
+        }
+        // (--h264: each encoded picture its own message, { video: { u, key }, data })
+        onMessage(m.header.status ? m.header : m.header.h264 ? { video: m.header.h264, data: m.jpeg } : { frame: m.header, jpeg: m.jpeg });
+      }
     });
     proc.stderr.on("data", (d) => (err = (err + d).slice(-4000)));
     proc.on("error", (e) => onMessage({ status: "error", message: `The OAK helper couldn't start: ${e.message}` }));
     proc.on("close", (code) => {
       if (this.proc === proc) this.proc = null;
+      for (const w of this.depthWaiting.splice(0)) w.reject(new Error("The OAK camera stopped."));
       onMessage({ status: "stopped", code, detail: code ? err.trim().split("\n").slice(-3).join(" ") : "" });
     });
+  }
+
+  // The camera's next depth picture (started with depthFrames), lined up with its colour picture, at most widest
+  // across: { w, h, fx, fy, cx, cy, u, depth (16-bit mm, little-endian, rows top to bottom, 0 not known), colour
+  // (the JPEG taken with it), colourW, colourH } (3D Models, 2026-12-01: a model's real size, scanning, lining up).
+  requestDepth(widest = 640) {
+    return new Promise((resolve, reject) => {
+      if (!this.proc || !this.proc.stdin || this.proc.stdin.destroyed) return reject(new Error("The OAK camera isn't running."));
+      const timer = setTimeout(() => {
+        this.depthWaiting = (this.depthWaiting || []).filter((w) => w !== waiter);
+        reject(new Error("The OAK camera didn't send its depth picture."));
+      }, 8000);
+      const waiter = { resolve: (v) => (clearTimeout(timer), resolve(v)), reject: (e) => (clearTimeout(timer), reject(e)), got: null };
+      (this.depthWaiting = this.depthWaiting || []).push(waiter);
+      this.proc.stdin.write(`depth ${Math.max(32, Math.min(4096, Math.round(Number(widest) || 640)))}\n`);
+    });
+  }
+
+  depthMessage(m) {
+    const waiter = (this.depthWaiting || [])[0];
+    if (!waiter) return;
+    if (m.header.depthframe) {
+      const d = m.header.depthframe;
+      if (d.error) {
+        this.depthWaiting.shift();
+        return waiter.reject(new Error(d.error));
+      }
+      try {
+        waiter.got = { ...d, depth: d.zlib ? zlib.inflateSync(m.jpeg || Buffer.alloc(0)) : m.jpeg || Buffer.alloc(0) };
+      } catch (e) {
+        this.depthWaiting.shift();
+        return waiter.reject(new Error(`The OAK camera's depth picture couldn't be read (${e.message}).`));
+      }
+    } else if (waiter.got) {
+      this.depthWaiting.shift();
+      const c = m.header.depthcolour;
+      waiter.resolve({ ...waiter.got, colour: m.jpeg || null, colourW: c.w, colourH: c.h });
+    }
   }
 
   stop() {

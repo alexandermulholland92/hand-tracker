@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<link rel="icon" type="image/png" href="favicon.png" />
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<!-- 3D Models (the user, 2026-12-01: "can you update the app to take photogrammetry data to use as a 3d render?"):
+     the 3D models kept on this device (model-library.js), opened from files (model-import.js: a scanning app's or
+     photogrammetry's GLB, glTF, OBJ, PLY, STL, FBX or a zip of them) and looked around (model-view.js), with the mouse,
+     a finger or your hands in front of the camera. models.js. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' data: blob: https://cloudflareinsights.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'" />
+<title>3D Models</title>
+<!-- The look (appearance.js: Appearance in the app's settings): theme.css's colors, set before the page is drawn. -->
+<link rel="stylesheet" href="theme.css" />
+<script src="appearance.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; }
+  [hidden] { display: none !important; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+  header .app-icon { width: 26px; height: 26px; border-radius: 7px; }
+  h1 { font-size: 19px; font-weight: 650; letter-spacing: -0.01em; margin: 0; color: var(--text-strong); }
+  header .spacer { flex: 1; }
+  .card { background: var(--surface); border: 1px solid var(--card-border); border-radius: var(--radius-l); padding: 14px 16px; box-shadow: var(--shadow-s); }
+  .section-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-faint); margin: 0 0 8px; }
+  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+  .toolbar label { font-size: 12px; color: var(--text-dim); display: inline-flex; align-items: center; gap: 6px; }
+  button, select, input[type="text"], input[type="number"] { font-size: 13px; }
+  button { padding: 7px 12px; }
+  input[type="number"] { width: 84px; padding: 6px 8px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+
+  #viewWrap { position: relative; width: 100%; height: min(68vh, 720px); min-height: 280px; border-radius: var(--radius-m); overflow: hidden; background: #14161b; }
+  #view { position: absolute; inset: 0; }
+  #viewEmpty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px;
+               font-size: 13px; line-height: 1.5; color: #b6bbc6; pointer-events: none; }
+  #handPreview { position: absolute; right: 10px; bottom: 10px; width: 180px; max-width: 34%; border-radius: 10px; border: 1px solid rgba(255,255,255,0.2);
+                 background: #000; pointer-events: none; }
+  #handHint { position: absolute; left: 10px; bottom: 10px; max-width: 60%; font-size: 12px; color: #e3e6ec; background: rgba(10, 11, 13, 0.72);
+              padding: 6px 9px; border-radius: 8px; pointer-events: none; }
+  #handHint.pinching { color: #fff; background: rgba(31, 75, 51, 0.88); }
+  #modelTitle { font-size: 15px; font-weight: 650; color: var(--text-strong); margin-right: 6px; }
+  #realSize { font-size: 12.5px; color: var(--text-dim); }
+  #status { font-size: 12.5px; color: var(--text-dim); margin-top: 8px; min-height: 18px; line-height: 1.45; }
+  #status.error { color: var(--danger-text); }
+  #status.ok { color: var(--ok); }
+  #sizeRow[hidden] { display: none; }
+
+  #dropZone { border: 1.5px dashed var(--border); border-radius: var(--radius-m); padding: 14px; text-align: center; font-size: 12.5px; color: var(--text-dim);
+              line-height: 1.45; cursor: pointer; }
+  #dropZone:hover, body.dragging #dropZone { border-color: var(--accent); color: var(--text); background: var(--surface-2); }
+  #library { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+  .model { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; align-items: center; padding: 8px; border-radius: var(--radius-m);
+           border: 1px solid var(--border-soft); background: var(--surface-2); cursor: pointer; }
+  .model:hover { border-color: var(--accent); }
+  .model.open { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+  .model img, .model .noimg { width: 64px; height: 64px; border-radius: 8px; object-fit: contain; background: #14161b; }
+  .model .name { font-size: 13.5px; font-weight: 600; color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .model .name input { width: 100%; font-size: 13px; padding: 3px 6px; }
+  .model .meta { font-size: 11.5px; color: var(--text-faint); line-height: 1.4; margin-top: 2px; }
+  .model .acts { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .model .acts button { padding: 3px 9px; font-size: 12px; }
+  .model .acts button.sure { color: var(--danger-text); border-color: var(--danger); }
+  #libraryEmpty { font-size: 12.5px; color: var(--text-faint); margin-top: 12px; }
+
+  /* Building a model from pictures */
+  #buildCard { margin-bottom: 14px; }
+  .build-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  @media (max-width: 900px) { .build-steps { grid-template-columns: 1fr; } }
+  .build-step { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text-dim); min-width: 0; }
+  .build-step b { color: var(--text-strong); font-size: 13px; }
+  .build-step label { display: flex; gap: 6px; align-items: flex-start; line-height: 1.4; }
+  .note { font-size: 12px; color: var(--text-dim); line-height: 1.45; }
+  .note.error { color: var(--danger-text); }
+  .note.ok { color: var(--ok); }
+  #buildLive video, #buildLive img { width: 100%; max-height: 260px; object-fit: contain; border-radius: 10px; background: #000; margin-top: 6px; display: block; }
+  /* (seeing a model in AR in the page: model-ar.js, WebXR's overlay over the camera) */
+  .ar-overlay { position: fixed; inset: 0; pointer-events: none; font: 16px/1.35 system-ui, sans-serif; color: #fff; }
+  .ar-overlay .ar-hint { position: absolute; left: 12px; right: 12px; bottom: 24px; padding: 10px 12px; border-radius: 10px; background: rgba(0, 0, 0, 0.55); text-align: center; }
+  .ar-overlay .ar-exit { position: absolute; top: 16px; right: 16px; pointer-events: auto; padding: 8px 14px; border-radius: 10px; border: 0; background: rgba(0, 0, 0, 0.6); color: #fff; font: inherit; }
+  .ar-overlay .ar-go { position: absolute; left: 50%; bottom: 120px; transform: translateX(-50%); pointer-events: auto; padding: 12px 28px; border-radius: 24px; border: 0; background: #e53935; color: #fff; font: 600 18px/1 system-ui, sans-serif; }
+  #buildLive [hidden] { display: none; }
+  .strip { display: flex; flex-wrap: wrap; gap: 4px; max-height: 150px; overflow-y: auto; margin-top: 4px; }
+  .strip img { height: 44px; border-radius: 4px; cursor: pointer; border: 1px solid var(--border-soft); }
+  .strip img:hover { outline: 2px solid var(--danger); }
+  #buildProgress { width: 100%; height: 8px; }
+
+  /* Saving in several formats (ExportUI's grid and results, as in the Recording Converter) */
+  .format-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; }
+  .format-option { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: 7px;
+                   border: 1px solid var(--border); background: var(--sunken); cursor: pointer; font-size: 12.5px; }
+  .format-option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+  .format-option.unavailable { opacity: 0.4; cursor: not-allowed; }
+  .format-option input { margin: 2px 0 0; accent-color: var(--accent); }
+  .format-option small { display: block; opacity: 0.55; font-size: 11px; margin-top: 2px; }
+  .format-tools { grid-column: 1 / -1; display: flex; gap: 14px; }
+  .format-tools button { background: none; border: none; padding: 0; color: var(--accent-text); font-size: 12px; cursor: pointer; }
+  .export-actions { display: flex; gap: 10px; align-items: center; margin-top: 12px; }
+  .export-actions .note { font-size: 12px; color: var(--text-dim); }
+  .results { list-style: none; padding: 0; margin: 12px 0 0; font-size: 12.5px; }
+  .results li { display: flex; gap: 8px; align-items: center; padding: 5px 0; border-top: 1px solid var(--border); }
+  .results li .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .results li.ok .mark { color: var(--ok); }
+  .results li.fail .mark { color: var(--danger-text); }
+  .results li button { padding: 3px 9px; font-size: 11.5px; }
+</style>
+</head>
+<body>
+<header>
+  <img class="app-icon" src="favicon.png" alt="" />
+  <h1>3D Models</h1>
+  <span class="spacer"></span>
+  <button id="buildBtn" aria-pressed="false" title="Make a 3D model of a small object from pictures of it: film it with a camera, or open photos or a video of it">Build a model…</button>
+  <button id="importBtn" class="primary" title="A 3D model from a scanning app (Polycam, RealityScan, KIRI Engine...) or from photogrammetry (Meshroom, COLMAP, OpenMVS): GLB, glTF, OBJ (with its MTL and pictures), PLY, STL or FBX, or a zip of them">Open model files…</button>
+</header>
+<input type="file" id="fileInput" multiple hidden />
+<input type="file" id="buildInput" multiple accept="image/*,video/*" hidden />
+
+<!-- Building a model from pictures (model-capture.js, model-build.js) -->
+<section id="buildCard" class="card" hidden>
+  <div class="section-label">Build a 3D model from pictures</div>
+  <div class="build-steps">
+    <div class="build-step">
+      <b>1. How it's filmed</b>
+      <label><input type="radio" name="buildMode" value="moves" checked /> The camera moves round the object, which stays still</label>
+      <label><input type="radio" name="buildMode" value="turns" /> The object turns (a turntable, or in your hand) in front of a camera that stays still</label>
+    </div>
+    <div class="build-step">
+      <b>2. Its pictures</b>
+      <div class="toolbar" style="margin-top:4px">
+        <button id="buildFilm" aria-pressed="false">Film it with a camera</button>
+        <select id="buildCamera" title="The camera to film with" hidden></select>
+        <select id="buildRigCam" title="The rig's OAK camera to film with" hidden></select>
+        <button id="buildOpen" title="Photos of the object from all round, or a video going round it">Open photos or a video…</button>
+        <button id="buildClear" disabled>Clear</button>
+        <button id="buildMat" title="The marker mat to print (A4 or Letter, at 100%): stand the object on it, and any device can build its model at its real size">Marker mat (PDF)…</button>
+      </div>
+      <div id="buildLive" hidden><video id="buildVideo" playsinline muted></video><img id="buildOak" alt="The OAK camera's picture" hidden /></div>
+      <div id="buildCount" class="note">No pictures yet. Go all the way round the object (and over it), slowly: 40 to 120 sharp pictures from all sides.</div>
+      <div id="buildStrip" class="strip"></div>
+    </div>
+    <div class="build-step">
+      <b>3. Build it</b>
+      <div class="toolbar" style="margin-top:4px">
+        <label>With <select id="buildWith"></select></label>
+        <button id="buildGo" class="primary" disabled>Build</button>
+        <button id="buildStop" hidden>Stop</button>
+      </div>
+      <div id="buildHint" class="note"></div>
+      <progress id="buildProgress" max="1" value="0" hidden></progress>
+      <div id="buildNote" class="note"></div>
+    </div>
+  </div>
+</section>
+
+<div class="layout">
+  <section class="card">
+    <div id="viewWrap">
+      <div id="view"></div>
+      <div id="viewEmpty">Open a 3D model (Open model files…, or drop its files here) to look around it.<br />Drag to turn it, scroll or pinch to zoom, right-drag or two fingers to move it.</div>
+      <canvas id="handPreview" hidden></canvas>
+      <div id="handHint" hidden>Pinch and move to turn it · pinch with both hands to zoom and move it</div>
+      <video id="handVideo" playsinline muted hidden></video>
+    </div>
+    <div class="toolbar">
+      <span id="modelTitle"></span>
+      <button id="fitBtn" title="The whole model in view again" disabled>Fit</button>
+      <button id="gridBtn" aria-pressed="true" title="The floor grid under the model">Grid</button>
+      <button id="handsBtn" aria-pressed="false" title="Turn, zoom and move the model with your hands in front of the camera">Use my hands</button>
+      <select id="handsCamera" hidden title="The camera that sees your hands"></select>
+      <button id="exportBtn" aria-pressed="false" title="Save the model as files: GLB, glTF, OBJ, PLY, STL or USDZ, as many as you like at once" disabled>Save as…</button>
+      <button id="arBtn" hidden disabled title="See the model standing in your room through the camera, at its real size">See in AR</button>
+    </div>
+    <div id="exportPanel" hidden>
+      <div class="section-label" style="margin-top:12px">Save the model as</div>
+      <div id="exportGrid" class="format-grid"></div>
+      <div class="export-actions"><button id="exportGo" class="primary">Save</button><span id="exportNote" class="note"></span></div>
+      <ul id="exportResults" class="results"></ul>
+    </div>
+    <div class="toolbar" id="sizeRow" hidden>
+      <span id="realSize"></span>
+      <label title="How long the model's longest side is in the real world: its real size, for showing your hands with it">Longest side
+        <input type="number" id="sizeCm" min="0.1" step="0.1" inputmode="decimal" /> cm</label>
+      <button id="sizeSet">Set real size</button>
+    </div>
+    <div id="status"></div>
+  </section>
+
+  <section class="card">
+    <div class="section-label">On this device</div>
+    <div id="dropZone" role="button" tabindex="0">Drop a model's files here, or click to pick them<br /><small>GLB · glTF · OBJ + MTL + pictures · PLY (meshes and point clouds) · STL · FBX · a zip of them</small></div>
+    <div id="library"></div>
+    <div id="libraryEmpty" hidden>No models on this device yet.</div>
+  </section>
+</div>
+
+<script src="node_modules/three/build/three.min.js"></script>
+<script src="node_modules/three/examples/js/controls/OrbitControls.js"></script>
+<script src="node_modules/three/examples/js/libs/fflate.min.js"></script>
+<script src="node_modules/three/examples/js/loaders/GLTFLoader.js"></script>
+<script src="node_modules/three/examples/js/loaders/OBJLoader.js"></script>
+<script src="node_modules/three/examples/js/loaders/MTLLoader.js"></script>
+<script src="node_modules/three/examples/js/loaders/PLYLoader.js"></script>
+<script src="node_modules/three/examples/js/loaders/STLLoader.js"></script>
+<script src="node_modules/three/examples/js/loaders/FBXLoader.js"></script>
+<script src="node_modules/three/examples/js/exporters/GLTFExporter.js"></script>
+<script src="node_modules/three/examples/js/exporters/STLExporter.js"></script>
+<script src="node_modules/three/examples/js/exporters/USDZExporter.js"></script>
+<script src="mobile-bridge.js"></script>
+<script src="export-ui.js"></script>
+<script src="model-library.js"></script>
+<script src="model-import.js"></script>
+<script src="model-view.js"></script>
+<script src="model-export.js"></script>
+<script src="model-ar.js"></script>
+<script src="model-depth.js"></script>
+<script src="model-capture.js"></script>
+<script src="model-scan.js"></script>
+<script src="node_modules/js-aruco2/src/cv.js"></script>
+<script src="node_modules/js-aruco2/src/aruco.js"></script>
+<script src="model-mat.js"></script>
+<script src="model-mvs.js"></script>
+<script src="model-remote.js"></script>
+<script src="model-cluster.js"></script>
+<script src="model-build.js"></script>
+<script src="models.js"></script>
+</body>
+</html>

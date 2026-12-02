@@ -203,6 +203,7 @@ const STEPS = [
   ["optitrack", [], ({ js }) => checkOptiTrack(js)],
   ["viewer", ["capture", "optitrack"], checkViewerStep], // the capture's files, and Motive's markers
   ["viewer-video", [], () => checkViewerVideo()],
+  ["models", [], ({ js }) => checkModels(js)], // (3D models: 2026-12-01)
   ["grid-video", [], () => checkGridVideo()],
   ["label-layers", [], ({ js }) => checkLabelLayers(js)],
   ["baby-monitor", [], ({ js }) => checkBabyMonitor(js)],
@@ -8801,6 +8802,803 @@ async function checkMotionConversion(vjs, files) {
   const m = r.markers || {};
   check("A marker recording goes through every marker format (C3D, TRC, CSV, GLB, NPZ, JSON, MCAP) and back unchanged",
     m.labels > 0 && ["c3d", "trc", "csv", "glb", "npz", "json", "mcap"].every((id) => typeof m[id] === "number" && m[id] <= 0.01), JSON.stringify(m));
+}
+
+// 3D models (models.html, model-*.js; the user, 2026-12-01: photogrammetry's and scanning apps' models looked around,
+// shown with the live hands and in recordings, saved in several formats): files of each kind opened into the library,
+// shown, given a real size, renamed and deleted; turned and zoomed with (made-up) hands; saved in every format and each
+// file read back here; on the main page, shown in the 3D view and lined up by touch (a depth camera's fingertips, made
+// up); and a take recorded with it played inside it in the Recording Converter.
+async function checkModels(js) {
+  // (Cluster's devices: only those a check starts, never this computer's real ones on Tailscale: model-cluster.js)
+  const clusterOnly = process.env.HT_CLUSTER_ONLY;
+  process.env.HT_CLUSTER_ONLY = "1";
+  try {
+    await checkModelsIn(js);
+  } finally {
+    if (clusterOnly === undefined) delete process.env.HT_CLUSTER_ONLY; else process.env.HT_CLUSTER_ONLY = clusterOnly;
+  }
+}
+async function checkModelsIn(js) {
+  const win = new BrowserWindow({
+    show: false, width: 1240, height: 900,
+    webPreferences: { preload: path.join(__dirname, "..", "electron", "preload.js"), sandbox: true, contextIsolation: true, backgroundThrottling: false },
+  });
+  const viewerWin = new BrowserWindow({
+    show: false, width: 920, height: 1600,
+    webPreferences: { preload: path.join(__dirname, "..", "electron", "preload.js"), sandbox: true, contextIsolation: true, backgroundThrottling: false },
+  });
+  try {
+    await win.loadURL("app://hand-tracker/models.html");
+    const mjs = (code) => withLimit(win.webContents.executeJavaScript(code, true), "the 3D Models page");
+    const r = await mjs(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (const m of await ModelLibrary.list()) await ModelLibrary.remove(m.id);
+      const out = {};
+      // A textured cube: OBJ + MTL + PNG (the MTL naming its picture with a Windows folder, as scanning apps do)
+      const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d");
+      g.fillStyle = "#e8590c"; g.fillRect(0, 0, 64, 64); g.fillStyle = "#1c7ed6"; g.fillRect(0, 0, 32, 32); g.fillRect(32, 32, 32, 32);
+      const png = await new Promise((r) => c.toBlob(r, "image/png"));
+      const v = [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
+      const f = [[1,4,3,2],[5,6,7,8],[1,2,6,5],[2,3,7,6],[3,4,8,7],[5,8,4,1]];
+      const obj = "mtllib box.mtl\\n" + v.map((p) => "v " + p.map((x) => x * 0.05).join(" ")).join("\\n") + "\\nvt 0 0\\nvt 1 0\\nvt 1 1\\nvt 0 1\\nusemtl skin\\n" + f.map((q) => "f " + q.map((k, i) => k + "/" + (i + 1)).join(" ")).join("\\n") + "\\n";
+      await ModelsPage.importFiles([new File([obj], "box.obj"), new File(["newmtl skin\\nKd 1 1 1\\nmap_Kd textures\\\\box.png\\n"], "box.mtl"), new File([png], "box.png")]);
+      // A coloured point cloud (PLY), a tetrahedron (STL), and a zip of an OBJ with its MTL and picture in a folder
+      let pts = "";
+      for (let i = 0; i < 500; i++) pts += [Math.cos(i) * 0.2, Math.sin(i * 1.3) * 0.2, (i % 50) / 250, 200, 80, 40].join(" ") + "\\n";
+      await ModelsPage.importFiles([new File(["ply\\nformat ascii 1.0\\nelement vertex 500\\nproperty float x\\nproperty float y\\nproperty float z\\nproperty uchar red\\nproperty uchar green\\nproperty uchar blue\\nend_header\\n" + pts], "points.ply")]);
+      await ModelsPage.importFiles([new File(["solid t\\n" + [[[0,0,0],[1,0,0],[0,1,0]],[[0,0,0],[0,0,1],[1,0,0]],[[0,0,0],[0,1,0],[0,0,1]],[[1,0,0],[0,0,1],[0,1,0]]].map((t) => "facet normal 0 0 0\\nouter loop\\n" + t.map((p) => "vertex " + p.join(" ")).join("\\n") + "\\nendloop\\nendfacet").join("\\n") + "\\nendsolid t\\n"], "tetra.stl")]);
+      const enc = (s) => new TextEncoder().encode(s);
+      const zip = fflate.zipSync({ "export/scan.obj": enc("mtllib scan.mtl\\nv 0 0 0\\nv 0.1 0 0\\nv 0 0.1 0\\nvt 0 0\\nvt 1 0\\nvt 0 1\\nusemtl m\\nf 1/1 2/2 3/3\\n"), "export/scan.mtl": enc("newmtl m\\nmap_Kd scan_tex.png\\n"), "export/scan_tex.png": new Uint8Array(await png.arrayBuffer()) });
+      await ModelsPage.importFiles([new File([zip], "scan-export.zip")]);
+      const list = await ModelLibrary.list();
+      out.models = list.map((m) => ({ name: m.name, info: m.info, thumb: !!m.thumb, mpu: m.metresPerUnit }));
+      const box = list.find((m) => m.name === "box");
+      // A GLB as it is: the box's, opened again
+      await ModelsPage.importFiles([new File([await ModelLibrary.glb(box.id)], "box-again.glb")]);
+      out.glbAgain = ((await ModelLibrary.list()).find((m) => m.name === "box-again") || {}).info || null;
+      // Shown: something drawn over the background
+      await ModelsPage.open(box.id);
+      await sleep(400);
+      const cv = ModelsPage.view.renderer.domElement, c2 = document.createElement("canvas"); c2.width = 64; c2.height = 48;
+      const g2 = c2.getContext("2d"); g2.drawImage(cv, 0, 0, 64, 48);
+      const d = g2.getImageData(0, 0, 64, 48).data; let drawn = 0;
+      for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - 0x14) + Math.abs(d[i + 1] - 0x16) + Math.abs(d[i + 2] - 0x1b) > 30) drawn++;
+      out.drawn = drawn;
+      // Its real size
+      document.getElementById("sizeCm").value = "12"; document.getElementById("sizeSet").click(); await sleep(300);
+      out.realSize = document.getElementById("realSize").textContent;
+      // Hands: a pinch moved across turns it; two pinches spread zoom in; an open hand does nothing
+      const view = ModelsPage.view;
+      const hand = (key, x, pinch) => { const p = Array.from({ length: 21 }, () => ({ x, y: 0.5, z: 0 })); p[0] = { x, y: 0.7, z: 0 }; p[4] = { x: x - (pinch ? 0.01 : 0.1), y: 0.5, z: 0 }; p[8] = { x: x + (pinch ? 0.01 : 0.1), y: 0.5, z: 0 }; return { handedness: key, imageLandmarks: p }; };
+      const az = () => { const o = view.camera.position.clone().sub(view.controls.target); return Math.atan2(o.x, o.z); };
+      let a0 = az(); for (let i = 0; i <= 10; i++) view.hands([hand("Right", 0.4 + i * 0.02, true)]); out.turned = az() - a0; view.hands([]);
+      const r0 = view.camera.position.distanceTo(view.controls.target);
+      for (let i = 0; i <= 10; i++) view.hands([hand("Left", 0.4 - i * 0.01, true), hand("Right", 0.6 + i * 0.01, true)]);
+      out.zoom = view.camera.position.distanceTo(view.controls.target) / r0; view.hands([]);
+      a0 = az(); for (let i = 0; i <= 10; i++) view.hands([hand("Right", 0.4 + i * 0.02, false)]); out.openHand = az() - a0;
+      // Renamed, then the tetrahedron deleted (asked on the button: a second press)
+      const tetra = (await ModelLibrary.list()).find((m) => m.name === "tetra");
+      let el = document.querySelector('.model[data-id="' + tetra.id + '"]');
+      el.querySelector(".acts button").click();
+      const input = el.querySelector(".name input"); input.value = "Tetrahedron"; input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" })); await sleep(300);
+      out.renamed = (await ModelLibrary.get(tetra.id)).name;
+      el = document.querySelector('.model[data-id="' + tetra.id + '"]');
+      el.querySelectorAll(".acts button")[1].click(); await sleep(100); out.afterOnePress = !!(await ModelLibrary.get(tetra.id));
+      el.querySelectorAll(".acts button")[1].click(); await sleep(300); out.deleted = !(await ModelLibrary.get(tetra.id));
+      // Saved in every format, through the app's own saving (its folder dialog answered by the checks)
+      await ModelsPage.open(box.id); await sleep(200);
+      document.getElementById("exportBtn").click(); await sleep(100);
+      out.formats = [...document.querySelectorAll("#exportGrid input")].map((i) => i.value + (i.disabled ? "(off)" : ""));
+      for (const i of document.querySelectorAll("#exportGrid input")) i.checked = !i.disabled;
+      document.getElementById("exportGo").click();
+      for (let t = 0; t < 100 && !document.querySelectorAll("#exportResults li").length; t++) await sleep(100);
+      out.saved = [...document.querySelectorAll("#exportResults li")].map((li) => li.className + " " + li.querySelector(".name").textContent.split(" · ")[0]);
+      const pts2 = (await ModelLibrary.list()).find((m) => m.name === "points");
+      await ModelsPage.open(pts2.id); await sleep(200);
+      out.pointFormats = [...document.querySelectorAll("#exportGrid input")].map((i) => i.value + (i.disabled ? "(off)" : ""));
+      out.boxId = box.id;
+      return out;
+    })()`);
+    const named = (n) => r.models.find((m) => m.name === n) || {};
+    check("3D models: a textured OBJ with its MTL and picture opened (12 triangles, textured, its picture made)", named("box").info && named("box").info.triangles === 12 && named("box").info.textured && named("box").thumb, JSON.stringify(named("box")));
+    check("...a coloured PLY point cloud, an STL and a zipped OBJ (its folder and picture found) too", named("points").info && named("points").info.points === 500 && named("tetra").info && named("tetra").info.triangles === 4 && named("scan").info && named("scan").info.textured, JSON.stringify(r.models));
+    check("...a GLB opened as it is (the same model back)", r.glbAgain && r.glbAgain.triangles === 12 && r.glbAgain.textured, JSON.stringify(r.glbAgain));
+    check("...shown (drawn over the background), its real size set (12 cm)", r.drawn > 200 && /12\.0 × 12\.0 × 12\.0 cm/.test(r.realSize), `${r.drawn} px, ${r.realSize}`);
+    check("...turned by a pinch moved across, zoomed by two pinches spread apart, not moved by an open hand", Math.abs(r.turned) > 0.5 && r.zoom < 0.7 && Math.abs(r.openHand) < 1e-6, JSON.stringify({ turned: r.turned, zoom: r.zoom, open: r.openHand }));
+    check("...renamed, and deleted only at the second press", r.renamed === "Tetrahedron" && r.afterOnePress && r.deleted, JSON.stringify(r));
+    check("...a mesh's formats all offered; a point cloud's without STL and USDZ", r.formats.join(",") === "glb,gltf,obj,ply,stl,usdz" && r.pointFormats.join(",") === "glb,gltf,obj,ply,stl(off),usdz(off)", `${r.formats} / ${r.pointFormats}`);
+    // Each saved file read back here
+    const file = (name) => path.join(outDir, name);
+    const has = (name) => fs.existsSync(file(name));
+    const savedOk = ["box.glb", "box.gltf", "box.obj", "box.mtl", "box-texture1.jpg", "box.ply", "box.stl", "box.usdz"].every(has) && r.saved.every((s) => s.startsWith("ok"));
+    check("...saved in every format at once: GLB, glTF, OBJ + MTL + its picture, PLY, STL, USDZ", savedOk, r.saved.join(" | "));
+    if (savedOk) {
+      const glb = fs.readFileSync(file("box.glb"));
+      const gltf = JSON.parse(fs.readFileSync(file("box.gltf"), "utf8"));
+      const objText = fs.readFileSync(file("box.obj"), "utf8"), mtlText = fs.readFileSync(file("box.mtl"), "utf8");
+      const ply = fs.readFileSync(file("box.ply"));
+      const plyHead = ply.subarray(0, 400).toString("latin1");
+      const stl = fs.readFileSync(file("box.stl"));
+      const usdz = fs.readFileSync(file("box.usdz"));
+      check("...the GLB is glTF 2.0 binary; the glTF text names a mesh, its picture inside", glb.toString("latin1", 0, 4) === "glTF" && glb.readUInt32LE(4) === 2 && gltf.asset.version === "2.0" && gltf.meshes.length >= 1 && (gltf.images || []).some((i) => /^data:image\//.test(i.uri || "")));
+      check("...the OBJ names its MTL, has 12 faces with UVs; the MTL names the picture saved beside it", /^mtllib box\.mtl$/m.test(objText) && (objText.match(/^f \d+\/\d+/gm) || []).length === 12 && /^map_Kd box-texture1\.jpg$/m.test(mtlText));
+      check("...the PLY is binary with 36 coloured points and 12 faces; the STL's 12 triangles; the USDZ a zip with its USD and picture",
+        /format binary_little_endian 1\.0/.test(plyHead) && /element vertex 36\n/.test(plyHead) && /property uchar red/.test(plyHead) && /element face 12\n/.test(plyHead) &&
+        stl.length === 84 + 12 * 50 && stl.readUInt32LE(80) === 12 &&
+        usdz.toString("latin1", 0, 2) === "PK" && usdz.includes(Buffer.from("model.usda")) && usdz.includes(Buffer.from("textures/")));
+    }
+
+    // A depth scan (model-scan.js): an OAK camera's depth and colour pictures, made up here (a 10 x 8 x 6 cm box with a
+    // 3 x 4 x 3 cm one on it, on a checked table, filmed going round it 10° at a time, 1.5 mm of noise, 576 x 324 as the
+    // app asks an OAK camera for), fused into a model at its real size
+    const sc = await mjs(`(async () => {
+      const W = 576, H = 324, FX = 419, CX = 288, CY = 162;
+      const BOXES = [{ lo: [-0.05, 0, -0.03], hi: [0.05, 0.08, 0.03] }, { lo: [0.01, 0.08, -0.005], hi: [0.04, 0.12, 0.025] }];
+      let seed = 12345;
+      const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+      const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      const norm = (a) => { const l = Math.hypot(...a); return a.map((v) => v / l); };
+      const cv = document.createElement("canvas"); cv.width = W; cv.height = H; const g = cv.getContext("2d");
+      const frames = [];
+      for (let k = 0; k < 36; k++) {
+        const a = (2 * Math.PI * k) / 36, eye = [0.45 * Math.sin(a), 0.3 + 0.08 * Math.sin(2 * a), 0.45 * Math.cos(a)];
+        const f = norm(sub([0, 0.05, 0], eye)), r = norm(cross(f, [0, 1, 0])), d = cross(f, r);
+        const depth = new Uint16Array(W * H), img = g.createImageData(W, H);
+        for (let v = 0; v < H; v++) for (let u = 0; u < W; u++) {
+          const x = (u - CX) / FX, y = (v - CY) / FX;
+          const dir = norm([r[0] * x + d[0] * y + f[0], r[1] * x + d[1] * y + f[1], r[2] * x + d[2] * y + f[2]]);
+          let best = Infinity, colour = null;
+          if (dir[1] < -1e-9) {
+            const t = -eye[1] / dir[1], p = [eye[0] + t * dir[0], 0, eye[2] + t * dir[2]];
+            if (Math.abs(p[0]) < 1.5 && Math.abs(p[2]) < 1.5) { best = t; const c = (Math.floor(p[0] / 0.04) + Math.floor(p[2] / 0.04)) & 1 ? 150 : 95; colour = [c, c, c - 10]; }
+          }
+          for (const B of BOXES) {
+            let t0 = 0, t1 = Infinity, axis = -1, sign = 0;
+            for (let q = 0; q < 3; q++) {
+              if (Math.abs(dir[q]) < 1e-12) { if (eye[q] < B.lo[q] || eye[q] > B.hi[q]) t0 = Infinity; continue; }
+              let ta = (B.lo[q] - eye[q]) / dir[q], tb = (B.hi[q] - eye[q]) / dir[q];
+              const sg = ta < tb ? -1 : 1;
+              if (ta > tb) [ta, tb] = [tb, ta];
+              if (ta > t0) { t0 = ta; axis = q; sign = sg; }
+              t1 = Math.min(t1, tb);
+            }
+            if (t0 < t1 && t0 > 0 && t0 < best) {
+              best = t0;
+              const p = [eye[0] + t0 * dir[0], eye[1] + t0 * dir[1], eye[2] + t0 * dir[2]], stripe = Math.floor((p[0] + p[1] + p[2]) / 0.01) & 1 ? 1 : 0.8;
+              colour = (axis === 0 ? (sign > 0 ? [220, 40, 40] : [40, 200, 60]) : axis === 2 ? (sign > 0 ? [40, 70, 230] : [230, 210, 40]) : [235, 235, 235]).map((c) => c * stripe);
+            }
+          }
+          const i = v * W + u;
+          if (best < Infinity) {
+            const z = best * dot(dir, f);
+            depth[i] = Math.round((z + 0.0015 * gauss() * (z / 0.5) ** 2) * 1000);
+            img.data.set([...colour, 255], 4 * i);
+          }
+        }
+        g.putImageData(img, 0, 0);
+        frames.push({ w: W, h: H, fx: FX, fy: FX, cx: CX, cy: CY, depth, colour: await new Promise((res) => cv.toBlob(res, "image/jpeg", 0.9)) });
+      }
+      const t0 = performance.now();
+      const r = await ModelScan.fuse(frames, { mode: "moves" });
+      const object = await ModelView.load(r.glb);
+      const info = ModelImport.describe(object);
+      // its sides' colours (sRGB): the red side's, the green one's, the top's
+      const side = (n) => { const c = [0, 0, 0]; let k = 0; object.traverse((o) => { const gg = o.geometry; if (!gg || !gg.attributes.color) return; const N = gg.attributes.normal, C = gg.attributes.color; for (let i = 0; i < N.count; i++) if (N.getX(i) * n[0] + N.getY(i) * n[1] + N.getZ(i) * n[2] > 0.9) { c[0] += C.getX(i); c[1] += C.getY(i); c[2] += C.getZ(i); k++; } }); return c.map((v) => Math.round(255 * Math.pow(v / k, 1 / 2.2))); };
+      const colours = { right: side([1, 0, 0]), left: side([-1, 0, 0]), top: side([0, 1, 0]) };
+      ModelView.release(object);
+      return { size: info.size, triangles: info.triangles, mpu: r.metresPerUnit, used: r.used, lost: r.lost, note: r.note, source: r.source, colours, seconds: (performance.now() - t0) / 1000 };
+    })()`);
+    const near = (a, b, mm) => Math.abs(a - b) * 1000 <= mm;
+    check("3D models' depth scan: 36 made-up OAK depth pictures going round a box on a table all followed, fused into a model at its real size (10 x 11.5 x 6 cm, within 3 mm; the table left out)",
+      sc.used === 36 && sc.mpu === 1 && sc.source === "depth-scan" && sc.size && near(sc.size[0], 0.1, 3) && near(sc.size[1], 0.1154, 3) && near(sc.size[2], 0.06, 3) && sc.triangles > 10000, JSON.stringify(sc));
+    check("...its sides coloured from the colour pictures (red, green, white where the box is)", sc.colours.right[0] > 150 && sc.colours.right[1] < 100 && sc.colours.left[1] > 150 && sc.colours.left[0] < 100 && Math.min(...sc.colours.top) > 180, JSON.stringify(sc.colours));
+
+    // A phone's own scan (the user, 2026-12-02: "Build on the phone itself" / "in the browser itself"): the same box
+    // filmed as the Android app's ARCore writes it (ArScanActivity.java: each picture's depth, colour and where the phone
+    // was), half its pictures' depth spoilt (thin: only the phone's own place can put them) -> read back, kept with
+    // their places, fused at its real size; and WebXR's depth picture turned the way its view is, with its camera's numbers
+    const ps = await mjs(`(async () => {
+      const W = 288, H = 162, FX = 209.5, CX = 144, CY = 81;
+      const BOX = { lo: [-0.05, 0, -0.03], hi: [0.05, 0.08, 0.03] };
+      const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      const norm = (a) => { const l = Math.hypot(...a); return a.map((v) => v / l); };
+      const cv = document.createElement("canvas"); cv.width = W; cv.height = H; const g = cv.getContext("2d");
+      const parts = [];
+      for (let k = 0; k < 36; k++) {
+        const a = (2 * Math.PI * k) / 36, eye = [0.4 * Math.sin(a), 0.28, 0.4 * Math.cos(a)];
+        const f = norm(sub([0, 0.04, 0], eye)), r = norm(cross(f, [0, 1, 0])), d = cross(f, r);
+        const depth = new Uint16Array(W * H), img = g.createImageData(W, H);
+        for (let v = 0; v < H; v++) for (let u = 0; u < W; u++) {
+          const x = (u - CX) / FX, y = (v - CY) / FX, dir = norm([r[0] * x + d[0] * y + f[0], r[1] * x + d[1] * y + f[1], r[2] * x + d[2] * y + f[2]]);
+          let best = Infinity, c = 0;
+          if (dir[1] < -1e-9) { const t = -eye[1] / dir[1], p = [eye[0] + t * dir[0], 0, eye[2] + t * dir[2]]; if (Math.abs(p[0]) < 1 && Math.abs(p[2]) < 1) { best = t; c = (Math.floor(p[0] / 0.04) + Math.floor(p[2] / 0.04)) & 1 ? 150 : 90; } }
+          let t0 = 0, t1 = Infinity;
+          for (let q = 0; q < 3; q++) { if (Math.abs(dir[q]) < 1e-12) continue; let ta = (BOX.lo[q] - eye[q]) / dir[q], tb = (BOX.hi[q] - eye[q]) / dir[q]; if (ta > tb) [ta, tb] = [tb, ta]; t0 = Math.max(t0, ta); t1 = Math.min(t1, tb); }
+          if (t0 < t1 && t0 > 0 && t0 < best) { best = t0; c = 220; }
+          const i = v * W + u;
+          // (half the pictures' depth spoilt: two thirds of it gone)
+          if (best < Infinity && !(k % 2 && i % 3)) depth[i] = Math.round(best * dot(dir, f) * 1000);
+          if (best < Infinity) img.data.set([c, c, c, 255], 4 * i);
+        }
+        g.putImageData(img, 0, 0);
+        const jpeg = new Uint8Array(await (await new Promise((res) => cv.toBlob(res, "image/jpeg", 0.9))).arrayBuffer());
+        const R = [r[0], d[0], f[0], r[1], d[1], f[1], r[2], d[2], f[2]]; // (the camera's axes in the world, by rows)
+        const head = new TextEncoder().encode(JSON.stringify({ w: W, h: H, fx: FX, fy: FX, cx: CX, cy: CY, colourW: W, colourH: H, u: 1000 + k * 200, pose: { R, t: eye }, depthBytes: depth.byteLength, colourBytes: jpeg.length }));
+        const len = new Uint8Array(4); new DataView(len.buffer).setUint32(0, head.length, true);
+        parts.push(len, head, new Uint8Array(depth.buffer), jpeg);
+      }
+      const file = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+      let at = 0;
+      for (const p of parts) { file.set(p, at); at += p.length; }
+      ModelCapture.clear();
+      const frames = ModelCapture.readDepthScan(file);
+      await ModelCapture.fromDepthScan(frames, {});
+      const kept = ModelCapture.depthFrames();
+      const r = await ModelScan.fuse(kept, { mode: "moves" });
+      const o = await ModelView.load(r.glb), info = ModelImport.describe(o);
+      ModelView.release(o);
+      const out = { read: frames.length, kept: kept.length, posed: kept.filter((x) => x.pose).length, shots: ModelCapture.shots().length, used: r.used, lost: r.lost, mpu: r.metresPerUnit, size: info.size };
+      ModelCapture.clear();
+      // WebXR's depth (a phone held upright: its depth picture across the view), turned the way the view is
+      const dw = 160, dh = 90, raw = new Uint16Array(dw * dh);
+      for (let y = 0; y < dh; y++) for (let x = 0; x < dw; x++) raw[y * dw + x] = 1000 + x;
+      const M = new Float32Array(16); M[4] = 1; M[1] = -1; M[13] = 1; M[10] = 1; M[15] = 1; // (u = ny, v = 1 - nx)
+      const P = new Float32Array(16); P[0] = 1.5; P[5] = 0.84;
+      const T = new Float32Array(16); T[0] = 1; T[5] = 1; T[10] = 1; T[15] = 1; T[12] = 0.1; T[13] = 1.2; T[14] = -0.3;
+      const wf = ModelAR._depthFrame({ width: dw, height: dh, data: raw.buffer, rawValueToMeters: 0.001, dataFormat: "luminance-alpha", normDepthBufferFromNormView: { matrix: M } },
+        { projectionMatrix: P, transform: { matrix: T } });
+      out.webxr = { w: wf.w, h: wf.h, fx: wf.fx, fy: wf.fy, cx: wf.cx, cy: wf.cy, at: [wf.depth[0], wf.depth[50 * wf.w + 10], wf.depth[159 * wf.w + 89]], R: wf.pose.R, t: wf.pose.t };
+      return out;
+    })()`);
+    check("...a phone's own scan (as the Android app's ARCore writes it), half its pictures' depth too thin to place them: read back with each one's place, all 36 kept and fused at its real size (10 x 8 x 6 cm, within 4 mm; less the table's few mm, as above)",
+      ps.read === 36 && ps.kept === 36 && ps.posed === 36 && ps.used === 36 && ps.lost === 0 && ps.mpu === 1 && near(ps.size[0], 0.1, 4) && near(ps.size[1], 0.0755, 4) && near(ps.size[2], 0.06, 4), JSON.stringify(ps));
+    // Seeing a model in AR (model-ar.js): the Android app's pack of it (plain meshes in metres: the box, set 12 cm
+    // across, stood on the floor), and AR offered only where there is some (not in the computer app)
+    const ar = await mjs(`(async () => {
+      const box = (await ModelLibrary.list()).find((m) => m.name === "box");
+      const glb = await ModelLibrary.glb(box.id);
+      const p = await ModelAR.pack(glb, 1.2); // (its longest side 0.1 units: 12 cm)
+      const b = p.bytes, n = new DataView(b.buffer, b.byteOffset).getUint32(4, true);
+      const head = JSON.parse(new TextDecoder().decode(b.subarray(8, 8 + n)));
+      const m0 = head.meshes[0];
+      const pos = new Float32Array(b.slice(8 + n + m0.positions.at, 8 + n + m0.positions.at + m0.positions.bytes).buffer);
+      let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < pos.length; i += 3) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], pos[i + a]); hi[a] = Math.max(hi[a], pos[i + a]); }
+      const guess = await ModelAR.pack(glb, null);
+      // (and back: a pack made a GLB again, as an iPhone's Object Capture model is)
+      const ob = await ModelView.load(await ModelAR.fromPack(p.bytes)), bi = ModelImport.describe(ob);
+      ModelView.release(ob);
+      return { magic: String.fromCharCode(...b.subarray(0, 4)), meshes: head.meshes.length, triangles: m0.triangles, textured: !!m0.texture, uvs: !!m0.uvs, size: head.size.map((v) => +v.toFixed(4)), bottom: +lo[1].toFixed(5),
+        guessed: [head.guessed, guess.guessed], guessedSize: Math.max(...guess.size), kind: await ModelAR.kind(), button: document.getElementById("arBtn").hidden,
+        back: { size: bi.size, textured: bi.textured, triangles: bi.triangles } };
+    })()`);
+    check("...seen in AR: its pack for the Android app's AR view (its meshes in metres: the box 12 cm across, on the floor, its picture with it; 30 cm across when its real size isn't set), a pack made a GLB again (as Object Capture's come); no AR offered on a computer",
+      ar.magic === "HTPK" && ar.meshes >= 1 && ar.triangles === 12 && ar.textured && ar.uvs && ar.size.every((v) => Math.abs(v - 0.12) < 1e-3) && Math.abs(ar.bottom) < 1e-6 &&
+        ar.guessed[0] === false && ar.guessed[1] === true && Math.abs(ar.guessedSize - 0.3) < 1e-3 && ar.kind === null && ar.button === true &&
+        ar.back.textured && ar.back.triangles === 12 && ar.back.size.every((v) => Math.abs(v - 0.12) < 1e-3), JSON.stringify(ar));
+    check("...WebXR's depth picture (across an upright phone's view) turned the way the view is, its camera's numbers from the view (67.5 / 67.2, its middle 45 / 80) and where the phone was (y down, z ahead)",
+      ps.webxr.w === 90 && ps.webxr.h === 160 && ps.webxr.fx === 67.5 && Math.abs(ps.webxr.fy - 67.2) < 1e-4 && ps.webxr.cx === 45 && ps.webxr.cy === 80 &&
+        JSON.stringify(ps.webxr.at) === JSON.stringify([1000, 1050, 1159]) && JSON.stringify(ps.webxr.R) === JSON.stringify([1, 0, 0, 0, -1, 0, 0, 0, -1]) && Math.abs(ps.webxr.t[1] - 1.2) < 1e-6, JSON.stringify(ps.webxr));
+
+    // A built model's table left out (model-build.js cutBase): a 10 x 8 x 6 cm box on a 40 cm board, the whole tilted
+    // (as COLMAP's upright can be: 10° and 5°) -> the box alone, stood level on its bottom, its real size kept
+    const cb = await mjs(`(async () => {
+      const T = THREE, g = new T.Group();
+      const board = new T.Mesh(new T.PlaneGeometry(0.4, 0.4, 40, 40), new T.MeshStandardMaterial());
+      board.rotation.x = -Math.PI / 2;
+      const box = new T.Mesh(new T.BoxGeometry(0.1, 0.08, 0.06, 10, 8, 6), new T.MeshStandardMaterial());
+      box.position.y = 0.04;
+      g.add(board, box);
+      g.rotation.set(0.17, 0, 0.09);
+      const glb = await ModelImport.toGlb(g);
+      const cut = await ModelBuild.cutBase(glb, 1);
+      if (!cut) return { cut: false };
+      const o = await ModelView.load(cut);
+      const b = ModelView.box(o), info = ModelImport.describe(o);
+      ModelView.release(o);
+      return { cut: true, size: b.getSize(new T.Vector3()).toArray(), bottom: b.min.y, triangles: info.triangles, describeSize: info.size };
+    })()`);
+    check("...a built model's table left out: a box on a board, tilted 10° and 5°, comes back alone and stood level (10 x 7.6 x 6 cm, within 3 mm: the 4 mm above the table cut too), its bottom at 0",
+      cb.cut && near(cb.size[0], 0.1, 3) && near(cb.size[1], 0.076, 3) && near(cb.size[2], 0.06, 3) && Math.abs(cb.bottom) < 1e-4 && near(cb.describeSize[1], cb.size[1], 0.5), JSON.stringify(cb));
+
+    // Built on the printed marker mat (model-mat.js: any device, no graphics card): an 8 x 6 x 5 cm box on the mat,
+    // filmed from 40 places round it (1280 x 720, 50° high: a focal length of 772 px, not told) -> its cameras from the
+    // markers, its shape carved where the paper shows, at its real size; and the mat itself, a PDF to print
+    const mt = await mjs(`(async () => {
+      const T = THREE, W = 1280, H = 720, FOV = 50, VIEWS = 40;
+      const L = ModelMat.layout(), dict = new AR.Dictionary("ARUCO_MIP_36h12"), PX = 10;
+      const mc = document.createElement("canvas"); mc.width = mc.height = L.mat * PX;
+      const g = mc.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, mc.width, mc.height);
+      for (const m of L.markers) {
+        const c = (L.marker / 8) * PX, code = dict.codeList[m.id];
+        g.fillStyle = "#000"; g.fillRect(m.x * PX, m.y * PX, L.marker * PX, L.marker * PX);
+        g.fillStyle = "#fff";
+        for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) if (code[y * 6 + x] === "1") g.fillRect(m.x * PX + (x + 1) * c, m.y * PX + (y + 1) * c, c, c);
+      }
+      const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(1); renderer.setSize(W, H); renderer.outputEncoding = T.sRGBEncoding;
+      const scene = new T.Scene(); scene.background = new T.Color(0x6a7d8c);
+      const tex = new T.CanvasTexture(mc); tex.anisotropy = 16; tex.encoding = T.sRGBEncoding;
+      const mat = new T.Mesh(new T.PlaneGeometry(L.mat / 1000, L.mat / 1000), new T.MeshBasicMaterial({ map: tex })); mat.rotation.x = -Math.PI / 2; scene.add(mat);
+      const table = new T.Mesh(new T.PlaneGeometry(2, 2), new T.MeshBasicMaterial({ color: 0x8a6a4a })); table.rotation.x = -Math.PI / 2; table.position.y = -0.0005; scene.add(table);
+      const box = new T.Mesh(new T.BoxGeometry(0.08, 0.06, 0.05), [0xd03030, 0x30a040, 0x2f5fd0, 0xd8b020, 0x8040b0, 0x20a0a0].map((c) => new T.MeshBasicMaterial({ color: c })));
+      box.position.y = 0.03; scene.add(box);
+      const camera = new T.PerspectiveCamera(FOV, W / H, 0.01, 10), shots = [];
+      for (let k = 0; k < VIEWS; k++) {
+        const az = (k / VIEWS) * Math.PI * 2, el = ((k % 3 === 0 ? 30 : k % 3 === 1 ? 45 : 60) * Math.PI) / 180;
+        camera.position.set(0.38 * Math.cos(el) * Math.sin(az), 0.38 * Math.sin(el), 0.38 * Math.cos(el) * Math.cos(az));
+        camera.lookAt(0, 0.02, 0);
+        renderer.render(scene, camera);
+        shots.push({ blob: await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.92)), width: W, height: H });
+      }
+      renderer.dispose();
+      const r = await ModelMat.build(shots);
+      const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new T.Vector3()).toArray();
+      ModelView.release(o);
+      const pdf = await ModelMat.pdf().text();
+      return { views: r.views, focal: r.focal, mpu: r.metresPerUnit, source: r.source, size, note: r.note, pdf: pdf.startsWith("%PDF-1.4") && pdf.trim().endsWith("%%EOF") && pdf.split(" re f").length > 300 };
+    })()`);
+    check("...built on the printed marker mat: 39 or more of 40 made-up pictures placed by its markers (focal length found within 2%), an 8 x 6 x 5 cm box carved at its real size (width and depth within 6 mm; height within 12: a flat top's roof only low pictures trim); its PDF to print",
+      mt.views >= 39 && Math.abs(mt.focal / 772 - 1) < 0.02 && mt.mpu === 1 && mt.source === "marker-mat" && near(mt.size[0], 0.08, 6) && near(mt.size[2], 0.05, 6) && near(mt.size[1], 0.06, 12) && mt.pdf, JSON.stringify(mt));
+
+    // Built in the browser (model-mvs.js: COLMAP compiled for the browser, then each picture's depth on the graphics
+    // card): a blotchy 12.7 x 10 x 13.2 cm stone on a speckled board, filmed from 28 places round it (640 x 480) ->
+    // its cameras, depths and surface, the board left out; its size scaled from the cameras' (pictures alone can't say)
+    const mv = await mjs(`(async () => {
+      if (ModelMvs.ready()) return { skipped: ModelMvs.ready() };
+      const T = THREE, W = 640, H = 480, N = 28;
+      const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(1); renderer.setSize(W, H);
+      const scene = new T.Scene(); scene.background = new T.Color(0x9a9a9a);
+      scene.add(new T.HemisphereLight(0xffffff, 0x555555, 1.0));
+      let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+      const tex = (n, w = 1024) => { const c = document.createElement("canvas"); c.width = c.height = w; const g = c.getContext("2d");
+        g.fillStyle = "#c8b89a"; g.fillRect(0, 0, w, w);
+        for (let i = 0; i < n; i++) { g.fillStyle = "hsl(" + Math.floor(rnd() * 360) + "," + Math.floor(40 + rnd() * 50) + "%," + Math.floor(25 + rnd() * 50) + "%)"; g.beginPath(); g.arc(rnd() * w, rnd() * w, 3 + rnd() * 22, 0, Math.PI * 2); g.fill(); }
+        const t = new T.CanvasTexture(c); t.anisotropy = 8; return t; };
+      const geo = new T.IcosahedronGeometry(0.06, 5), pos = geo.getAttribute("position"), v = new T.Vector3();
+      for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i); const k = 1 + 0.18 * Math.sin(v.x * 60) * Math.cos(v.y * 45) + 0.1 * Math.sin(v.z * 80); v.multiplyScalar(k); v.y *= 0.8; pos.setXYZ(i, v.x, v.y, v.z); }
+      geo.computeVertexNormals();
+      const stone = new T.Mesh(geo, new T.MeshStandardMaterial({ map: tex(2500), roughness: 0.9 })); stone.position.y = 0.05; scene.add(stone);
+      const board = new T.Mesh(new T.PlaneGeometry(0.4, 0.4), new T.MeshStandardMaterial({ map: tex(3000), roughness: 1 })); board.rotation.x = -Math.PI / 2; scene.add(board);
+      const sun = new T.DirectionalLight(0xffffff, 0.5); sun.position.set(0.3, 1, 0.4); scene.add(sun);
+      const camera = new T.PerspectiveCamera(50, W / H, 0.01, 10), shots = [];
+      for (let i = 0; i < N; i++) {
+        const a = (i / N) * Math.PI * 2, ring = i % 2 ? 0.22 : 0.12;
+        camera.position.set(Math.cos(a) * 0.32, ring, Math.sin(a) * 0.32); camera.lookAt(0, 0.04, 0);
+        renderer.render(scene, camera);
+        shots.push({ blob: await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.92)), width: W, height: H });
+      }
+      renderer.dispose();
+      const r = await ModelBuild.build("web", shots, {});
+      const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new T.Vector3()).toArray(), info = ModelImport.describe(o);
+      ModelView.release(o);
+      // (units a metre: its cameras are half a unit from what they look at, (0, 0.04, 0): 0.33 and 0.37 m)
+      const k = 0.5 / ((Math.hypot(0.32, 0.08) + Math.hypot(0.32, 0.18)) / 2);
+      return { note: r.note, source: r.source, mpu: r.metresPerUnit, triangles: info.triangles, sizeCm: size.map((x) => +((x / k) * 100).toFixed(2)) };
+    })()`);
+    check("...built in the browser (COLMAP's cameras, depths on the graphics card): a stone filmed from 28 places all placed, its surface with the board left out, its proportions right (12.7 wide and 10 high, within 15%: its size only known by its cameras')",
+      mv.skipped ? true : /^28 of 28 pictures placed/.test(mv.note) && /table it stood on was left out/.test(mv.note) && mv.source === "colmap-wasm" && mv.mpu === null && mv.triangles > 20000 &&
+        Math.abs(Math.max(mv.sizeCm[0], mv.sizeCm[2]) / 12.9 - 1) < 0.15 && Math.abs(mv.sizeCm[1] / 10 - 1) < 0.15, JSON.stringify(mv));
+
+    // Filmed with an OAK camera (the checks' stand-in: a 10 cm box 65 cm away, turned 20°, a wall behind), one started
+    // here as none is running: its depth pictures kept, the camera stopped with the filming, a depth scan offered and built
+    const oakFilm = await mjs(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const $ = (id) => document.getElementById(id);
+      const before = (await ModelLibrary.list()).length;
+      const pre = await desktop.oak.running();
+      $("buildBtn").click();
+      for (let t = 0; t < 50 && ![...$("buildCamera").options].some((o) => o.value === "oak"); t++) await sleep(100);
+      const offered = [...$("buildCamera").options].some((o) => o.value === "oak") && !$("buildCamera").hidden;
+      $("buildCamera").value = "oak";
+      $("buildFilm").click();
+      for (let t = 0; t < 150 && ModelCapture.depthFrames().length < 8; t++) await sleep(100);
+      const running = await desktop.oak.running();
+      const shown = !$("buildOak").hidden && /^blob:/.test($("buildOak").src);
+      $("buildFilm").click();
+      await sleep(600);
+      const after = await desktop.oak.running();
+      for (let t = 0; t < 50 && $("buildWith").value !== "scan"; t++) await sleep(100);
+      const out = { pre, offered, frames: ModelCapture.depthFrames().length, shots: ModelCapture.shots().length, shotDepth: !!(ModelCapture.shots()[0] || {}).depth, running, after, shown, way: $("buildWith").value, go: !$("buildGo").disabled };
+      $("buildGo").click();
+      for (let t = 0; t < 600 && !/^Built\.|couldn't be built/.test($("buildNote").textContent); t++) await sleep(100);
+      const made = (await ModelLibrary.list()).find((m) => m.source === "depth-scan");
+      out.model = made ? { mpu: made.metresPerUnit, size: made.info && made.info.size } : null;
+      out.note = $("buildNote").textContent;
+      out.cleared = ModelCapture.depthFrames().length;
+      $("buildBtn").click();
+      return out;
+    })()`);
+    check("...filmed with an OAK camera (one started here, none running): its depth pictures kept (each builder's picture with its depth), shown, the camera stopped with the filming",
+      oakFilm.offered && oakFilm.frames >= 8 && oakFilm.shots >= 1 && oakFilm.shotDepth && oakFilm.shown &&
+      (oakFilm.pre.main ? oakFilm.running.tiles.length === oakFilm.pre.tiles.length : oakFilm.running.tiles.length === oakFilm.pre.tiles.length + 1 && oakFilm.after.tiles.length === oakFilm.pre.tiles.length), JSON.stringify(oakFilm));
+    check("...then a depth scan offered and built from them: the box's 10 cm height measured (within 6 mm: its edges' pixels are left out), its real size known",
+      oakFilm.way === "scan" && oakFilm.go && oakFilm.model && oakFilm.model.mpu === 1 && near(oakFilm.model.size[1], 0.1, 6) && oakFilm.cleared === 0 && /depth pictures fused/.test(oakFilm.note), JSON.stringify(oakFilm));
+
+    // A rig's OAK camera (remote recording's computers, as remote.html keeps them): a rig here (its own remote recording
+    // server, its OAK camera's depth made up: a 10 cm box 60 cm away), found from the page through the app's rig link,
+    // its depth pictures got through it (GET /api/depth, with the rig's code), a scan built from them
+    const { RemoteRecordServer } = require("../electron/remote-record");
+    let rigKey = null;
+    const rigDepth = (() => {
+      const W = 320, H = 180, f = 256;
+      const d = new Uint16Array(W * H);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) d[y * W + x] = Math.abs(x - W / 2) < 0.05 * f / 0.6 && Math.abs(y - H / 2) < 0.05 * f / 0.6 ? 600 : 900;
+      return { W, H, f, d };
+    })();
+    const rig = new RemoteRecordServer({
+      keyStore: { load: () => rigKey, save: (k) => (rigKey = k) }, page: () => "", ask: async () => ({ ok: true }),
+      depth: async (id, widest) => {
+        if (id !== "RIG-OAK") throw new Error("That camera isn't running here as an OAK camera.");
+        const { W, H, f, d } = rigDepth;
+        return { w: W, h: H, fx: f, fy: f, cx: W / 2, cy: H / 2, u: Date.now(), depth: Buffer.from(d.buffer), colour: null, colourW: W, colourH: H, widest };
+      },
+    });
+    await rig.start();
+    try {
+      rig.setState({ running: true, cameras: [{ index: 0, name: "front", label: "Front OAK", oak: true, videoId: "RIG-OAK" }, { index: 1, name: "cam", label: "Webcam", videoId: "w", videoOnDemand: true }] });
+      const rr = await mjs(`(async () => {
+        const rigName = "127.0.0.1:${rig.port}";
+        const keep = localStorage.getItem("hand-tracker-remote-computers");
+        localStorage.setItem("hand-tracker-remote-computers", JSON.stringify([rigName]));
+        localStorage.setItem("hand-tracker-remote-key:" + rigName, ${JSON.stringify(rig.key)});
+        try {
+          const cams = await ModelDepth.rigCameras();
+          const frames = [];
+          for (let k = 0; k < 6; k++) frames.push(await ModelDepth.grabRig(cams[0].rig, cams[0].i, 640));
+          const r = await ModelScan.fuse(frames, { mode: "moves" });
+          return { reach: ModelDepth.canReachRigs(), cams, w: frames[0].w, middle: frames[0].depth[90 * 320 + 160], mpu: r.metresPerUnit, size: r.size };
+        } finally {
+          if (keep == null) localStorage.removeItem("hand-tracker-remote-computers"); else localStorage.setItem("hand-tracker-remote-computers", keep);
+          localStorage.removeItem("hand-tracker-remote-key:" + rigName);
+        }
+      })()`);
+      check("...a rig's OAK camera found through the app's rig link (only its OAK camera, not its webcam), its depth pictures got with the rig's code, a scan built from them (a 10 cm square: within 8 mm, its edge pixels left out)",
+        rr.reach && rr.cams.length === 1 && rr.cams[0].i === 0 && /Front OAK/.test(rr.cams[0].name) && rr.w === 320 && rr.middle === 600 && rr.mpu === 1 && near(rr.size[0], 0.1, 8) && near(rr.size[1], 0.1, 8), JSON.stringify(rr));
+    } finally {
+      rig.stop();
+    }
+
+    // Built on another computer (model-remote.js: the pictures sent straight to its Hand Tracker, /api/model/...): a
+    // computer here (its own remote recording server; its COLMAP + OpenMVS a stand-in that makes a 10 x 6 x 4 box, in
+    // centimetres, from the pictures it was sent), offered as a way to build, given 4 pictures (one with its depth),
+    // building with progress, the model fetched in pieces and kept; a build it can't do says why
+    let pcKey = null;
+    const pcGot = { builds: [], finished: [], canceled: [] };
+    const pcNow = () => pcGot.builds[pcGot.builds.length - 1];
+    const box = (() => {
+      const v = [], f = [];
+      for (const z of [0, 4]) for (const y of [0, 6]) for (const x of [0, 10]) v.push(`v ${x} ${y} ${z}`);
+      for (const q of [[1, 2, 4, 3], [5, 7, 8, 6], [1, 5, 6, 2], [3, 4, 8, 7], [1, 3, 7, 5], [2, 6, 8, 4]]) f.push(`f ${q[0]} ${q[1]} ${q[2]}`, `f ${q[0]} ${q[2]} ${q[3]}`);
+      return Buffer.from(`# a 10 x 6 x 4 box\n${v.join("\n")}\n${f.join("\n")}\n`);
+    })();
+    const pcBuilder = {
+      tools: () => ({ ready: true, why: "", canGet: true }),
+      start: () => (pcGot.builds.push({ images: [], depth: [] }), "0123456789ab"),
+      addImage: async (id, name, bytes) => (pcNow().images.push({ name, size: bytes.length, jpeg: bytes[0] === 0xff && bytes[1] === 0xd8 }), pcNow().images.length),
+      addDepth: async (id, n, meta, bytes) => pcNow().depth.push({ n, ...meta, size: bytes.length }),
+      build: async (id, onProgress) => {
+        for (const p of [0.2, 0.5, 0.8]) {
+          onProgress({ stage: "dense", progress: p, message: `Making dense points (${Math.round(p * 100)}%)` });
+          await new Promise((r) => setTimeout(r, 700));
+        }
+        if (pcNow().images.length < 4) throw new Error("COLMAP couldn't work out where the pictures were taken (a stand-in).");
+        return { files: [{ name: "model.obj", data: Buffer.concat([box, Buffer.alloc(3 * 1024 * 1024, 0x20)]) }], images: pcNow().images.length, registered: pcNow().images.length, seconds: 75, upright: false,
+          metresPerUnit: 0.01, realPoints: 321, realSpread: 0.02 };
+      },
+      cancel: (id) => pcGot.canceled.push(id),
+      finish: (id) => pcGot.finished.push(id),
+    };
+    const pc = new RemoteRecordServer({ keyStore: { load: () => pcKey, save: (k) => (pcKey = k) }, page: () => "", ask: async () => ({ ok: true }), host: "studio-pc.tailnet.ts.net", model: () => pcBuilder });
+    await pc.start();
+    try {
+      // (only Hand Tracker sends pictures: not as another website's JSON or form would)
+      const asWebsite = await new Promise((resolve) => {
+        const req = require("http").request({ host: "127.0.0.1", port: pc.port, path: "/api/model/start", method: "POST", agent: false, headers: { "X-Key": pc.key, "Content-Type": "text/plain" } }, (res) => (res.resume(), resolve(res.statusCode)));
+        req.on("error", (e) => resolve(`error: ${e.message}`));
+        req.end("{}");
+      });
+      const pr = await mjs(`(async () => {
+        const pcName = "127.0.0.1:${pc.port}";
+        const keep = localStorage.getItem("hand-tracker-remote-computers");
+        localStorage.setItem("hand-tracker-remote-computers", JSON.stringify([pcName]));
+        localStorage.setItem("hand-tracker-remote-key:" + pcName, ${JSON.stringify(pc.key)});
+        ModelRemote.forget();
+        const shot = async (k) => {
+          const c = document.createElement("canvas");
+          c.width = 64; c.height = 48;
+          const g = c.getContext("2d");
+          g.fillStyle = "hsl(" + k * 80 + ",60%,50%)";
+          g.fillRect(0, 0, 64, 48);
+          return { blob: await new Promise((r) => c.toBlob(r, "image/jpeg", 0.9)), width: 64, height: 48 };
+        };
+        try {
+          const ways = await ModelBuild.ways();
+          const way = ways.find((w) => /^pc:/.test(w.id));
+          const three = [await shot(0), await shot(1), await shot(2)];
+          let failed = "";
+          try {
+            await ModelBuild.build(way.id, three, {});
+          } catch (e) {
+            failed = e.message;
+          }
+          const shots = [await shot(0), await shot(1), await shot(2), await shot(3)];
+          shots[1].depth = { w: 32, h: 24, data: new Uint16Array(32 * 24).fill(600) };
+          const seen = [];
+          const r = await ModelBuild.build(way.id, shots, { onProgress: (p) => seen.push(p.stage + " " + Math.round(p.progress * 100)) });
+          const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new THREE.Vector3()).toArray();
+          ModelView.release(o);
+          return { way, failed, mpu: r.metresPerUnit, note: r.note, source: r.source, size: size.map((x) => +x.toFixed(3)), stages: [...new Set(seen.map((s) => s.split(" ")[0]))], last: seen[seen.length - 1] };
+        } finally {
+          if (keep == null) localStorage.removeItem("hand-tracker-remote-computers"); else localStorage.setItem("hand-tracker-remote-computers", keep);
+          localStorage.removeItem("hand-tracker-remote-key:" + pcName);
+          ModelRemote.forget();
+        }
+      })()`);
+      const sorted = (a) => [...a].sort((x, y) => x - y);
+      check("...built on another computer: its Hand Tracker offered as a way (\"On studio-pc\"), the pictures sent straight to it with its code (4, one with its depth), its build's progress shown, its model fetched in pieces (3 MB) and kept at its real size; one it couldn't build says why; nothing sent as another website's would be",
+        asWebsite === 403 && pr.way && pr.way.label === "On studio-pc (COLMAP + OpenMVS)" && pr.way.ready && /couldn't work out where the pictures were taken/.test(pr.failed) &&
+          pcGot.builds.length === 2 && pcGot.builds[0].images.length === 3 && pcGot.builds[1].images.length === 4 && pcGot.builds[1].images.every((i) => i.jpeg) &&
+          pcGot.builds[1].depth.length === 1 && pcGot.builds[1].depth[0].n === 2 && pcGot.builds[1].depth[0].w === 32 && pcGot.builds[1].depth[0].colourW === 64 && pcGot.builds[1].depth[0].size === 32 * 24 * 2 &&
+          pr.mpu === 0.01 && pr.source === "colmap" && /4 of 4 pictures used/.test(pr.note) && /321 points measured/.test(pr.note) &&
+          JSON.stringify(sorted(pr.size)) === JSON.stringify([4, 6, 10]) && ["send", "dense", "fetch"].every((s) => pr.stages.includes(s)) && pcGot.finished.length >= 2,
+        JSON.stringify({ asWebsite, pr, got: { builds: pcGot.builds.map((b) => ({ images: b.images.length, depth: b.depth })), finished: pcGot.finished.length, canceled: pcGot.canceled.length } }));
+    } finally {
+      pc.stop();
+    }
+
+    // Built through Cluster (model-cluster.js: "through Cluster otherwise", when no computer can be reached straight):
+    // Cluster's real service, two devices simulated here (one keeps the job list; the other has COLMAP and OpenMVS, its
+    // stand-in making a box as wide as there were pictures, in centimetres), offered as a way, its pictures zipped and
+    // sent, built there, its model fetched back and kept at its real size (one picture came with its depth)
+    const pyCmd = [process.env.PYTHON, "python", "python3"].find((c) => c && require("child_process").spawnSync(c, ["--version"]).status === 0);
+    const clusterRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ht-model-cluster-"));
+    const [kPort, bPort] = [47930 + Math.floor(Math.random() * 50), 47990 + Math.floor(Math.random() * 50)];
+    const members = pyCmd ? [["keeper", kPort, bPort, {}], ["builder", bPort, kPort, { HT_CLUSTER_SIM_PHOTOGRAMMETRY: "1" }]].map(([name, p, other, extra]) =>
+      require("child_process").spawn(pyCmd, [path.join(__dirname, "..", "cluster", "node", "ht_cluster.py"), "--simulate", "--port", String(p)], {
+        env: { ...process.env, HT_CLUSTER_SIM_NAME: name, HT_CLUSTER_SIM_PEERS: `127.0.0.1:${other}`, HT_CLUSTER_STATE: path.join(clusterRoot, `state-${name}`),
+          HT_CLUSTER_JOBS_DIR: path.join(clusterRoot, `jobs-${name}`), PYTHONDONTWRITEBYTECODE: "1", HT_CLUSTER_SIM_FAST: "1", ...extra },
+        stdio: "ignore",
+      })) : [];
+    const keepNodes = [process.env.HT_CLUSTER_NODES, process.env.HT_CLUSTER_ONLY];
+    try {
+      const askNode = (p, method, where, body) => new Promise((resolve) => {
+        const data = body ? Buffer.from(JSON.stringify(body)) : null;
+        const req = require("http").request({ host: "127.0.0.1", port: p, path: where, method, agent: false, headers: { "X-HT-Cluster": "1", ...(data ? { "Content-Type": "application/json", "Content-Length": data.length } : {}) } }, (res) => {
+          let b = "";
+          res.on("data", (c) => (b += c));
+          res.on("end", () => { try { resolve(JSON.parse(b)); } catch { resolve({}); } });
+        });
+        req.on("error", () => resolve({}));
+        if (data) req.write(data);
+        req.end();
+      });
+      for (const p of pyCmd ? [kPort, bPort] : []) {
+        for (let t = 0; t < 100 && !(await askNode(p, "GET", "/api/node")).name; t++) await new Promise((r) => setTimeout(r, 200));
+        await askNode(p, "POST", "/api/settings", { module: "jobs", key: "withCameras", value: true });
+      }
+      if (pyCmd) await askNode(kPort, "POST", "/api/settings", { module: "jobs", key: "home", value: true });
+      process.env.HT_CLUSTER_NODES = `127.0.0.1:${kPort},127.0.0.1:${bPort}`;
+      process.env.HT_CLUSTER_ONLY = "1";
+      const cr = pyCmd ? await mjs(`(async () => {
+        const shot = async (k) => {
+          const c = document.createElement("canvas");
+          c.width = 64; c.height = 48;
+          const g = c.getContext("2d");
+          g.fillStyle = "hsl(" + k * 70 + ",60%,50%)";
+          g.fillRect(0, 0, 64, 48);
+          return { blob: await new Promise((r) => c.toBlob(r, "image/jpeg", 0.9)), width: 64, height: 48 };
+        };
+        const keep = localStorage.getItem("hand-tracker-remote-computers");
+        localStorage.setItem("hand-tracker-remote-computers", "[]"); // (no computer reached straight: through Cluster)
+        ModelRemote.forget();
+        ModelCluster.forget();
+        try {
+          let ready = null;
+          for (let t = 0; t < 40 && !(ready && ready.ok); t++) { ModelCluster.forget(); ready = await ModelCluster.ready(); if (!ready.ok) await new Promise((r) => setTimeout(r, 500)); }
+          const way = (await ModelBuild.ways()).find((w) => w.id === "cluster");
+          const shots = [await shot(0), await shot(1), await shot(2), await shot(3), await shot(4), await shot(5), await shot(6)];
+          shots[2].depth = { w: 8, h: 6, data: new Uint16Array(48).fill(700) };
+          const seen = [];
+          const r = await ModelBuild.build("cluster", shots, { onProgress: (p) => seen.push(p.stage) });
+          const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new THREE.Vector3()).toArray();
+          ModelView.release(o);
+          return { ready, way, mpu: r.metresPerUnit, note: r.note, size: size.map((x) => +x.toFixed(3)), stages: [...new Set(seen)] };
+        } finally {
+          if (keep == null) localStorage.removeItem("hand-tracker-remote-computers"); else localStorage.setItem("hand-tracker-remote-computers", keep);
+          ModelCluster.forget();
+        }
+      })()`) : { skipped: "no Python 3 here" };
+      const jobsLeft = pyCmd ? ((await askNode(kPort, "POST", "/api/action", { module: "jobs", action: "list", args: {} })).jobs || []).length : 0;
+      check("...built through Cluster when no computer can be reached straight: offered (on the device with COLMAP and OpenMVS), its 7 pictures (one with its depth) zipped and sent to the device keeping the job list, built by the other, its model fetched back at its real size, its job taken off the list",
+        cr.skipped ? true : cr.ready.ok && cr.ready.builders.join() === "builder" && cr.way && cr.way.ready && /Through Cluster, on builder/.test(cr.way.label) && cr.mpu === 0.01 &&
+          /Built on builder, through Cluster/.test(cr.note) && JSON.stringify([...cr.size].sort((a, b) => a - b)) === JSON.stringify([4, 6, 7]) && ["send", "build", "fetch"].every((s) => cr.stages.includes(s)) && jobsLeft === 0,
+        JSON.stringify({ cr, jobsLeft }));
+    } finally {
+      for (const m of members) m.kill();
+      if (keepNodes[0] === undefined) delete process.env.HT_CLUSTER_NODES; else process.env.HT_CLUSTER_NODES = keepNodes[0];
+      if (keepNodes[1] === undefined) delete process.env.HT_CLUSTER_ONLY; else process.env.HT_CLUSTER_ONLY = keepNodes[1];
+    }
+
+    // The main page: the model in the 3D view, lined up by touch (a depth camera's fingertips, made up)
+    const m = await js(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const sel = document.getElementById("model3d");
+      for (let t = 0; t < 50 && ![...sel.options].some((o) => o.value === ${JSON.stringify(r.boxId)}); t++) await sleep(100);
+      sel.value = ${JSON.stringify(r.boxId)}; sel.dispatchEvent(new Event("change"));
+      for (let t = 0; t < 50 && !Hand3D.getPlacement(); t++) await sleep(100);
+      const out = { first: Hand3D.getPlacement(), shape: document.getElementById("shape3d").value, tools: !document.getElementById("modelTools").hidden };
+      const marks = [[0.05, 0.05, 0.05], [-0.05, 0.05, 0.05], [0.05, -0.05, 0.05], [0.05, 0.05, -0.05]];
+      await ModelLibrary.update(${JSON.stringify(r.boxId)}, { marks, metresPerUnit: null });
+      sel.value = ""; sel.dispatchEvent(new Event("change")); await sleep(200);
+      sel.value = ${JSON.stringify(r.boxId)}; sel.dispatchEvent(new Event("change")); await sleep(800);
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.35, 0.52, 0)), s = 0.9, t0 = new THREE.Vector3(0.1, -0.05, 0.7);
+      const truth = marks.map((p) => new THREE.Vector3().fromArray(p).multiplyScalar(s).applyQuaternion(q).add(t0).toArray());
+      const w = Array.from({ length: 21 }, () => ({ x: 0, y: 0, z: 0 })); w[8] = { x: 0.02, y: -0.09, z: 0.01 };
+      const at = (tip, noise) => [{ handedness: "Right", worldLandmarks: w, distance: [(tip[0] - 0.02 + (Math.random() - 0.5) * noise) * 1000, (tip[1] + 0.09 + (Math.random() - 0.5) * noise) * 1000, (tip[2] - 0.01 + (Math.random() - 0.5) * noise) * 1000] }];
+      const cam = HandTracker.getCamera();
+      document.getElementById("modelTouch").click();
+      for (const tip of truth) {
+        const t1 = performance.now();
+        while (performance.now() - t1 < 1100) { ModelPlace.update(at(tip, 0.004), cam); await sleep(30); }
+        for (let k = 0; k < 5; k++) { ModelPlace.update(at([tip[0], tip[1] - 0.08, tip[2]], 0), cam); await sleep(30); }
+      }
+      await sleep(400);
+      const p = Hand3D.getPlacement();
+      const got = marks.map((mk) => new THREE.Vector3().fromArray(mk).multiplyScalar(p.scale).applyQuaternion(new THREE.Quaternion().fromArray(p.quaternion)).add(new THREE.Vector3().fromArray(p.position)));
+      out.errorMm = Math.max(...got.map((g, i) => g.distanceTo(new THREE.Vector3().fromArray(truth[i])))) * 1000;
+      out.note = document.getElementById("modelNote").textContent;
+      out.kept = !!((await ModelLibrary.get(${JSON.stringify(r.boxId)})).placements || {})[Object.keys((await ModelLibrary.get(${JSON.stringify(r.boxId)})).placements || {})[0]];
+      out.scene = ModelPlace.sceneInfo();
+      sel.value = ""; sel.dispatchEvent(new Event("change"));
+      return out;
+    })()`);
+    check("Main page: the model shown in the 3D view in front of the camera, hands at real size, its tools offered", m.first && Math.abs(m.first.position[2] - 0.6) < 0.2 && m.shape === "real" && m.tools, JSON.stringify(m.first));
+    check("...lined up by touching 4 marked spots (a depth camera's fingertips, 4 mm of jitter): within 1 mm, kept with the model, recorded with takes",
+      m.errorMm < 1 && /Lined up/.test(m.note) && m.kept && m.scene && m.scene.id === r.boxId && Math.abs(m.scene.placement.scale - 0.9) < 0.01, JSON.stringify(m));
+
+    // A Kinect (the user, 2026-12-02: "Make sure it works with the Kinect too": all four depth features, both Kinects,
+    // here and on a rig; the checks' stand-in Kinect: a box 850 mm away in the middle of its picture, a wall 2 m behind)
+    process.env.HAND_TRACKER_KINECT_SIMULATE = "1";
+    let km, kf, kf360;
+    try {
+      // As Hand Tracker's camera: offered, its hands found in its pictures with their distance and their index
+      // fingertip's from its depth (the hand model stood in for, on the box), its depth there to line a model up by itself
+      km = await js(`(async () => {
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const until = async (fn, ms = 20000) => { for (let i = 0; i < ms / 100; i++) { const v = await fn(); if (v) return v; await sleep(100); } return null; };
+        const sel = document.getElementById("cameraSelect"), before = sel.value;
+        await KinectSource.list();
+        navigator.mediaDevices.dispatchEvent(new Event("devicechange"));
+        const offered = !!(await until(() => [...sel.options].some((o) => o.value === "__kinect:SIMULATED-KINECT"), 5000));
+        sel.value = "__kinect:SIMULATED-KINECT"; sel.dispatchEvent(new Event("change"));
+        const running = !!(await until(() => KinectSource.isActive() && HandTracker.getCamera().width === 960, 20000));
+        const note = document.getElementById("sourceNote") ? document.getElementById("sourceNote").textContent : "";
+        const T = [[0,0],[-.04,-.03],[-.08,-.07],[-.11,-.1],[-.13,-.13],[-.035,-.12],[-.04,-.17],[-.043,-.2],[-.045,-.23],[0,-.125],[0,-.18],[0,-.215],[0,-.245],[.03,-.115],[.035,-.165],[.038,-.195],[.04,-.22],[.055,-.1],[.065,-.135],[.07,-.16],[.075,-.18]];
+        const realSend = Hands.prototype.send;
+        Hands.prototype.send = async function () {
+          HandTracker._processResults({ multiHandLandmarks: [T.map(([x, y]) => ({ x: 0.5 + x * 0.6, y: 0.56 + y * 0.6, z: 0 }))], multiHandedness: [{ label: "Left", score: 0.95 }] });
+        };
+        let hand = null;
+        HandTracker.onHandLandmarks((d) => { if (KinectSource.isActive() && d.hands && d.hands[0] && d.hands[0].tipDistance) hand = d.hands[0]; });
+        await until(() => hand, 10000);
+        Hands.prototype.send = realSend;
+        const tip = hand ? Hand3D.fingertip(hand) : null;
+        const frame = await ModelDepth.grabKinect(320, KinectSource.id());
+        // (lining up by itself: the model chosen, then its button; the Kinect's depth measured, not "pick a depth camera")
+        const m3 = document.getElementById("model3d");
+        m3.value = ${JSON.stringify(r.boxId)}; m3.dispatchEvent(new Event("change"));
+        await until(() => Hand3D.getPlacement(), 5000);
+        document.getElementById("modelAuto").click();
+        const autoNote = await until(() => { const t = document.getElementById("modelNote").textContent; return /Lined up by itself|didn't fit well|couldn't be lined up|pick/.test(t) ? t : null; }, 30000);
+        m3.value = ""; m3.dispatchEvent(new Event("change"));
+        sel.value = before; sel.dispatchEvent(new Event("change"));
+        const stopped = !!(await until(async () => !KinectSource.isActive() && !(await desktop.kinect.running()).length, 8000));
+        return { offered, running, note, distance: hand && hand.distance, tipDistance: hand && hand.tipDistance, tip, frame: { w: frame.w, h: frame.h, fx: +frame.fx.toFixed(2), middle: frame.depth[(frame.h >> 1) * frame.w + (frame.w >> 1)], colour: !!frame.colour },
+          autoNote, stopped };
+      })()`);
+      // Filmed with in 3D Models (one started there): its depth pictures kept with its camera's focal length, a scan offered
+      const filmKinect = (id) => mjs(`(async () => {
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const until = async (fn, ms = 20000) => { for (let i = 0; i < ms / 100; i++) { const v = await fn(); if (v) return v; await sleep(100); } return null; };
+        const $ = (id) => document.getElementById(id);
+        ModelCapture.clear();
+        $("buildStrip").innerHTML = "";
+        $("buildBtn").click();
+        const offered = !!(await until(() => [...$("buildCamera").options].some((o) => o.value === "kinect:${id}"), 5000));
+        $("buildCamera").value = "kinect:${id}";
+        $("buildFilm").click();
+        await until(() => ModelCapture.depthFrames().length >= 6, 20000);
+        const running = await desktop.kinect.running();
+        const d = ModelCapture.depthFrames()[0] || {};
+        const note = $("buildNote").textContent;
+        $("buildFilm").click();
+        await sleep(700);
+        const after = await desktop.kinect.running();
+        await until(() => $("buildWith").value === "scan", 5000);
+        const out = { offered, frames: ModelCapture.depthFrames().length, w: d.w, h: d.h, fx: d.fx && +d.fx.toFixed(2), middle: d.depth && d.depth[(d.h >> 1) * d.w + (d.w >> 1)], running, after, way: $("buildWith").value, note };
+        ModelCapture.clear();
+        $("buildStrip").innerHTML = "";
+        $("buildBtn").click();
+        return out;
+      })()`);
+      kf = await filmKinect("SIMULATED-KINECT");
+      process.env.HAND_TRACKER_KINECT_SIMULATE = "360";
+      kf360 = await filmKinect("360-SIMULATED360");
+    } finally {
+      delete process.env.HAND_TRACKER_KINECT_SIMULATE;
+    }
+    check("Kinect as Hand Tracker's camera: offered and started, its hands' distance and index fingertip measured from its depth (850 mm, on the box), its depth there to line a model up by itself; let go when another camera's chosen",
+      km.offered && km.running && /Kinect for Xbox One/.test(km.note) && km.distance && km.distance[2] === 850 && km.tipDistance && km.tipDistance[2] === 850 && km.tip && Math.abs(km.tip[2] - 0.85) < 1e-9 &&
+        km.frame.w === 240 && km.frame.middle === 850 && km.frame.colour && /Lined up by itself|didn't fit well/.test(km.autoNote) && km.stopped, JSON.stringify(km));
+    check("...filmed with in 3D Models (Xbox One: one started there, its depth map 480 x 270 lined up with its 960 x 540 picture; Xbox 360: 320 x 240), a depth scan offered, the Kinect stopped with the filming",
+      [kf, kf360].every((k) => k.offered && k.frames >= 6 && k.middle === 850 && k.running.length === 1 && k.after.length === 0 && k.way === "scan" && /Kinect and its depth/.test(k.note)) &&
+        kf.w === 480 && kf.h === 270 && kf.fx === 270.34 && kf360.w === 320 && kf360.h === 240 && kf360.fx === 262.5 && /70 cm/.test(kf.note) && /a metre/.test(kf360.note), JSON.stringify({ kf, kf360 }));
+
+    // A rig's Kinect: its depth pictures by its tile's depthId (kept off the rig's page), found from the page as a
+    // depth camera and got through the rig link
+    let kRigKey = null;
+    const kRig = new RemoteRecordServer({
+      keyStore: { load: () => kRigKey, save: (k) => (kRigKey = k) }, page: () => "", ask: async () => ({ ok: true }),
+      depth: async (id, widest) => {
+        if (id !== "kinect:RIG-KINECT") throw new Error("That camera isn't running here as an OAK camera.");
+        const W = 480, H = 270, d = new Uint16Array(W * H).fill(1500);
+        return { w: W, h: H, fx: 270.34, fy: 270.34, cx: 239.75, cy: 134.75, u: Date.now(), depth: Buffer.from(d.buffer), colour: null, colourW: 960, colourH: 540, widest };
+      },
+    });
+    await kRig.start();
+    try {
+      kRig.setState({ running: true, cameras: [{ index: 0, name: "head", label: "Kinect for Xbox One", kinect: true, depthId: "kinect:RIG-KINECT" }, { index: 1, name: "cam", label: "Webcam", videoId: "w", videoOnDemand: true }] });
+      const state = await new Promise((resolve) => require("http").get({ host: "127.0.0.1", port: kRig.port, path: "/api/state", agent: false, headers: { "X-Key": kRig.key } }, (res) => {
+        let b = "";
+        res.on("data", (c) => (b += c));
+        res.on("end", () => resolve(JSON.parse(b)));
+      }).on("error", () => resolve({})));
+      const kr = await mjs(`(async () => {
+        const rigName = "127.0.0.1:${kRig.port}";
+        const keep = localStorage.getItem("hand-tracker-remote-computers");
+        localStorage.setItem("hand-tracker-remote-computers", JSON.stringify([rigName]));
+        localStorage.setItem("hand-tracker-remote-key:" + rigName, ${JSON.stringify(kRig.key)});
+        try {
+          const cams = await ModelDepth.rigCameras();
+          const f = await ModelDepth.grabRig(cams[0].rig, cams[0].i, 640);
+          return { cams, w: f.w, h: f.h, colourW: f.colourW, middle: f.depth[135 * 480 + 240] };
+        } finally {
+          if (keep == null) localStorage.removeItem("hand-tracker-remote-computers"); else localStorage.setItem("hand-tracker-remote-computers", keep);
+          localStorage.removeItem("hand-tracker-remote-key:" + rigName);
+        }
+      })()`);
+      check("...a rig's Kinect: found as a depth camera through the app's rig link (not its webcam), its depth pictures got by its tile's depthId, which its page isn't sent",
+        kr.cams.length === 1 && kr.cams[0].kinect && kr.cams[0].i === 0 && kr.w === 480 && kr.h === 270 && kr.colourW === 960 && kr.middle === 1500 &&
+          Array.isArray(state.cameras) && state.cameras[0].kinect && !("depthId" in state.cameras[0]), JSON.stringify({ kr, state: state.cameras }));
+    } finally {
+      kRig.stop();
+    }
+
+    // A take recorded with it, played inside it in the Recording Converter
+    await viewerWin.loadURL("app://hand-tracker/viewer.html");
+    const v = await withLimit(viewerWin.webContents.executeJavaScript(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const shape = [[0,0,0],[0.03,-0.02,0],[0.05,-0.04,0],[0.06,-0.06,0],[0.07,-0.08,0],[0.02,-0.08,0],[0.02,-0.11,0],[0.02,-0.13,0],[0.02,-0.15,0],[0,-0.085,0],[0,-0.12,0],[0,-0.14,0],[0,-0.16,0],[-0.02,-0.08,0],[-0.02,-0.11,0],[-0.02,-0.13,0],[-0.02,-0.145,0],[-0.04,-0.07,0],[-0.04,-0.095,0],[-0.04,-0.11,0],[-0.04,-0.12,0]];
+      const frames = [], ee = [], pq = [];
+      for (let i = 0; i < 60; i++) { frames.push({ frame_index: i, t: i / 30, joints: shape.map((p) => ({ position: p, orientation: [0, 0, 0, 1] })), world_joints: shape, distance_mm: [-150 + i * 4, 60, 650] }); ee.push([i / 30, 0.5, 0.5, 0]); pq.push([i / 30, 0, 0, 0, 1]); }
+      const take = { format_version: 2, frame_rate: 30, duration: 59 / 30, display_mirrored: true, image_size: [1280, 720],
+        hands: [{ handedness: "Right", frame_rate: 30, frames, trajectories: { end_effector: ee, palm_orientation: pq }, task_segments: [] }],
+        scene_model: ${JSON.stringify(m.scene)}, notes: [] };
+      await RecordingViewer.openBytes("take-with-box.json", new TextEncoder().encode(JSON.stringify(take)).buffer);
+      for (let t = 0; t < 50 && !/Inside/.test((document.getElementById("take3dNote") || {}).textContent || ""); t++) await sleep(100);
+      return { note: (document.getElementById("take3dNote") || {}).textContent || "", model: (document.getElementById("take3dModel") || {}).value || "", canvas: !!document.querySelector("#take3d canvas"), placement: Hand3D.getPlacement() };
+    })()`, true), "the Recording Converter's 3D playback");
+    check("Recording Converter: a take recorded with the model played in 3D inside it, where it was then", v.canvas && v.model === r.boxId && /Inside box/.test(v.note) && v.placement && Math.abs(v.placement.scale - m.scene.placement.scale) < 1e-6, JSON.stringify(v));
+  } finally {
+    win.destroy();
+    viewerWin.destroy();
+  }
 }
 
 async function checkViewer(jsonPath, files) {

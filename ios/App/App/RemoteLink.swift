@@ -1,7 +1,7 @@
 // RemoteLink.swift: the iPhone and iPad app reaching remote recording on another computer (the
 // page remote-client.js, shown in the app as remote-client.html?rig=… or ?bt=…, from remote.html).
 //
-//   RigLink: rigRequest({ rig: "pi:47821", path, method, body, key }) -> { status, type, body (base64) }
+//   RigLink: rigRequest({ rig: "pi:47821", path, method, body, bodyBase64 (a 3D model's picture or depth), key }) -> { status, type, body (base64) }
 //     one of the page's requests, as plain HTTP straight over TCP (the Network framework: App
 //     Transport Security, which keeps a page and URLSession off http://pi:47821, doesn't apply),
 //     only remote recording's own paths: the same rules as RemotePlugin.java and remote-record.js
@@ -32,7 +32,12 @@ public class RigLinkPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     static let RIG = "^(\\[[0-9A-Fa-f:.]+\\]|[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*):(\\d{1,5})$"
-    static let RIG_PATH = "^/api/(state|command|imu(\\?name=[A-Za-z0-9%._-]{1,60})?|wifi|takes|history\\?span=(1h|24h|7d)(&after=\\d{1,15})?|preview\\?i=[0-3](&full=1)?(&after=\\d{1,12})?|video\\?i=[0-3]&after=\\d{1,12}|take\\?f=[A-Za-z0-9%._~!*'()-]{1,800}&at=\\d{1,12}|listen(\\?after=\\d{1,12})?|talk)$"
+    static let RIG_PATH = "^/api/(state|command|imu(\\?name=[A-Za-z0-9%._-]{1,60})?|wifi|takes|history\\?span=(1h|24h|7d)(&after=\\d{1,15})?|preview\\?i=[0-3](&full=1)?(&after=\\d{1,12})?|video\\?i=[0-3]&after=\\d{1,12}|take\\?f=[A-Za-z0-9%._~!*'()-]{1,800}&at=\\d{1,12}|listen(\\?after=\\d{1,12})?|talk|depth\\?i=\\d{1,2}&widest=\\d{2,4}|model/(tools|start|(state|add|build|cancel|finish)\\?id=[0-9a-f]{12}|depth\\?id=[0-9a-f]{12}&n=\\d{1,4}&w=\\d{1,4}&h=\\d{1,4}&cw=\\d{1,5}&ch=\\d{1,5}|file\\?id=[0-9a-f]{12}&name=[A-Za-z0-9._-]{1,80}&at=\\d{1,10}))$"
+    // A 3D model built on another computer (its /api/model/...: electron/remote-record.js modelApi): the requests that
+    // send something, the pictures and depth among them as bytes (bodyBase64, modelUploadMost at most), slower.
+    static let MODEL_POST = "^/api/model/(start|add|depth|build|cancel|finish)\\b"
+    static let MODEL_UPLOAD = "^/api/model/(add|depth)\\b"
+    static let modelUploadMost = 16 * 1024 * 1024
     static let RIG_KEY = "^[A-Za-z0-9_-]{8,64}$"
     static let maxBytes = 4 * 1024 * 1024
     private let queue = DispatchQueue(label: "hand-tracker.rig-link")
@@ -51,18 +56,22 @@ public class RigLinkPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         let post = method == "POST"
-        guard Self.groups(Self.RIG_PATH, path) != nil, post || method == "GET", post == (path == "/api/command" || path == "/api/talk" || path.hasPrefix("/api/imu")) else {
+        let posts = path == "/api/command" || path == "/api/talk" || path.hasPrefix("/api/imu") || Self.groups(Self.MODEL_POST, path) != nil
+        guard Self.groups(Self.RIG_PATH, path) != nil, post || method == "GET", post == posts else {
             call.reject("Not a remote recording request.")
             return
         }
-        guard body.utf8.count <= 8192 else {
+        // (bodyBase64: a 3D model's picture or depth, sent as bytes to the computer building it)
+        let upload = Self.groups(Self.MODEL_UPLOAD, path) != nil
+        let bytes = call.getString("bodyBase64").flatMap { Data(base64Encoded: $0) }
+        guard body.utf8.count <= 8192, upload ? (bytes != nil && bytes!.count <= Self.modelUploadMost) : bytes == nil else {
             call.reject("Too long.")
             return
         }
         var head = "\(method) \(path) HTTP/1.1\r\nHost: \(g[1]):\(port)\r\nConnection: close\r\n"
         if Self.groups(Self.RIG_KEY, key) != nil { head += "X-Key: \(key)\r\n" }
-        let b = Data(body.utf8)
-        if post { head += "Content-Type: application/json\r\nContent-Length: \(b.count)\r\n" }
+        let b = upload ? bytes! : Data(body.utf8)
+        if post { head += "Content-Type: \(upload ? "application/octet-stream" : "application/json")\r\nContent-Length: \(b.count)\r\n" }
         head += "\r\n"
         var request = Data(head.utf8)
         if post { request.append(b) }
@@ -70,7 +79,7 @@ public class RigLinkPlugin: CAPPlugin, CAPBridgedPlugin {
         // connectMs: how long to wait for it to answer at all (the local network's way, when the
         // phone may be somewhere else: given up on soon, for Tailscale's).
         let connectMs = max(500, min(10000, call.getInt("connectMs") ?? 10000))
-        RigExchange(host: host, port: UInt16(port), request: request, queue: queue).run(connectMs: connectMs) { result in
+        RigExchange(host: host, port: UInt16(port), request: request, queue: queue, seconds: path.hasPrefix("/api/model/") ? 60 : 10).run(connectMs: connectMs) { result in
             switch result {
             case .success(let a):
                 call.resolve(["status": a.status, "type": a.type, "body": a.body.base64EncodedString()])

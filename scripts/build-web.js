@@ -47,8 +47,11 @@ const APP_FILES = [
   "remote-recording.html", "remote-recording.js", "recording-converter.html", "recording-converter.js",
   "cluster.html", "cluster.js", // (Cluster's own app, on phones too)
   // (camera-tile.html loads them; a Kinect only runs in the computer apps)
-  "kinect-view.js", "body-tracker.js",
+  "kinect-view.js", "kinect-source.js", "body-tracker.js",
   "camera-settings.js", "annotate-core.js", "annotate-ui.js", "take-names.js", "download-menu.js",
+  // (3D Models: photogrammetry's and scanning apps' models, looked around and shown with the live hands; 2026-12-01)
+  "models.html", "models.js", "model-library.js", "model-import.js", "model-view.js", "model-place.js", "model-export.js", "take-3d.js",
+  "model-capture.js", "model-build.js", "model-depth.js", "model-scan.js", "model-mat.js", "model-mvs.js", "model-remote.js", "model-cluster.js", "model-ar.js",
 ];
 
 // Hand Mouse: the hand mouse alone (hand-mouse.html), this phone's control window (Android), and
@@ -87,6 +90,17 @@ const LIBRARY_FILES = [
   "node_modules/fzstd/umd/index.js",
   "node_modules/three/build/three.min.js",
   "node_modules/three/examples/js/controls/OrbitControls.js",
+  // 3D Models (models.html): three.js's model loaders, its GLB writer, and fflate (zips, and FBX's packed parts).
+  ...["GLTFLoader", "OBJLoader", "MTLLoader", "PLYLoader", "STLLoader", "FBXLoader"].map((n) => `node_modules/three/examples/js/loaders/${n}.js`),
+  ...["GLTFExporter", "STLExporter", "USDZExporter"].map((n) => `node_modules/three/examples/js/exporters/${n}.js`),
+  "node_modules/three/examples/js/libs/fflate.min.js",
+  "node_modules/three/examples/js/controls/TransformControls.js", // (the main page: a model moved, turned and resized)
+  // (3D Models' marker mat: its markers found by js-aruco2, MIT)
+  "node_modules/js-aruco2/src/cv.js",
+  "node_modules/js-aruco2/src/aruco.js",
+  // (3D Models' browser builder: COLMAP compiled for the browser, colmap-wasm, BSD: its modules, worker and WebAssembly)
+  ...fs.readdirSync(path.join(ROOT, "node_modules/colmap-wasm/dist")).filter((f) => /\.js$/.test(f)).map((f) => `node_modules/colmap-wasm/dist/${f}`),
+  ...fs.readdirSync(path.join(ROOT, "node_modules/colmap-wasm/wasm")).filter((f) => /\.(mjs|wasm)$/.test(f)).map((f) => `node_modules/colmap-wasm/wasm/${f}`),
   // Sentry mode's object finder and second look (object-finder.js, second-look.js, loaded only when
   // they're wanted): ONNX Runtime's WebAssembly build, its SIMD one only (every browser and Android
   // WebView of the last few years has SIMD). Their models are downloaded the first time.

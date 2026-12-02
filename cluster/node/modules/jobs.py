@@ -14,6 +14,9 @@ A job is one kind of work over a list of files (an item each):
   playable a video made one every device plays as it is (autoconvert.py's): each file's own plan
            (which streams, the picture copied or made H.264, scaled to 1080p, HDR made SDR) into an
            .mp4, put by the Pi that keeps the list where the file's "place" says (never over a file)
+  model    a 3D model from pictures (3D Models' "Build a model" through Cluster; the user, 2026-12-02): one zip of a
+           model's pictures (and a depth camera's depth for its real size), built with COLMAP + OpenMVS by a member that
+           has them (model_tools: this PC), its OBJ, MTL, pictures and model.json back as its results (do_model)
   run      any command line or script (the user, 2026-11-24: "make the cluster do anything together"): once on each
            chosen member ("each": a part a member, done by that member alone), or split over a list ("split": files,
            lines of text, or the numbers 1 to N, each part to whichever member is free). In a command line: {in} the
@@ -338,6 +341,8 @@ def pick(node, worker, worker_can_reach, kinds=None, has=None):
 def runnable(job, has):
     """A run job a worker can take: in a language it has (one that doesn't say has them all: a Pi from before), and,
     as root, while the Pi keeping the list has its password."""
+    if job["kind"] == "model":  # (a 3D model: only a member with COLMAP and OpenMVS, which says so)
+        return has is not None and "photogrammetry" in has
     if job["kind"] != "run":
         return True
     needs = job["params"].get("needs")
@@ -394,7 +399,7 @@ def act_create(node, args):
     if not is_home(node):
         return {"ok": False, "error": "%s doesn't keep the job list." % node.name}
     kind = args.get("kind")
-    if kind not in ("animals", "convert", "command", "playable", "run"):
+    if kind not in ("animals", "convert", "command", "playable", "run", "model"):
         return {"ok": False, "error": "Which kind of job?"}
     params = args.get("params") if isinstance(args.get("params"), dict) else {}
     if kind == "convert" and not (isinstance(params.get("args"), list) and all(isinstance(a, str) for a in params["args"]) and params.get("ext")):
@@ -1117,9 +1122,9 @@ def tick(node):
         _state["why"] = "No device keeps the job list yet"
         return
     reach = [p["name"] for p in node.cluster()]
-    ask = {"worker": node.name, "reach": reach, "has": languages(node)}
+    ask = {"worker": node.name, "reach": reach, "has": languages(node) + (["photogrammetry"] if model_tools(node) else [])}
     if WINDOWS:
-        ask["kinds"] = list(TAKES) + (["run"] if wsl_ready(node) else [])
+        ask["kinds"] = list(TAKES) + (["run"] if wsl_ready(node) else []) + (["model"] if model_tools(node) else [])
     elif PHONE:
         ask["kinds"] = list(TAKES) + (["run", "command"] if os.environ.get("HT_CLUSTER_PLATFORM") == "android" else ["run"])
     code, a = ask_home(node, home, "lease", ask)
@@ -1752,6 +1757,301 @@ def model_file(node, item, home, work):
     return path
 
 
+# ---------- 3D models from pictures (kind "model"; the user, 2026-12-02: phones, the website and other computers send
+# their pictures to the computer that builds with COLMAP + OpenMVS "through Cluster otherwise", when it can't be reached
+# straight; the website always this way). One item: a zip of the pictures (0001.jpg...) with an OAK camera's or a
+# Kinect's depth for some (0001.bin + 0001.json: its real size), taken only by a member that has the tools; what it
+# makes: OpenMVS's OBJ, its MTL and pictures, and model.json (images, registered, seconds, upright, metresPerUnit, ...),
+# which 3D Models makes a GLB of (as with electron/photogrammetry.js, whose steps these are). ----------
+MODEL_SIZE = 1600      # (the pictures used up to this big)
+MODEL_FACES = 200000   # (the mesh: at most this many triangles)
+_pg = {"at": 0, "found": None}
+
+
+def find_file(folder, name, depth=5):
+    """A file named so under folder (a few folders deep), or None."""
+    if depth < 0:
+        return None
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return None
+    for e in entries:
+        if e.is_file() and e.name.lower() == name.lower():
+            return e.path
+    for e in entries:
+        if e.is_dir() and e.name.lower() not in ("plugins", "lib", "share", "doc", "include", "__macosx"):
+            got = find_file(e.path, name, depth - 1)
+            if got:
+                return got
+    return None
+
+
+def model_tools(node):
+    """COLMAP and OpenMVS on this member, where Hand Tracker keeps them (its own data folder's photogrammetry,
+    ~/Photogrammetry, HAND_TRACKER_PHOTOGRAMMETRY) or on the PATH: (colmap, OpenMVS's folder) or None. Looked for once
+    every 10 minutes. The checks' stand-in: HT_CLUSTER_SIM_PHOTOGRAMMETRY on a simulated member."""
+    if time.time() - _pg["at"] < 600:
+        return _pg["found"]
+    found = None
+    if node.simulate:
+        found = ("sim", "sim") if os.environ.get("HT_CLUSTER_SIM_PHOTOGRAMMETRY") else None
+    elif not PHONE:
+        exe = ".exe" if os.name == "nt" else ""
+        home = os.path.expanduser("~")
+        data = os.path.join(os.environ.get("APPDATA") or home, "Hand Tracker") if os.name == "nt" else os.path.join(home, ".config", "Hand Tracker")
+        colmap = mvs = None
+        for d in (os.environ.get("HAND_TRACKER_PHOTOGRAMMETRY"), os.path.join(data, "photogrammetry"), os.path.join(home, "Photogrammetry")):
+            if not d or not os.path.isdir(d):
+                continue
+            colmap = colmap or find_file(d, "colmap" + exe)
+            iface = None if mvs else find_file(d, "InterfaceCOLMAP" + exe)
+            if iface:
+                mvs = os.path.dirname(iface)
+        colmap = colmap or shutil.which("colmap")
+        if not mvs:
+            iface = shutil.which("InterfaceCOLMAP") or next((p for p in ("/usr/local/bin/OpenMVS/InterfaceCOLMAP", "/usr/bin/OpenMVS/InterfaceCOLMAP") if os.path.isfile(p)), None)
+            mvs = os.path.dirname(iface) if iface else None
+        if colmap and mvs:
+            found = (colmap, mvs)
+    _pg.update(at=time.time(), found=found)
+    return found
+
+
+def placed(model_dir):
+    """How many pictures a COLMAP model has placed (images.bin starts with their count)."""
+    try:
+        with open(os.path.join(model_dir, "images.bin"), "rb") as f:
+            return int.from_bytes(f.read(8), "little")
+    except OSError:
+        return 0
+
+
+def real_size(run, colmap, model_dir, depth_dir, work):
+    """The model's real size from the depth measured with its pictures (electron/photogrammetry.js's realSize): for each
+    of COLMAP's points seen in a picture with depth, how far the camera measured it against how far it is in the model;
+    the middle of those, the far-off ones left out. -> (metres a unit, points, spread) or None."""
+    if not os.path.isdir(depth_dir) or not os.listdir(depth_dir):
+        return None
+    import json as _json
+    import struct
+    txt = os.path.join(work, "model-text")
+    os.makedirs(txt, exist_ok=True)
+    run([colmap, "model_converter", "--input_path", model_dir, "--output_path", txt, "--output_type", "TXT"], None, None, "COLMAP's model as text")
+    pts = {}
+    with open(os.path.join(txt, "points3D.txt"), encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if line and line[0] != "#":
+                p = line.split()
+                if len(p) >= 4:
+                    pts[p[0]] = (float(p[1]), float(p[2]), float(p[3]))
+    with open(os.path.join(txt, "images.txt"), encoding="utf-8", errors="replace") as f:
+        lines = [l.rstrip("\n") for l in f if l.strip() and l[0] != "#"]
+    ratios = []
+    for i in range(0, len(lines) - 1, 2):
+        h = lines[i].split()
+        if len(h) < 10:
+            continue
+        base = os.path.splitext(h[9])[0]
+        meta_file, bin_file = os.path.join(depth_dir, base + ".json"), os.path.join(depth_dir, base + ".bin")
+        if not (os.path.isfile(meta_file) and os.path.isfile(bin_file)):
+            continue
+        with open(meta_file, encoding="utf-8") as f:
+            meta = _json.load(f)
+        w, hh, cw, ch = int(meta["w"]), int(meta["h"]), float(meta["colourW"]), float(meta["colourH"])
+        with open(bin_file, "rb") as f:
+            raw = f.read()
+        if len(raw) != w * hh * 2:
+            continue
+        depth = struct.unpack("<%dH" % (w * hh), raw)
+        qw, qx, qy, qz, tx, ty, tz = (float(v) for v in h[1:8])
+        r20, r21, r22 = 2 * (qx * qz - qw * qy), 2 * (qy * qz + qw * qx), 1 - 2 * (qx * qx + qy * qy)
+        obs = lines[i + 1].split()
+        for k in range(0, len(obs) - 2, 3):
+            X = pts.get(obs[k + 2])
+            if obs[k + 2] == "-1" or not X:
+                continue
+            z = r20 * X[0] + r21 * X[1] + r22 * X[2] + tz
+            if not z > 1e-9:
+                continue
+            u, v = int(float(obs[k]) * w / cw), int(float(obs[k + 1]) * hh / ch)
+            near = [depth[y * w + x] for y in range(v - 1, v + 2) for x in range(u - 1, u + 2)
+                    if 0 <= x < w and 0 <= y < hh and 100 <= depth[y * w + x] <= 5000]
+            if len(near) < 5:
+                continue
+            near.sort()
+            ratios.append(near[len(near) // 2] / 1000.0 / z)
+    if len(ratios) < 20:
+        return None
+    ratios.sort()
+    mid = ratios[len(ratios) // 2]
+    dev = sorted(abs(r - mid) for r in ratios)
+    mad = dev[len(dev) // 2] or mid * 0.01
+    kept = [r for r in ratios if abs(r - mid) <= 3 * 1.4826 * mad]
+    best = kept[len(kept) // 2] if kept else mid
+    return best, len(kept), 1.4826 * mad / best
+
+
+def do_model(node, item, src, out_dir, work):
+    import json as _json
+    import zipfile
+    tools = model_tools(node)
+    if not tools:
+        raise RuntimeError("COLMAP and OpenMVS aren't on %s" % node.name)
+    started = time.time()
+    d = os.path.join(work, "model")
+    images, depth_dir = os.path.join(d, "images"), os.path.join(d, "depth")
+    os.makedirs(images, exist_ok=True)
+    os.makedirs(depth_dir, exist_ok=True)
+    with zipfile.ZipFile(src) as z:
+        for info in z.infolist():
+            name = os.path.basename(info.filename)
+            low = name.lower()
+            if info.is_dir() or not SAFE_NAME.match(name) or name.startswith("."):
+                continue
+            dest = images if low.endswith((".jpg", ".jpeg", ".png")) else depth_dir if low.endswith((".bin", ".json")) else None
+            if dest:
+                with z.open(info) as fin, open(os.path.join(dest, name), "wb") as fout:
+                    shutil.copyfileobj(fin, fout)
+    count = len(os.listdir(images))
+    if count < 3:
+        raise RuntimeError("a model needs at least 3 pictures (40 or more, all round, is better)")
+    _run["progress"] = 0.05
+    if node.simulate:  # (the checks' stand-in: a box as wide as there were pictures, in centimetres, its size known when depth came)
+        time.sleep(1.5)
+        n = float(count)
+        v = ["v %g %g %g" % (x, y, zz) for zz in (0, 4) for y in (0, 6) for x in (0, n)]
+        f = ["f %d %d %d" % t for t in ((1, 2, 4), (1, 4, 3), (5, 7, 8), (5, 8, 6), (1, 5, 6), (1, 6, 2), (3, 4, 8), (3, 8, 7), (1, 3, 7), (1, 7, 5), (2, 6, 8), (2, 8, 4))]
+        with open(os.path.join(out_dir, "model.obj"), "w") as fh:
+            fh.write("\n".join(v + f) + "\n")
+        depths = len([x for x in os.listdir(depth_dir) if x.endswith(".bin")])
+        meta = {"images": count, "registered": count, "seconds": int(time.time() - started), "upright": False,
+                "metresPerUnit": 0.01 if depths else None, "realPoints": 50 if depths else 0, "realSpread": 0.01 if depths else None}
+        with open(os.path.join(out_dir, "model.json"), "w", encoding="utf-8") as fh:
+            _json.dump(meta, fh)
+        return {"text": "%d of %d pictures placed" % (count, count)}
+    colmap, mvs_dir = tools
+    exe = ".exe" if os.name == "nt" else ""
+    mvs = lambda name: os.path.join(mvs_dir, name + exe)
+    threads = str(max(1, (os.cpu_count() or 2) // 2))
+    env = {"QT_QPA_PLATFORM": os.environ.get("QT_QPA_PLATFORM") or "offscreen"}
+    if os.name == "nt":  # (COLMAP's own folder for its libraries and Qt plugins, as its COLMAP.bat sets them)
+        env["PATH"] = os.path.dirname(colmap) + os.pathsep + os.environ.get("PATH", "")
+        plugins = os.path.join(os.path.dirname(os.path.dirname(colmap)), "plugins")
+        if os.path.isdir(plugins):
+            env["QT_PLUGIN_PATH"] = plugins
+    log = open(os.path.join(work, "build.log"), "a", encoding="utf-8", errors="replace")
+
+    def run(cmd, cwd, on_line, what):
+        if _run["stop"]:
+            raise RuntimeError("stopped")
+        log.write("\n$ %s\n" % " ".join(cmd))
+        proc = launch(node, cmd, high_for(node, item), cwd=cwd or d, env=env)
+
+        def line(l):
+            log.write(l + "\n")
+            if on_line:
+                on_line(l)
+        code, tail = run_logged(proc, line)
+        if _run["stop"]:
+            raise RuntimeError("stopped")
+        if code != 0:
+            raise RuntimeError("%s stopped (code %s): %s" % (what, code, " / ".join(t for t in tail[-3:] if t.strip())[:300]))
+        return "\n".join(tail)
+
+    try:
+        db, sparse, dense = os.path.join(d, "database.db"), os.path.join(d, "sparse"), os.path.join(d, "dense")
+        # (COLMAP 4's option names, or COLMAP 3's: a Linux's own may be older)
+        _, out, err = node.run([colmap, "feature_extractor", "-h"], 60, env=dict(os.environ, **env))
+        v4 = "FeatureExtraction.use_gpu" in (out or "") + (err or "")
+        fe = "FeatureExtraction" if v4 else "SiftExtraction"
+        fm = "FeatureMatching" if v4 else "SiftMatching"
+        seen = [0]
+
+        def features(l):
+            if re.search(r"Processed file|Processing file|Image #?\d+", l, re.I):
+                seen[0] += 1
+                _run["progress"] = 0.05 + 0.13 * min(1.0, seen[0] / count)
+        run([colmap, "feature_extractor", "--database_path", db, "--image_path", images, "--ImageReader.single_camera", "1",
+             "--ImageReader.camera_model", "SIMPLE_RADIAL", "--%s.use_gpu" % fe, "0", "--%s.num_threads" % fe, threads,
+             "--%s.max_image_size" % fe, str(MODEL_SIZE)], d, features, "COLMAP's features")
+        matcher = ["exhaustive_matcher"] if count <= 200 else ["sequential_matcher", "--SequentialMatching.overlap", "20"]
+
+        def matching(l):
+            m = re.search(r"\[(\d+)/(\d+)", l)
+            if m:
+                _run["progress"] = 0.18 + 0.17 * int(m.group(1)) / max(1, int(m.group(2)))
+        run([colmap] + matcher + ["--database_path", db, "--%s.use_gpu" % fm, "0", "--%s.num_threads" % fm, threads], d, matching, "COLMAP's matching")
+        _run["progress"] = 0.36
+        os.makedirs(sparse, exist_ok=True)
+
+        def best():
+            pick = None
+            for name in os.listdir(sparse) if os.path.isdir(sparse) else []:
+                n = placed(os.path.join(sparse, name))
+                if n and (not pick or n > pick[1]):
+                    pick = (os.path.join(sparse, name), n)
+            return pick
+        model = None
+        if v4:
+            try:
+                run([colmap, "global_mapper", "--database_path", db, "--image_path", images, "--output_path", sparse, "--GlobalMapper.num_threads", threads], d, None, "COLMAP's mapper")
+            except RuntimeError:
+                if _run["stop"]:
+                    raise
+            model = best()
+        if not model or model[1] < count * 0.5:
+            shutil.rmtree(sparse, ignore_errors=True)
+            os.makedirs(sparse, exist_ok=True)
+            run([colmap, "mapper", "--database_path", db, "--image_path", images, "--output_path", sparse, "--Mapper.num_threads", threads], d, None, "COLMAP's mapper")
+            model = best()
+        if not model or model[1] < 3:
+            raise RuntimeError("COLMAP couldn't work out where the pictures were taken: film the object all round, slowly, in sharp focus")
+        _run["progress"] = 0.45
+        aligned = os.path.join(d, "aligned")
+        os.makedirs(aligned, exist_ok=True)
+        try:
+            run([colmap, "model_orientation_aligner", "--image_path", images, "--input_path", model[0], "--output_path", aligned, "--method", "IMAGE-ORIENTATION"], d, None, "COLMAP's upright")
+            upright = placed(aligned) > 0
+        except RuntimeError:
+            if _run["stop"]:
+                raise
+            upright = False
+        use = aligned if upright else model[0]
+        try:
+            real = real_size(run, colmap, use, depth_dir, d)
+        except Exception:
+            real = None
+        run([colmap, "image_undistorter", "--image_path", images, "--input_path", use, "--output_path", dense, "--output_type", "COLMAP",
+             "--max_image_size", str(MODEL_SIZE)], d, None, "COLMAP's undistorter")
+        P = ["--process-priority", "0", "--max-threads", threads, "-w", dense]
+        _run["progress"] = 0.5
+        run([mvs("InterfaceCOLMAP"), "-i", dense, "-o", os.path.join(dense, "scene.mvs"), "--image-folder", os.path.join(dense, "images")] + P, dense, None, "OpenMVS's scene")
+
+        def maps(l):
+            n = len([x for x in os.listdir(dense) if re.match(r"depth\d+\.dmap$", x, re.I)])
+            _run["progress"] = 0.5 + 0.25 * min(1.0, n / max(1, model[1]))
+        run([mvs("DensifyPointCloud"), "-i", "scene.mvs", "-o", "scene_dense.mvs", "--resolution-level", "1", "--number-views", "4", "--iters", "2", "--geometric-iters", "1"] + P,
+            dense, maps, "OpenMVS's dense points")
+        _run["progress"] = 0.75
+        run([mvs("ReconstructMesh"), "-i", "scene_dense.mvs", "-o", "scene_mesh.ply", "--target-face-num", str(MODEL_FACES)] + P, dense, None, "OpenMVS's mesh")
+        _run["progress"] = 0.88
+        run([mvs("TextureMesh"), "-i", "scene_dense.mvs", "-m", "scene_mesh.ply", "-o", "model.obj", "--export-type", "obj", "--max-texture-size", "4096"] + P,
+            dense, None, "OpenMVS's texture")
+        made = [n for n in os.listdir(dense) if re.match(r"model[^/\\]*\.(obj|mtl|png|jpe?g)$", n, re.I)]
+        if not any(n.lower().endswith(".obj") for n in made):
+            raise RuntimeError("OpenMVS didn't write the model")
+        for n in made:
+            shutil.copyfile(os.path.join(dense, n), os.path.join(out_dir, n))
+        meta = {"images": count, "registered": model[1], "seconds": int(time.time() - started), "upright": upright,
+                "metresPerUnit": real[0] if real else None, "realPoints": real[1] if real else 0, "realSpread": real[2] if real else None}
+        with open(os.path.join(out_dir, "model.json"), "w", encoding="utf-8") as fh:
+            _json.dump(meta, fh)
+        return {"text": "%d of %d pictures placed%s" % (model[1], count, ", its real size measured" if real else "")}
+    finally:
+        log.close()
+
+
 def do_animals(node, item, src, out_dir, home, work):
     py = tools_python(node)
     if not py:
@@ -1804,6 +2104,8 @@ def work(node, item, home):
             summary = do_playable(node, item, src, out_dir)
         elif item["kind"] == "command":
             summary = do_command(node, item, src, out_dir, w)
+        elif item["kind"] == "model":
+            summary = do_model(node, item, src, out_dir, w)
         else:
             summary = do_animals(node, item, src, out_dir, home, w)
         if _run["stop"]:
@@ -1841,7 +2143,7 @@ def start(node):
 
 def status(node):
     out = {"home": is_home(node), "tools": bool(tools_python(node)), "taking": bool(node.setting("jobs", "take")), "passwordSet": _pw["set"],
-           "runs": not WINDOWS or wsl_ready(node)}
+           "runs": not WINDOWS or wsl_ready(node), "photogrammetry": bool(model_tools(node))}  # (it builds 3D models: kind "model")
     it = _run["item"]
     if it:
         out["working"] = {"job": it["job"], "title": it["title"], "file": it["name"], "progress": round(_run["progress"], 3),

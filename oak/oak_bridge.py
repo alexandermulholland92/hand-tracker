@@ -64,7 +64,8 @@ clock), "w", "h", "fps", "hands": [{"lm": [[x, y, z]] (0-1 of the
 picture, z in picture widths, like MediaPipe), "world": [[x, y, z]] (metres), "label":
 "Left"/"Right", "anatomical": true when that's the person's own side (always, on the
 camera) rather than MediaPipe's mirrored convention, "score", "lm_score", "xyz": [x, y, z] mm from the
-camera (x right, y down, z forward) or null, "gesture"}]}, and with --detect "objects": [{"label",
+camera (x right, y down, z forward) or null (the wrist's), "tip": the index fingertip's, measured at it, or null,
+"gesture"}]}, and with --detect "objects": [{"label",
 "score", "box": [x0, y0, x1, y1] (0-1 of the picture), "xyz": [x, y, z] mm or absent}], with
 --motion "grey": {"w": 64, "h": 36, "data": base64 of a byte a pixel, rows top to bottom} when
 the camera made a new one. With --h264, also {"h264": {"u" (when the camera took that picture, as
@@ -213,6 +214,85 @@ def view_picture(view, colour, depth):
     return out
 
 
+# Depth pictures on request (3D Models, 2026-12-01: the OAK's depth for a model's real size, scanning with depth, and
+# lining a model up by itself): with --depth-frames, the app writes "depth <widest>" on the helper's stdin; the
+# camera's next depth picture, lined up with the colour picture, comes back as {"depthframe": {"w", "h", "fx", "fy",
+# "cx", "cy" (the colour camera's focal lengths and middle, in the depth picture's pixels), "u", "unit": "mm",
+# "zlib": true}} with its depths (16 bits each, little-endian, rows top to bottom, 0 where it's not known; zlib-packed),
+# then the colour picture taken with it as {"depthcolour": {"w", "h", "u"}} with its JPEG. Asked of a camera not
+# measuring depth: {"depthframe": {"error"}}. On the camera, a Script node passes on the next depth picture only when
+# asked (nothing else is sent). An OAK-D Pro's dot projector is on while they're asked for (stream's dots).
+DEPTH_ON_REQUEST = """
+while True:
+    node.io["req"].get()
+    node.io["out"].send(node.io["depth"].get())
+"""
+depth_asked = []  # (the widest picture each request wants, in the order asked)
+
+
+def read_commands():
+    """The app's requests on stdin, a line each ("depth 640")."""
+    for line in sys.stdin:
+        parts = line.split()
+        if parts and parts[0] == "depth":
+            try:
+                depth_asked.append(max(32, min(4096, int(parts[1]))) if len(parts) > 1 else 640)
+            except ValueError:
+                depth_asked.append(640)
+
+
+def depth_message(depth, widest, zoom, intrinsics, u):
+    """A depth picture (16-bit mm, the camera's whole; zoomed, its middle part, as the colour picture's) made at most
+    widest across (every k-th depth: none blurred into another), with the colour camera's focal lengths and middle for
+    it. -> (header, zlib-packed depths)."""
+    import zlib
+
+    import numpy as np
+
+    dh, dw = depth.shape[:2]
+    x0 = y0 = 0
+    cw, ch = dw, dh
+    if zoom and zoom > 1.001:
+        cw, ch = max(1, int(round(dw / zoom))), max(1, int(round(dh / zoom)))
+        x0, y0 = (dw - cw) // 2, (dh - ch) // 2
+    k = max(1, math.ceil(cw / max(1, widest)))
+    small = np.ascontiguousarray(depth[y0:y0 + ch:k, x0:x0 + cw:k]).astype("<u2")
+    fx, fy, cx, cy = intrinsics(dw, dh)
+    head = {"w": int(small.shape[1]), "h": int(small.shape[0]), "fx": round(fx / k, 3), "fy": round(fy / k, 3),
+            "cx": round((cx - x0) / k, 3), "cy": round((cy - y0) / k, 3), "u": u, "unit": "mm", "zlib": True}
+    return {"depthframe": head}, zlib.compress(small.tobytes(), 1)
+
+
+# The simulator's scene, as its depth: a 10 cm box (mm; turned 20° about the up axis) in front of a wall 900 mm away
+SIM_BOX = {"centre": (40.0, 30.0, 650.0), "size": 100.0, "turn": 20.0, "wall": 900.0}
+
+
+def simulated_depth(w, h):
+    """The simulator's depth picture (16-bit mm), as a depth camera lined up with its colour picture would see
+    SIM_BOX (its focal length 0.8 of its width, its middle the picture's)."""
+    import numpy as np
+
+    f = 0.8 * w
+    dx, dy = np.meshgrid((np.arange(w) - w / 2) / f, (np.arange(h) - h / 2) / f)
+    dz = np.ones_like(dx)
+    depth = np.full((h, w), SIM_BOX["wall"])
+    c = SIM_BOX["centre"]
+    half = SIM_BOX["size"] / 2
+    a = math.radians(SIM_BOX["turn"])
+    ca, sa = math.cos(a), math.sin(a)
+    # (rays from the camera, in the box's own axes: R^T (t d - c), R a turn by a about y)
+    o = (ca * -c[0] - sa * -c[2], -c[1], sa * -c[0] + ca * -c[2])
+    d = (ca * dx - sa * dz, dy, sa * dx + ca * dz)
+    tmin, tmax = np.full_like(dx, -np.inf), np.full_like(dx, np.inf)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for ok, dk in zip(o, d):
+            t1, t2 = (-half - ok) / dk, (half - ok) / dk
+            tmin, tmax = np.maximum(tmin, np.minimum(t1, t2)), np.minimum(tmax, np.maximum(t1, t2))
+    hit = (tmax >= tmin) & (tmin > 0)
+    depth[hit] = tmin[hit]  # (z = t, the rays' z being 1)
+    return np.round(depth).astype(np.uint16)
+
+
 def depth_picture(disparity, max_disparity, w, h, zoom=1.0):
     """The depth picture as a colour picture the size of the colour one: near is red, far is
     blue, unknown (too near, too far, or seen by one camera only) is black. Zoomed (zoom_geometry),
@@ -245,6 +325,9 @@ def depth_picture(disparity, max_disparity, w, h, zoom=1.0):
 NIGHT_SIZE = (1280, 720)
 NIGHT_FLOOD = 0.5
 IR_DOTS = 0.5
+# Depth pictures asked for with the dots on (stream's dots): asked this long after they're turned on (their pictures
+# through the camera's depth), and off again this long after the last
+DOTS_SETTLE_S, DOTS_HOLD_S = 0.25, 3.0
 DARK_ISO = 1500
 LIGHT_AT = 36000
 NIGHT_AFTER_S, DAY_AFTER_S = 8, 20
@@ -256,6 +339,14 @@ def has_infrared(device):
         return bool(device.getIrDrivers())
     except Exception:
         return False
+
+
+def set_dots(device, level):
+    """The dot projector at level (0 off, to 1), for depth pictures asked for (stream's dots)."""
+    try:
+        device.setIrLaserDotProjectorIntensity(level)
+    except Exception as err:
+        print(f"Infrared dots: {err}", file=sys.stderr)
 
 
 def set_infrared(device, night, dots):
@@ -467,6 +558,21 @@ def add_extras(dai, pipeline, cam, stereo, extras, tracker):
     if extras.get("picture") in DEPTH_VIEWS and stereo is not None:
         tracker.max_disparity = stereo.initialConfig.getMaxDisparity()
         out("pic_out", stereo.disparity)
+    if extras.get("depthframes") and stereo is not None:
+        # Depth pictures on request (DEPTH_ON_REQUEST): the next one let through when the app asks.
+        req = pipeline.create(dai.node.XLinkIn)
+        req.setStreamName("depth_req")
+        gate = pipeline.create(dai.node.Script)
+        gate.setScript(DEPTH_ON_REQUEST)
+        gate.inputs["depth"].setBlocking(False)
+        gate.inputs["depth"].setQueueSize(1)
+        gate.inputs["req"].setBlocking(False)
+        gate.inputs["req"].setQueueSize(2)
+        stereo.depth.link(gate.inputs["depth"])
+        req.out.link(gate.inputs["req"])
+        out("depthframe_out", gate.outputs["out"])
+        # (lined up with the colour camera, or night vision's / a black-and-white view's camera: its calibration's)
+        tracker.depth_socket = getattr(cam, "socket", None) if isinstance(cam, NightCamera) else None
     if extras.get("imu"):
         # Every reading kept (a few to a message), unlike the pictures, of which only the last is.
         imu = pipeline.create(dai.node.IMU)
@@ -684,13 +790,14 @@ def simulate(args):
     w, h = 1152, 648
     base = [(0, 0), (-.04, -.03), (-.08, -.07), (-.11, -.10), (-.13, -.13), (-.035, -.12), (-.04, -.17), (-.043, -.20), (-.045, -.23),
             (0, -.125), (0, -.18), (0, -.215), (0, -.245), (.03, -.115), (.035, -.165), (.038, -.195), (.04, -.22), (.055, -.10), (.065, -.135), (.07, -.16), (.075, -.18)]
-    status("running", camera="Simulated OAK camera", width=w, height=h, depth=True, depthCameras=True, detect=bool(args.detect), picture=args.picture, motion=bool(args.motion),
+    status("running", camera="Simulated OAK camera", width=w, height=h, depth=True, depthCameras=True, depthFrames=bool(args.depth_frames), detect=bool(args.detect), picture=args.picture, motion=bool(args.motion),
            hands=not args.no_hands, night=False, infrared=False, zoom=round(max(1.0, min(4.0, float(args.zoom or 1.0))), 2),
            warning="This camera has no infrared light, so it can't use night vision." if args.night == "on" else None)
     t0 = time.time()
     frame = np.zeros((h, w, 3), dtype=np.uint8)
     frame[:, :] = (60, 45, 30)
     n = 0
+    sim = {}
     while True:
         t = time.time() - t0
         cx, cy = 0.5 + 0.2 * math.sin(t), 0.7
@@ -728,8 +835,18 @@ def simulate(args):
         # The synthetic hand is a right hand as MediaPipe labels it for a camera facing you
         # (in the picture either way: with --no-hands it isn't looked for).
         if not args.no_hands:
-            header["hands"] = [{"lm": lm, "world": world, "label": "Left", "anatomical": False, "score": 0.97, "lm_score": 0.95, "xyz": [120.0, -40.0, 850.0], "gesture": "FIVE"}]
+            # (its index fingertip measured where the hand's shape puts it, 5 mm nearer: what a depth camera sees)
+            tip = [round(120.0 + (world[8][0] - world[0][0]) * 1000), round(-40.0 + (world[8][1] - world[0][1]) * 1000), round(850.0 + (world[8][2] - world[0][2]) * 1000 - 5)]
+            header["hands"] = [{"lm": lm, "world": world, "label": "Left", "anatomical": False, "score": 0.97, "lm_score": 0.95, "xyz": [120.0, -40.0, 850.0], "tip": tip, "gesture": "FIVE"}]
         send(header, jpeg)
+        # Depth pictures on request: SIM_BOX's, with the picture of the moment (simulated_depth)
+        while args.depth_frames and depth_asked:
+            widest = depth_asked.pop(0)
+            if "sim_depth" not in sim:
+                sim["sim_depth"] = simulated_depth(w, h)
+            head, data = depth_message(sim["sim_depth"], widest, 1.0, lambda dw, dh: (0.8 * dw, 0.8 * dw, dw / 2, dh / 2), round(time.time() * 1000, 1))
+            send(head, data)
+            send({"depthcolour": {"w": w, "h": h, "u": head["depthframe"]["u"]}}, jpeg)
         n += 1
         time.sleep(1 / 30)
         if args.frames and n >= args.frames:
@@ -881,7 +998,7 @@ def run(args):
         except (OSError, ValueError, KeyError):
             warnings.append("The object finder's kinds aren't beside its model, so objects aren't found.")
             detect = None
-    extras = {"detect": detect, "picture": args.picture, "motion": args.motion, "imu": False, "h264": args.h264}
+    extras = {"detect": detect, "picture": args.picture, "motion": args.motion, "imu": False, "h264": args.h264, "depthframes": args.depth_frames}
 
     import depthai as dai
 
@@ -1006,11 +1123,62 @@ def run(args):
         view = extras.get("picture")
         depth_now = None  # (blend, side: the last depth picture)
         chip, chip_at = None, 0.0
+        depth_pending = None  # (a depth picture asked of the camera: the widest wanted)
+        calib = {}
+        # Depth pictures taken with the infrared dot projector on (an OAK-D Pro's) while they're being asked for: they
+        # give the depth cameras something to match on plain or dim surfaces (pi's OAK-D Pro W, a dim room: 95-96% of
+        # the depth picture known with its dots, 27-32% without). Only with the colour picture (the colour camera
+        # doesn't see the dots; night vision's and a black-and-white view's camera do), off again DOTS_HOLD_S after the
+        # last request, and left alone when its dots are on anyway.
+        dots = {"can": bool(infrared) and not night and not args.ir_dots and view not in MONO_VIEWS, "on": False, "since": 0.0, "until": 0.0}
+
+        def intrinsics(dw, dh):
+            """The colour camera's (or night vision's camera's) focal lengths and middle, for a dw x dh picture."""
+            if (dw, dh) not in calib:
+                try:
+                    socket = getattr(tracker, "depth_socket", None) or getattr(dai.CameraBoardSocket, "CAM_A", None) or dai.CameraBoardSocket.RGB
+                    k = tracker.device.readCalibration().getCameraIntrinsics(socket, dw, dh)
+                    calib[(dw, dh)] = (float(k[0][0]), float(k[1][1]), float(k[0][2]), float(k[1][2]))
+                except Exception:
+                    calib[(dw, dh)] = (dw * 0.8, dw * 0.8, dw / 2, dh / 2)
+            return calib[(dw, dh)]
+
         while True:
             frame, hands, _ = tracker.next_frame()
             if frame is None:
                 break
             h, w = tracker.img_h, tracker.img_w
+            if "depthframe_out" in queues:
+                now = time.time()
+                if depth_asked and dots["can"] and not dots["on"]:
+                    set_dots(tracker.device, IR_DOTS)
+                    dots.update(on=True, since=now)
+                # (asked once the dots are in the depth cameras' pictures, and through the camera's depth to its end)
+                if depth_asked and depth_pending is None and (not dots["on"] or now - dots["since"] >= DOTS_SETTLE_S):
+                    try:
+                        tracker.device.getInputQueue("depth_req").send(dai.Buffer())
+                        depth_pending = depth_asked.pop(0)
+                        dots["until"] = now + DOTS_HOLD_S
+                    except Exception as err:
+                        depth_asked.clear()
+                        send({"depthframe": {"error": f"The camera didn't take the request ({err})."}})
+                if dots["on"] and depth_pending is None and not depth_asked and now > dots["until"]:
+                    set_dots(tracker.device, 0.0)
+                    dots["on"] = False
+                if depth_pending is not None:
+                    got = queues["depthframe_out"].tryGet()
+                    if got is not None:
+                        try:
+                            u = round((time.time() - (dai.Clock.now() - got.getTimestamp()).total_seconds()) * 1000, 1)
+                        except Exception:
+                            u = round(time.time() * 1000, 1)
+                        head, data = depth_message(got.getFrame(), depth_pending, getattr(tracker, "zoom", 1.0), intrinsics, u)
+                        send(head, data)
+                        send({"depthcolour": {"w": w, "h": h, "u": u}}, tracker.jpeg if mjpeg and getattr(tracker, "jpeg", None) else encode(frame))
+                        depth_pending = None
+            elif depth_asked:
+                depth_asked.clear()
+                send({"depthframe": {"error": "This camera isn't measuring depth: turn its depth on (an OAK-D)."}})
             if "h264_out" in queues:
                 # Every encoded picture the camera made since the last frame, in order (each its own
                 # message; when its picture was taken, as a frame's "u").
@@ -1061,10 +1229,14 @@ def run(args):
                 # OAK-D Pro W: a right hand held up reads > 0.5), unlike MediaPipe's in a
                 # browser, which assumes a mirrored picture; the body model's is too.
                 anatomical = True
-                xyz = None
+                xyz = tip = None
                 if depth and getattr(hand, "xyz", None) is not None:
-                    x, y, z = [float(v) for v in hand.xyz]
+                    got = [float(v) for v in hand.xyz]
+                    x, y, z = got[:3]
                     xyz = [x, -y, z] if z > 0 else None  # depthai's y points up
+                    # (the index fingertip's own place, measured at it by the manager script: xyz's 4th to 6th numbers)
+                    if len(got) >= 6 and got[5] > 0:
+                        tip = [round(got[3]), round(-got[4]), round(got[5])]
                 out.append({
                     "lm": [[float(lm[i][0]) / w, float(lm[i][1]) / h, float(zs[i])] for i in range(21)],
                     "world": world.astype(float).round(5).tolist(),
@@ -1073,6 +1245,7 @@ def run(args):
                     "score": round(max(hd, 1 - hd), 3),
                     "lm_score": round(float(hand.lm_score), 3),
                     "xyz": xyz,
+                    "tip": tip,
                     "gesture": getattr(hand, "gesture", None),
                 })
             frames += 1
@@ -1183,6 +1356,13 @@ def run(args):
                 except Exception:
                     pass
             text = str(err)
+            if extras.get("depthframes"):
+                # Depth pictures on request wouldn't start with the rest: started again without them (asked, they say so).
+                extras["depthframes"] = False
+                warnings.append("Its depth pictures for 3D models couldn't run alongside the rest on this camera.")
+                status("starting", message="Starting the OAK camera again without depth pictures for 3D models…")
+                time.sleep(2)  # until the camera is let go
+                continue
             if extras.get("imu"):
                 # The motion sensor wouldn't start with the rest: started again without it.
                 extras["imu"] = False
@@ -1246,7 +1426,7 @@ def run(args):
         status("running", camera=getattr(getattr(tracker, "device", None), "getDeviceName", lambda: "OAK camera")(), width=tracker.img_w, height=tracker.img_h,
                depth=bool(getattr(tracker, "xyz", False) or getattr(tracker, "has_depth", False)), depthCameras=stereo, id=device.getMxId(), usb=usb, jpeg="camera" if mjpeg else "computer",
                detect="det_out" in streams, picture=view, motion="motion_out" in streams or getattr(tracker, "host_motion", False), imu="imu_out" in streams, imuToCamera=imu_to_camera(device) if "imu_out" in streams else None, hands=hands,
-               h264="h264_out" in streams, zoom=round(getattr(tracker, "zoom", 1.0), 2),
+               h264="h264_out" in streams, zoom=round(getattr(tracker, "zoom", 1.0), 2), depthFrames="depthframe_out" in streams,
                night=night, infrared=infrared, warning=" ".join(dict.fromkeys(warnings)) or None)
         change = None
         try:
@@ -1313,6 +1493,7 @@ def main():
     ap.add_argument("--imu", action="store_true", help="its motion sensor's readings too (accelerometer, gyroscope)")
     ap.add_argument("--no-hands", action="store_true", help="no hand tracking: only the picture and what else is asked for (Sentry mode)")
     ap.add_argument("--h264", action="store_true", help="the colour picture as H.264 too, from the camera's encoder (remote recording's full screen)")
+    ap.add_argument("--depth-frames", action="store_true", help="depth pictures on request (\"depth <widest>\" on stdin): 3D models' real size, scanning, lining up")
     ap.add_argument("--night", choices=["auto", "on", "off"], default="off", help="night vision by the camera's infrared light (OAK-D Pro)")
     ap.add_argument("--ir-dots", action="store_true", help="the infrared dot projector on, day or night (better depth; dots on the black-and-white pictures)")
     ap.add_argument("--zoom", type=float, default=1.0, help="zoomed into the middle of its picture, on the camera: 1 to 4 (zoom_geometry)")
@@ -1321,6 +1502,8 @@ def main():
     ap.add_argument("--simulate", action="store_true")
     ap.add_argument("--frames", type=int, default=0, help="simulate: stop after this many frames")
     args = ap.parse_args()
+    if args.depth_frames:
+        threading.Thread(target=read_commands, daemon=True).start()
     try:
         if args.check:
             check()

@@ -1,0 +1,532 @@
+/**
+ * photogrammetry.js — a 3D model built from photos (a video's pictures, a live camera's, or pictures sent from a phone or
+ * the website) on this computer, with COLMAP (where each picture was taken) and OpenMVS (dense points, a mesh, its
+ * texture), as a GLB (the user, 2026-12-01: "can you update the app to take photogrammetry data to use as a 3d render?",
+ * built "this PC, via Cluster" and on Linux too).
+ *
+ * The tools: their own builds (no CUDA: any computer), found where they're kept (the app's data folder, where "Get the
+ * tools" puts them; ~/Photogrammetry; HAND_TRACKER_PHOTOGRAMMETRY) or on the PATH (Linux: COLMAP from apt). Get the
+ * tools downloads them from their GitHub releases, each checked against the checksum GitHub publishes: Windows (x64)
+ * COLMAP 4.2.1 and OpenMVS 2.4.0, a Mac (Apple silicon) both, Linux (x64) OpenMVS (COLMAP is the system's: apt).
+ *
+ * Each build in a folder of its own (the pictures, COLMAP's database and models, OpenMVS's scene), deleted after; its
+ * programs at normal priority on half the processor's threads, so the computer stays usable.
+ *
+ *   const pg = new Photogrammetry({ dataDir })
+ *   pg.tools()                        -> { colmap, openmvs, ready, why }
+ *   await pg.getTools(onProgress)     -> tools()                     onProgress({ stage, progress, message })
+ *   const id = pg.start()                                            a new build: its folder
+ *   await pg.addImage(id, name, bytes)                               one picture (JPEG or PNG)
+ *   await pg.build(id, onProgress, { engine })  -> { files, images, registered, seconds, upright, metresPerUnit, ... }
+ *        engine "apple": Apple's Object Capture instead, on a Mac (objectcapture-helper-mac: RealityKit's
+ *        PhotogrammetrySession, macOS 12 and later; tools().apple says whether this Mac can)
+ *   pg.cancel(id)
+ */
+
+const { spawn, execFileSync } = require("child_process");
+const crypto = require("crypto");
+const fs = require("fs");
+const https = require("https");
+const os = require("os");
+const path = require("path");
+
+const TOOLS = {
+  win32: [
+    { name: "colmap-4.2.1", url: "https://github.com/colmap/colmap/releases/download/4.2.1/colmap-x64-windows-nocuda.zip",
+      sha256: "c493d88cb4a43f21afba42cb55bf786e5434a0420e73db0ba1454c5d8b3686ae", size: 127731595 },
+    { name: "openmvs-2.4.0", url: "https://github.com/cdcseacave/openMVS/releases/download/v2.4.0/OpenMVS_Windows_x64.zip",
+      sha256: "0c31660c15c9ebc4c106873cf67564d9570d404aef7a6403451da1b6178b2167", size: 22363227 },
+  ],
+  darwin: [
+    { name: "colmap-4.2.1", url: "https://github.com/colmap/colmap/releases/download/4.2.1/colmap-arm64-macos.zip",
+      sha256: "1fe9d65bddd61e0598f3087641cb14c4d4d4c74529e9f58911e8a5238a140a04", size: 83073913, arch: "arm64" },
+    { name: "openmvs-2.4.0", url: "https://github.com/cdcseacave/openMVS/releases/download/v2.4.0/OpenMVS_macOS_arm64.zip",
+      sha256: "3d4c616c97031b1ab6e2eecb0ddd5614fb99513c0782a32c9350602faf38799b", size: 68347008, arch: "arm64" },
+  ],
+  linux: [
+    { name: "openmvs-2.4.0", url: "https://github.com/cdcseacave/openMVS/releases/download/v2.4.0/OpenMVS_Ubuntu_x64.zip",
+      sha256: "7104ae1ddd6ca38fbca9e0e4a70b20af59e21e0b497eb7181c864fbf38ca8d00", size: 165398013, arch: "x64" },
+  ],
+};
+const EXE = process.platform === "win32" ? ".exe" : "";
+// Apple's Object Capture on a Mac (scripts/build-mac-helper.js builds it; outside app.asar, as programs must be)
+const APPLE_HELPER = path.join(__dirname, "objectcapture-helper-mac").replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+const MAX_SIZE = 1600; // (pictures used up to this big: enough for a small object, and quick)
+
+// A file named so under dir (a few folders deep), or null.
+function find(dir, name, depth = 5) {
+  if (depth < 0) return null;
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const e of entries) if (e.isFile() && e.name.toLowerCase() === name.toLowerCase()) return path.join(dir, e.name);
+  for (const e of entries) {
+    if (!e.isDirectory() || /^(plugins|lib|share|doc|include|__MACOSX)$/i.test(e.name)) continue;
+    const got = find(path.join(dir, e.name), name, depth - 1);
+    if (got) return got;
+  }
+  return null;
+}
+
+function onPath(name) {
+  try {
+    const out = execFileSync(process.platform === "win32" ? "where" : "which", [name], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return out.split(/\r?\n/).find(Boolean) || null;
+  } catch {
+    return null;
+  }
+}
+
+function download(url, file, size, onProgress) {
+  return new Promise((resolve, reject) => {
+    const get = (u, hops) => {
+      https.get(u, { headers: { "User-Agent": "HandTracker" } }, (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && hops < 6) {
+          res.resume();
+          return get(new URL(res.headers.location, u).href, hops + 1);
+        }
+        if (res.statusCode !== 200) {
+          res.resume();
+          return reject(new Error(`${path.basename(url)}: HTTP ${res.statusCode}`));
+        }
+        const out = fs.createWriteStream(file);
+        let got = 0;
+        res.on("data", (d) => {
+          got += d.length;
+          if (onProgress) onProgress(Math.min(1, got / (size || Number(res.headers["content-length"]) || 1)));
+        });
+        res.pipe(out);
+        out.on("finish", () => out.close(() => resolve(got)));
+        out.on("error", reject);
+        res.on("error", reject);
+      }).on("error", reject);
+    };
+    get(url, 0);
+  });
+}
+
+function sha256(file) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash("sha256");
+    fs.createReadStream(file).on("data", (d) => h.update(d)).on("end", () => resolve(h.digest("hex"))).on("error", reject);
+  });
+}
+
+// A zip unpacked into dir: Windows' own tar (bsdtar reads zips), elsewhere unzip.
+function unzip(file, dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  if (process.platform === "win32") {
+    execFileSync(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"), ["-xf", file, "-C", dir], { stdio: "ignore" });
+  } else {
+    execFileSync("unzip", ["-q", "-o", file, "-d", dir], { stdio: "ignore" });
+  }
+}
+
+// How many pictures a COLMAP model has placed (images.bin starts with their count).
+function registered(modelDir) {
+  try {
+    const fd = fs.openSync(path.join(modelDir, "images.bin"), "r");
+    const b = Buffer.alloc(8);
+    fs.readSync(fd, b, 0, 8, 0);
+    fs.closeSync(fd);
+    return Number(b.readBigUInt64LE(0));
+  } catch {
+    return 0;
+  }
+}
+
+const MAX_FACES = 200000; // (a built model's mesh: at most this many triangles)
+
+class Photogrammetry {
+  constructor({ dataDir, threads } = {}) {
+    this.root = path.join(dataDir || os.tmpdir(), "photogrammetry");
+    this.threads = threads || Math.max(1, Math.floor(os.cpus().length / 2));
+    this.jobs = new Map();
+  }
+
+  places() {
+    return [process.env.HAND_TRACKER_PHOTOGRAMMETRY, this.root, path.join(os.homedir(), "Photogrammetry")].filter(Boolean);
+  }
+
+  tools() {
+    let colmap = null, openmvs = null;
+    for (const dir of this.places()) {
+      colmap = colmap || find(dir, `colmap${EXE}`);
+      const iface = openmvs ? null : find(dir, `InterfaceCOLMAP${EXE}`);
+      if (iface) openmvs = path.dirname(iface);
+    }
+    colmap = colmap || onPath("colmap");
+    if (!openmvs) {
+      const iface = onPath("InterfaceCOLMAP") || ["/usr/local/bin/OpenMVS/InterfaceCOLMAP", "/usr/bin/OpenMVS/InterfaceCOLMAP"].find((p) => fs.existsSync(p));
+      if (iface) openmvs = path.dirname(iface);
+    }
+    const ready = !!(colmap && openmvs);
+    const can = (TOOLS[process.platform] || []).filter((t) => !t.arch || t.arch === process.arch);
+    const why = ready ? "" : !can.length ? "COLMAP and OpenMVS have no ready-made builds for this computer"
+      : process.platform === "linux" && !colmap ? "COLMAP isn't installed (sudo apt install colmap)" : "COLMAP and OpenMVS aren't on this computer yet";
+    return { colmap, openmvs, ready, why, canGet: can.length > 0 && !(process.platform === "linux" && !colmap && openmvs), apple: this.appleReady() };
+  }
+
+  // Whether this Mac can run Apple's Object Capture (its helper asked once).
+  appleReady() {
+    if (process.platform !== "darwin") return false;
+    if (this.apple === undefined) {
+      try {
+        this.apple = fs.existsSync(APPLE_HELPER) && JSON.parse(execFileSync(APPLE_HELPER, ["--check"], { encoding: "utf8", timeout: 20000 }).trim().split("\n").pop()).ok === true;
+      } catch {
+        this.apple = false;
+      }
+    }
+    return this.apple;
+  }
+
+  // Apple's Object Capture: the model from the pictures, as OBJ with its MTL and pictures (its size not known).
+  async buildApple(j, onProgress) {
+    const t0 = Date.now();
+    const out = path.join(j.dir, "apple");
+    let why = "";
+    onProgress({ stage: "apple", progress: 0.02, message: `Apple's Object Capture: making the model from ${j.images} pictures…` });
+    await this.run(j, APPLE_HELPER, [path.join(j.dir, "images"), out, "medium"], j.dir, (line) => {
+      try {
+        const m = JSON.parse(line);
+        if (typeof m.progress === "number") onProgress({ stage: "apple", progress: 0.02 + 0.95 * m.progress, message: `Apple's Object Capture: ${Math.round(m.progress * 100)}%` });
+        if (m.error) why = m.error;
+      } catch {}
+    }).catch((e) => {
+      throw new Error(why ? `Object Capture couldn't make it: ${why}` : e.message);
+    });
+    const files = fs.existsSync(out) ? fs.readdirSync(out).filter((n) => /\.(obj|mtl|png|jpe?g)$/i.test(n)) : [];
+    if (!files.some((n) => /\.obj$/i.test(n))) throw new Error("Object Capture didn't write the model.");
+    const parts = await Promise.all(files.map(async (n) => ({ name: n, data: await fs.promises.readFile(path.join(out, n)) })));
+    onProgress({ stage: "done", progress: 1, message: "Built." });
+    return { files: parts, images: j.images, registered: j.images, seconds: Math.round((Date.now() - t0) / 1000), upright: false, metresPerUnit: null, realPoints: 0, realSpread: null };
+  }
+
+  async getTools(onProgress = () => {}) {
+    const list = (TOOLS[process.platform] || []).filter((t) => !t.arch || t.arch === process.arch);
+    if (!list.length) throw new Error("There are no ready-made COLMAP and OpenMVS builds for this computer.");
+    fs.mkdirSync(this.root, { recursive: true });
+    for (const [k, t] of list.entries()) {
+      const dest = path.join(this.root, t.name);
+      if (fs.existsSync(dest) && fs.readdirSync(dest).length) continue;
+      const zip = path.join(this.root, `${t.name}.zip.part`);
+      const label = path.basename(t.url);
+      onProgress({ stage: "download", progress: k / list.length, message: `Downloading ${label} (${Math.round(t.size / 1048576)} MB)…` });
+      await download(t.url, zip, t.size, (p) => onProgress({ stage: "download", progress: (k + p * 0.9) / list.length, message: `Downloading ${label}…` }));
+      const sum = await sha256(zip);
+      if (sum !== t.sha256) {
+        fs.rmSync(zip, { force: true });
+        throw new Error(`${label} didn't download whole (its checksum doesn't match GitHub's): try again.`);
+      }
+      onProgress({ stage: "unpack", progress: (k + 0.95) / list.length, message: `Unpacking ${label}…` });
+      const tmp = `${dest}.part`;
+      fs.rmSync(tmp, { recursive: true, force: true });
+      unzip(zip, tmp);
+      fs.renameSync(tmp, dest);
+      fs.rmSync(zip, { force: true });
+      if (process.platform !== "win32") {
+        // (zips don't keep the programs' run permission everywhere)
+        for (const exe of ["colmap", "InterfaceCOLMAP", "DensifyPointCloud", "ReconstructMesh", "TextureMesh"]) {
+          const f = find(dest, exe);
+          if (f) fs.chmodSync(f, 0o755);
+        }
+      }
+    }
+    onProgress({ stage: "ready", progress: 1, message: "COLMAP and OpenMVS are ready." });
+    return this.tools();
+  }
+
+  start() {
+    const id = crypto.randomBytes(6).toString("hex");
+    const dir = path.join(this.root, "builds", id);
+    fs.mkdirSync(path.join(dir, "images"), { recursive: true });
+    this.jobs.set(id, { dir, images: 0, child: null, canceled: false });
+    return id;
+  }
+
+  job(id) {
+    const j = this.jobs.get(String(id));
+    if (!j) throw new Error("That build isn't going on any more.");
+    return j;
+  }
+
+  async addImage(id, name, bytes) {
+    const j = this.job(id);
+    const ext = /\.png$/i.test(name) ? ".png" : ".jpg";
+    const file = path.join(j.dir, "images", `${String(j.images + 1).padStart(4, "0")}${ext}`);
+    await fs.promises.writeFile(file, Buffer.from(bytes));
+    j.images++;
+    return j.images;
+  }
+
+  // The depth an OAK camera measured with the picture added last (its number n): 16-bit mm, little-endian, rows top
+  // to bottom, meta { w, h, colourW, colourH } (the picture's size, which the depth covers). With these, the model
+  // gets its real size (realSize).
+  async addDepth(id, n, meta, bytes) {
+    const j = this.job(id);
+    const dir = path.join(j.dir, "depth");
+    fs.mkdirSync(dir, { recursive: true });
+    const name = String(Number(n) || j.images).padStart(4, "0");
+    const m = { w: Number(meta.w), h: Number(meta.h), colourW: Number(meta.colourW), colourH: Number(meta.colourH) };
+    if (!(m.w > 0 && m.h > 0 && m.colourW > 0 && m.colourH > 0) || Buffer.from(bytes).length !== m.w * m.h * 2) throw new Error("That depth picture isn't whole.");
+    await fs.promises.writeFile(path.join(dir, `${name}.bin`), Buffer.from(bytes));
+    await fs.promises.writeFile(path.join(dir, `${name}.json`), JSON.stringify(m));
+    j.depths = (j.depths || 0) + 1;
+    return j.depths;
+  }
+
+  // The model's real size from the depth measured with its pictures (the user, 2026-12-01: an OAK's depth for a built
+  // model's real size): for each of COLMAP's points seen in a picture that has depth, how far the camera measured it
+  // against how far it is in the model; the middle of those (the far-off ones left out) is how many metres one of the
+  // model's units is. -> { metresPerUnit, points, spread } or null (no depth, or too few points seen with it).
+  async realSize(j, colmap, modelDir) {
+    const depthDir = path.join(j.dir, "depth");
+    if (!fs.existsSync(depthDir)) return null;
+    const txt = path.join(j.dir, "model-text");
+    fs.mkdirSync(txt, { recursive: true });
+    await this.run(j, colmap, ["model_converter", "--input_path", modelDir, "--output_path", txt, "--output_type", "TXT"], j.dir);
+    const pts = new Map();
+    for (const line of fs.readFileSync(path.join(txt, "points3D.txt"), "utf8").split(/\r?\n/)) {
+      if (!line || line[0] === "#") continue;
+      const p = line.split(" ");
+      pts.set(p[0], [Number(p[1]), Number(p[2]), Number(p[3])]);
+    }
+    const lines = fs.readFileSync(path.join(txt, "images.txt"), "utf8").split(/\r?\n/).filter((l) => l && l[0] !== "#");
+    const ratios = [];
+    for (let i = 0; i + 1 < lines.length; i += 2) {
+      const h = lines[i].split(" ");
+      const name = h[9] || "";
+      const base = path.basename(name, path.extname(name));
+      const metaFile = path.join(depthDir, `${base}.json`);
+      if (!fs.existsSync(metaFile)) continue;
+      const meta = JSON.parse(fs.readFileSync(metaFile, "utf8"));
+      const buf = fs.readFileSync(path.join(depthDir, `${base}.bin`));
+      const depth = new Uint16Array(buf.buffer, buf.byteOffset, buf.length / 2);
+      const [qw, qx, qy, qz, tx, ty, tz] = h.slice(1, 8).map(Number);
+      // (the third row of the picture's turn: how far along the camera's view a point is)
+      const r20 = 2 * (qx * qz - qw * qy), r21 = 2 * (qy * qz + qw * qx), r22 = 1 - 2 * (qx * qx + qy * qy);
+      const obs = lines[i + 1].split(" ");
+      for (let k = 0; k + 2 < obs.length; k += 3) {
+        const id3 = obs[k + 2];
+        if (id3 === "-1") continue;
+        const X = pts.get(id3);
+        if (!X) continue;
+        const z = r20 * X[0] + r21 * X[1] + r22 * X[2] + tz;
+        if (!(z > 1e-9)) continue;
+        // (its depth: the middle of the 3 x 3 measured around it, where measured)
+        const u = Math.floor((Number(obs[k]) * meta.w) / meta.colourW), v = Math.floor((Number(obs[k + 1]) * meta.h) / meta.colourH);
+        const near = [];
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const x = u + dx, y = v + dy;
+          if (x < 0 || y < 0 || x >= meta.w || y >= meta.h) continue;
+          const d = depth[y * meta.w + x];
+          if (d >= 100 && d <= 5000) near.push(d);
+        }
+        if (near.length < 5) continue;
+        near.sort((a, b) => a - b);
+        ratios.push(near[near.length >> 1] / 1000 / z);
+      }
+    }
+    if (ratios.length < 20) return null;
+    ratios.sort((a, b) => a - b);
+    const mid = ratios[ratios.length >> 1];
+    const dev = ratios.map((r) => Math.abs(r - mid)).sort((a, b) => a - b);
+    const mad = dev[dev.length >> 1] || mid * 0.01;
+    const kept = ratios.filter((r) => Math.abs(r - mid) <= 3 * 1.4826 * mad);
+    const best = kept[kept.length >> 1] || mid;
+    return { metresPerUnit: best, points: kept.length, spread: (1.4826 * mad) / best };
+  }
+
+  cancel(id) {
+    const j = this.jobs.get(String(id));
+    if (!j) return;
+    j.canceled = true;
+    if (j.child) {
+      if (process.platform === "win32") {
+        try {
+          execFileSync("taskkill", ["/pid", String(j.child.pid), "/t", "/f"], { stdio: "ignore" });
+        } catch {}
+      } else {
+        try {
+          j.child.kill("SIGKILL");
+        } catch {}
+      }
+    }
+  }
+
+  // One program, its output kept in the build's log; resolves when it ends well.
+  run(j, exe, args, cwd, onLine) {
+    return new Promise((resolve, reject) => {
+      if (j.canceled) return reject(new Error("Stopped."));
+      const env = { ...process.env };
+      // (COLMAP's own folder for its libraries and Qt plugins, as its COLMAP.bat sets them)
+      if (process.platform === "win32") {
+        env.PATH = `${path.dirname(exe)};${env.PATH || ""}`;
+        const plugins = path.join(path.dirname(path.dirname(exe)), "plugins");
+        if (fs.existsSync(plugins)) env.QT_PLUGIN_PATH = plugins;
+      }
+      env.QT_QPA_PLATFORM = env.QT_QPA_PLATFORM || "offscreen";
+      const log = fs.createWriteStream(path.join(j.dir, "build.log"), { flags: "a" });
+      log.write(`\n$ ${path.basename(exe)} ${args.join(" ")}\n`);
+      const child = spawn(exe, args, { cwd, env, windowsHide: true });
+      j.child = child;
+      let tail = "";
+      const take = (d) => {
+        const text = d.toString();
+        log.write(text);
+        tail = (tail + text).slice(-4000);
+        if (onLine) for (const line of text.split(/\r?\n/)) if (line.trim()) onLine(line.trim());
+      };
+      child.stdout.on("data", take);
+      child.stderr.on("data", take);
+      child.on("error", (e) => {
+        log.end();
+        reject(e);
+      });
+      child.on("close", (code) => {
+        j.child = null;
+        log.end();
+        if (j.canceled) return reject(new Error("Stopped."));
+        if (code === 0) return resolve(tail);
+        const last = tail.split(/\r?\n/).filter((l) => l.trim()).slice(-3).join(" / ");
+        reject(new Error(`${path.basename(exe)} stopped (code ${code}): ${last.slice(0, 300)}`));
+      });
+    });
+  }
+
+  async build(id, onProgress = () => {}, { engine = "colmap" } = {}) {
+    const j = this.job(id);
+    if (engine === "apple") {
+      if (!this.appleReady()) throw new Error("Apple's Object Capture isn't on this computer (a Mac with macOS 12 or later).");
+      if (j.images < 3) throw new Error("A model needs at least 3 pictures (40 or more, all round, is better).");
+      return this.buildApple(j, onProgress);
+    }
+    const tools = this.tools();
+    if (!tools.ready) throw new Error(tools.why || "COLMAP and OpenMVS aren't on this computer.");
+    if (j.images < 3) throw new Error("A model needs at least 3 pictures (40 or more, all round, is better).");
+    const t0 = Date.now();
+    const T = String(this.threads);
+    const colmap = tools.colmap;
+    const mvs = (name) => path.join(tools.openmvs, `${name}${EXE}`);
+    const dir = j.dir, images = path.join(dir, "images"), db = path.join(dir, "database.db");
+    const sparse = path.join(dir, "sparse"), dense = path.join(dir, "dense");
+    const say = (stage, progress, message) => onProgress({ stage, progress, message });
+    // (COLMAP 4's option names, or COLMAP 3's: Linux's own may be older)
+    const help = await this.run(j, colmap, ["feature_extractor", "-h"], dir).catch(() => "");
+    const v4 = /FeatureExtraction\.use_gpu/.test(help);
+    const extractGpu = v4 ? "--FeatureExtraction.use_gpu" : "--SiftExtraction.use_gpu";
+    const extractThreads = v4 ? "--FeatureExtraction.num_threads" : "--SiftExtraction.num_threads";
+    const extractSize = v4 ? "--FeatureExtraction.max_image_size" : "--SiftExtraction.max_image_size";
+    const matchGpu = v4 ? "--FeatureMatching.use_gpu" : "--SiftMatching.use_gpu";
+    const matchThreads = v4 ? "--FeatureMatching.num_threads" : "--SiftMatching.num_threads";
+
+    // 1. Features in each picture
+    let done = 0;
+    say("features", 0.02, `Finding features in ${j.images} pictures…`);
+    await this.run(j, colmap, ["feature_extractor", "--database_path", db, "--image_path", images, "--ImageReader.single_camera", "1",
+      "--ImageReader.camera_model", "SIMPLE_RADIAL", extractGpu, "0", extractThreads, T, extractSize, String(MAX_SIZE)], dir, (line) => {
+      if (/Processed file|Processing file|Image #?\d+/i.test(line)) {
+        done++;
+        say("features", 0.02 + 0.13 * Math.min(1, done / j.images), `Finding features: ${Math.min(done, j.images)} of ${j.images} pictures`);
+      }
+    });
+    // 2. Matched between pictures: every pair (a few hundred pictures), else each with the next ones (a video's order)
+    say("matching", 0.15, "Matching the pictures…");
+    const matcher = j.images <= 200 ? ["exhaustive_matcher"] : ["sequential_matcher", "--SequentialMatching.overlap", "20"];
+    await this.run(j, colmap, [...matcher, "--database_path", db, matchGpu, "0", matchThreads, T], dir, (line) => {
+      const m = /\[(\d+)\/(\d+)/.exec(line);
+      if (m) say("matching", 0.15 + 0.2 * (Number(m[1]) / Number(m[2])), `Matching the pictures: ${m[1]} of ${m[2]}`);
+    });
+    // 3. Where each picture was taken (COLMAP 4's global mapper; its incremental one if that places too few)
+    say("mapping", 0.35, "Working out where each picture was taken…");
+    fs.mkdirSync(sparse, { recursive: true });
+    const best = () => {
+      let pick = null;
+      for (const d of fs.existsSync(sparse) ? fs.readdirSync(sparse) : []) {
+        const n = registered(path.join(sparse, d));
+        if (n && (!pick || n > pick.n)) pick = { dir: path.join(sparse, d), n };
+      }
+      return pick;
+    };
+    let model = null;
+    if (v4) {
+      await this.run(j, colmap, ["global_mapper", "--database_path", db, "--image_path", images, "--output_path", sparse, "--GlobalMapper.num_threads", T], dir).catch(() => null);
+      model = best();
+    }
+    if (!model || model.n < j.images * 0.5) {
+      fs.rmSync(sparse, { recursive: true, force: true });
+      fs.mkdirSync(sparse, { recursive: true });
+      await this.run(j, colmap, ["mapper", "--database_path", db, "--image_path", images, "--output_path", sparse, "--Mapper.num_threads", T], dir);
+      model = best();
+    }
+    if (!model || model.n < 3) throw new Error("COLMAP couldn't work out where the pictures were taken: film the object all round, slowly, with its surface (and what's around it) in sharp focus.");
+    say("mapping", 0.45, `${model.n} of ${j.images} pictures placed.`);
+    // Stood up: COLMAP turns the model so the pictures' "up" is the same way (its y axis then points down)
+    const aligned = path.join(dir, "aligned");
+    fs.mkdirSync(aligned, { recursive: true });
+    const upright = await this.run(j, colmap, ["model_orientation_aligner", "--image_path", images, "--input_path", model.dir, "--output_path", aligned,
+      "--method", "IMAGE-ORIENTATION"], dir).then(() => registered(aligned) > 0, () => false);
+    // Its real size, from an OAK camera's depth measured with the pictures (when they have it)
+    const real = await this.realSize(j, colmap, upright ? aligned : model.dir).catch(() => null);
+    if (real) say("mapping", 0.47, `Its real size measured from the camera's depth (${real.points} points).`);
+    // 4. The pictures straightened (no lens distortion) for OpenMVS
+    await this.run(j, colmap, ["image_undistorter", "--image_path", images, "--input_path", upright ? aligned : model.dir, "--output_path", dense, "--output_type", "COLMAP", "--max_image_size", String(MAX_SIZE)], dir);
+    // 5. OpenMVS: its scene, dense points, a mesh, the mesh's texture. At normal priority (its own default is below
+    // normal, which a busy computer starves), its depth maps at half the pictures' size, from 4 neighbours each, with
+    // one round of the geometric check (of its 2): a small object's, in a fraction of the time.
+    const P = ["--process-priority", "0", "--max-threads", T, "-w", dense];
+    say("dense", 0.5, "Making dense points…");
+    await this.run(j, mvs("InterfaceCOLMAP"), ["-i", dense, "-o", path.join(dense, "scene.mvs"), "--image-folder", path.join(dense, "images"), ...P], dense);
+    const depthMaps = () => (fs.existsSync(dense) ? fs.readdirSync(dense).filter((n) => /^depth\d+\.dmap$/i.test(n)).length : 0);
+    const watch = setInterval(() => say("dense", 0.5 + 0.25 * Math.min(1, depthMaps() / Math.max(1, model.n)), `Making dense points: ${Math.min(depthMaps(), model.n)} of ${model.n} depth maps`), 3000);
+    try {
+      await this.run(j, mvs("DensifyPointCloud"), ["-i", "scene.mvs", "-o", "scene_dense.mvs", "--resolution-level", "1", "--number-views", "4",
+        "--iters", "2", "--geometric-iters", "1", ...P], dense);
+    } finally {
+      clearInterval(watch);
+    }
+    // (the mesh made at most MAX_FACES triangles: a small object's detail, light enough to look round live with hands in
+    // it, and painted in a fraction of the time; its texture at most 4096 across)
+    say("mesh", 0.75, "Making a mesh…");
+    await this.run(j, mvs("ReconstructMesh"), ["-i", "scene_dense.mvs", "-o", "scene_mesh.ply", "--target-face-num", String(MAX_FACES), ...P], dense);
+    say("texture", 0.88, "Painting the mesh from the pictures…");
+    await this.run(j, mvs("TextureMesh"), ["-i", "scene_dense.mvs", "-m", "scene_mesh.ply", "-o", "model.obj", "--export-type", "obj", "--max-texture-size", "4096", ...P], dense);
+    const objFile = ["model.obj"].map((n) => path.join(dense, n)).find((f) => fs.existsSync(f));
+    if (!objFile) throw new Error("OpenMVS didn't write the model (see the build's log).");
+    // (OpenMVS's OBJ, its MTL and texture pictures: the page makes them one GLB)
+    const files = fs.readdirSync(dense).filter((n) => /^model[^/\\]*\.(obj|mtl|png|jpg|jpeg)$/i.test(n));
+    const parts = await Promise.all(files.map(async (n) => ({ name: n, data: await fs.promises.readFile(path.join(dense, n)) })));
+    say("done", 1, "Built.");
+    return { files: parts, images: j.images, registered: model.n, seconds: Math.round((Date.now() - t0) / 1000), upright,
+      metresPerUnit: real ? real.metresPerUnit : null, realPoints: real ? real.points : 0, realSpread: real ? real.spread : null };
+  }
+
+  // The build's folder deleted (its pictures, COLMAP's and OpenMVS's files), its log kept when it failed.
+  finish(id, { keepLog = false } = {}) {
+    const j = this.jobs.get(String(id));
+    if (!j) return null;
+    this.jobs.delete(String(id));
+    let log = null;
+    if (keepLog) {
+      try {
+        // (with OpenMVS's own logs, which it writes beside its scene rather than to its output)
+        log = path.join(this.root, `build-${id}.log`);
+        let text = fs.readFileSync(path.join(j.dir, "build.log"), "utf8");
+        const dense = path.join(j.dir, "dense");
+        for (const n of fs.existsSync(dense) ? fs.readdirSync(dense).filter((f) => /\.log$/i.test(f)).sort() : []) {
+          text += `\n===== OpenMVS: ${n}\n` + fs.readFileSync(path.join(dense, n), "utf8").slice(-20000);
+        }
+        fs.writeFileSync(log, text);
+      } catch {
+        log = null;
+      }
+    }
+    if (!process.env.HAND_TRACKER_PHOTOGRAMMETRY_KEEP) fs.promises.rm(j.dir, { recursive: true, force: true }).catch(() => {});
+    return log;
+  }
+}
+
+module.exports = { Photogrammetry, TOOLS };

@@ -78,7 +78,8 @@
       // HandTracker expects MediaPipe's own labels (it turns them into the person's side).
       multiHandedness: hands.map((h) => ({ label: h.anatomical ? swap(h.label) : h.label, score: h.score })),
       multiHandWorldLandmarks: hands.map((h) => (Array.isArray(h.world) && h.world.length === 21 ? h.world.map(([x, y, z]) => ({ x, y, z })) : [])),
-      extras: hands.map((h) => ({ score: h.lm_score, xyz: h.xyz })),
+      // (tip: the index fingertip's own place, measured at it: lining a 3D model up by touch, model-place.js)
+      extras: hands.map((h) => ({ score: h.lm_score, xyz: h.xyz, tip: Array.isArray(h.tip) ? h.tip : null })),
       objects: Array.isArray(header.objects) ? header.objects : null,
     };
   }
@@ -147,6 +148,7 @@
       lm: settings.model === 1 ? "full" : "lite",
       twoHands: settings.hands === 2,
       xyz: true, // measured on depth cameras (OAK-D); ignored on others
+      depthFrames: true, // (its depth pictures on request: 3D Models' real size, scanning, lining a model up)
       far: settings.far && settings.far.enabled ? settings.far.focus : null,
       allHands: settings.far && settings.far.enabled && !settings.far.raisedOnly,
       ...cameraOptions(settings.oak),

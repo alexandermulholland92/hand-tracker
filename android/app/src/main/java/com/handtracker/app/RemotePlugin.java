@@ -78,7 +78,8 @@ import javax.crypto.spec.GCMParameterSpec;
  *       the page for a fresh link
  *   fleetConfigure({ site })
  *       /__fleet/<rig>/<camera>?kind=keyframe|jpeg[&full=1]: that camera's latest picture
- *   rigRequest({ rig: "pi:47821", path, method, body, key }) -> { status, type, body (base64), sentPassword }
+ *   rigRequest({ rig: "pi:47821", path, method, body, bodyBase64 (a 3D model's picture or depth: bytes), key })
+ *     -> { status, type, body (base64), sentPassword }
  *       the app's remote recording page (remote-client.js) asking a computer running Hand
  *       Tracker on the network: plain HTTP (which the app's other requests can't use), and only
  *       that page's own requests. To 10.43.0.1, a computer's Bluetooth network (BtNet.java): over
@@ -227,7 +228,13 @@ public class RemotePlugin extends Plugin {
 
     // ---------- remote recording on another computer ----------
     private static final Pattern RIG = Pattern.compile("^(\\[[0-9A-Fa-f:.]+\\]|[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*):(\\d{1,5})$");
-    private static final Pattern RIG_PATH = Pattern.compile("^/api/(state|command|imu(\\?name=[A-Za-z0-9%._-]{1,60})?|wifi|takes|history\\?span=(1h|24h|7d)(&after=\\d{1,15})?|preview\\?i=[0-3](&full=1)?(&after=\\d{1,12})?|video\\?i=[0-3]&after=\\d{1,12}|take\\?f=[A-Za-z0-9%._~!*'()-]{1,800}&at=\\d{1,12}|listen(\\?after=\\d{1,12})?|talk)$");
+    private static final Pattern RIG_PATH = Pattern.compile("^/api/(state|command|imu(\\?name=[A-Za-z0-9%._-]{1,60})?|wifi|takes|history\\?span=(1h|24h|7d)(&after=\\d{1,15})?|preview\\?i=[0-3](&full=1)?(&after=\\d{1,12})?|video\\?i=[0-3]&after=\\d{1,12}|take\\?f=[A-Za-z0-9%._~!*'()-]{1,800}&at=\\d{1,12}|listen(\\?after=\\d{1,12})?|talk|depth\\?i=\\d{1,2}&widest=\\d{2,4}|model/(tools|start|(state|add|build|cancel|finish)\\?id=[0-9a-f]{12}|depth\\?id=[0-9a-f]{12}&n=\\d{1,4}&w=\\d{1,4}&h=\\d{1,4}&cw=\\d{1,5}&ch=\\d{1,5}|file\\?id=[0-9a-f]{12}&name=[A-Za-z0-9._-]{1,80}&at=\\d{1,10}))$");
+    // A 3D model built on another computer (its /api/model/...: electron/remote-record.js modelApi): the requests that
+    // send something, the pictures and depth among them as bytes (MODEL_UPLOAD_MOST at most), slower than the others.
+    private static final Pattern MODEL_POST = Pattern.compile("^/api/model/(start|add|depth|build|cancel|finish)\\b.*");
+    private static final Pattern MODEL_UPLOAD = Pattern.compile("^/api/model/(add|depth)\\b.*");
+    private static final int MODEL_UPLOAD_MOST = 16 * 1024 * 1024;
+    private static final int MODEL_TIMEOUT_MS = 60000;
     private static final Pattern RIG_KEY = Pattern.compile("^[A-Za-z0-9_-]{8,64}$");
     private static final int RIG_TIMEOUT_MS = 10000;
     private static final int RIG_MAX_BYTES = 4 * 1024 * 1024;
@@ -278,12 +285,20 @@ public class RemotePlugin extends Plugin {
     }
 
     static RigAnswer fetchRig(Context ctx, String rig, String path, String method, String body, String key, int connectMs) throws IOException {
+        return fetchRig(ctx, rig, path, method, body, null, key, connectMs);
+    }
+
+    // (bytes: what a 3D model's picture or depth request sends, MODEL_UPLOAD, instead of body)
+    static RigAnswer fetchRig(Context ctx, String rig, String path, String method, String body, byte[] bytes, String key, int connectMs) throws IOException {
         Matcher m = RIG.matcher(rig == null ? "" : rig);
         int port = m.matches() ? Integer.parseInt(m.group(5)) : 0;
         if (port < 1 || port > 65535) throw new IOException("That isn't a computer's name and port.");
         String host = m.group(1).replaceAll("^\\[|\\]$", "");
         boolean post = "POST".equals(method);
-        if (path == null || !RIG_PATH.matcher(path).matches() || !(post || "GET".equals(method)) || post != ("/api/command".equals(path) || "/api/talk".equals(path) || path.startsWith("/api/imu"))) throw new IOException("Not a remote recording request.");
+        boolean posts = path != null && ("/api/command".equals(path) || "/api/talk".equals(path) || path.startsWith("/api/imu") || MODEL_POST.matcher(path).matches());
+        if (path == null || !RIG_PATH.matcher(path).matches() || !(post || "GET".equals(method)) || post != posts) throw new IOException("Not a remote recording request.");
+        boolean upload = MODEL_UPLOAD.matcher(path).matches();
+        if (upload ? bytes == null || bytes.length > MODEL_UPLOAD_MOST : bytes != null) throw new IOException("Too long.");
         if (body == null) body = "";
         if (body.length() > 8192) throw new IOException("Too long.");
         Network via = null;
@@ -293,20 +308,20 @@ public class RemotePlugin extends Plugin {
             if (via == null) throw new BtNetworkOff();
             btPassword = BtNet.password(ctx);
         }
-        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        byte[] b = upload ? bytes : body.getBytes(StandardCharsets.UTF_8);
         StringBuilder head = new StringBuilder();
         head.append(method).append(' ').append(path).append(" HTTP/1.1\r\n")
                 .append("Host: ").append(m.group(1)).append(':').append(port).append("\r\n")
                 .append("Connection: close\r\n");
         if (key != null && RIG_KEY.matcher(key).matches()) head.append("X-Key: ").append(key).append("\r\n");
         if (btPassword != null) head.append("X-Bluetooth-Password: ").append(btPassword).append("\r\n");
-        if (post) head.append("Content-Type: application/json\r\nContent-Length: ").append(b.length).append("\r\n");
+        if (post) head.append(upload ? "Content-Type: application/octet-stream\r\nContent-Length: " : "Content-Type: application/json\r\nContent-Length: ").append(b.length).append("\r\n");
         head.append("\r\n");
         byte[] all;
         try (Socket socket = new Socket()) {
             if (via != null) bindTo(via, socket);
             socket.connect(new InetSocketAddress(host, port), connectMs);
-            socket.setSoTimeout(RIG_TIMEOUT_MS);
+            socket.setSoTimeout(path.startsWith("/api/model/") ? MODEL_TIMEOUT_MS : RIG_TIMEOUT_MS);
             OutputStream os = socket.getOutputStream();
             os.write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
             if (post) os.write(b);
@@ -350,7 +365,10 @@ public class RemotePlugin extends Plugin {
                 // connectMs: how long to wait for it to answer at all (the local network's way, when the
                 // phone may be somewhere else: given up on soon, for Tailscale's).
                 int connectMs = Math.max(500, Math.min(RIG_TIMEOUT_MS, call.getInt("connectMs", RIG_TIMEOUT_MS)));
-                RigAnswer a = fetchRig(getContext(), call.getString("rig", ""), call.getString("path", ""), call.getString("method", "GET"), call.getString("body", ""), call.getString("key", ""), connectMs);
+                // (bodyBase64: a 3D model's picture or depth, sent as bytes to the computer building it)
+                String packed = call.getString("bodyBase64", null);
+                byte[] bytes = packed == null ? null : Base64.decode(packed, Base64.NO_WRAP);
+                RigAnswer a = fetchRig(getContext(), call.getString("rig", ""), call.getString("path", ""), call.getString("method", "GET"), call.getString("body", ""), bytes, call.getString("key", ""), connectMs);
                 JSObject ret = new JSObject();
                 ret.put("status", a.status);
                 ret.put("type", a.type);

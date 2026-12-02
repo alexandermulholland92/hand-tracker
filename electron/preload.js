@@ -44,6 +44,28 @@ contextBridge.exposeInMainWorld("desktop", {
 
   showInFolder: (filePath) => ipcRenderer.invoke("shell:show-item", filePath),
 
+  // A 3D model built from pictures on this computer with COLMAP + OpenMVS (electron/photogrammetry.js, 3D Models):
+  // tools() -> { ready, why, canGet }; getTools() downloads them; start() -> id; addImage(id, name, bytes);
+  // build(id) -> { ok, files: [{ name, data }] (an OBJ, its MTL and pictures), images, registered, seconds, upright }
+  // | { ok: false, error, log }; cancel(id);
+  // onProgress(cb({ id, stage, progress 0..1, message })) -> unsubscribe.
+  photogrammetry: {
+    tools: () => ipcRenderer.invoke("photo:tools"),
+    getTools: () => ipcRenderer.invoke("photo:get-tools"),
+    start: () => ipcRenderer.invoke("photo:start"),
+    addImage: (id, name, bytes) => ipcRenderer.invoke("photo:add", { id, name, bytes }),
+    // (an OAK camera's depth with the picture added as number n: 16-bit mm; meta { w, h, colourW, colourH })
+    addDepth: (id, n, meta, bytes) => ipcRenderer.invoke("photo:add-depth", { id, n, meta, bytes }),
+    // (engine "apple": Apple's Object Capture on a Mac; else COLMAP + OpenMVS)
+    build: (id, engine) => ipcRenderer.invoke("photo:build", { id, engine }),
+    cancel: (id) => ipcRenderer.invoke("photo:cancel", { id }),
+    onProgress: (cb) => {
+      const listener = (_event, data) => cb(data);
+      ipcRenderer.on("photo:progress", listener);
+      return () => ipcRenderer.removeListener("photo:progress", listener);
+    },
+  },
+
   // Imported videos the page can't play: converts to MP4 with ffmpeg and resolves
   // { url } to play it from. cb({ progress 0..1 }) while converting.
   importVideo: (videoPath) => ipcRenderer.invoke("video:import", { path: videoPath }),
@@ -142,6 +164,11 @@ contextBridge.exposeInMainWorld("desktop", {
     // options = { lm: "lite" | "full", twoHands, xyz, far: null | "both" | "higher" | "left" | "right", allHands }
     start: (options) => ipcRenderer.invoke("oak:start", options),
     stop: () => ipcRenderer.invoke("oak:stop"),
+    // A depth picture (started with depthFrames: 3D Models' real size, scanning, lining up), at most widest across, from
+    // the main window's camera or a tile's (id): { w, h, fx, fy, cx, cy, u, depth (Uint8Array of 16-bit mm,
+    // little-endian), colour (JPEG), colourW, colourH }
+    depth: (widest, id) => ipcRenderer.invoke("oak:depth", { widest, id: id || null }),
+    running: () => ipcRenderer.invoke("oak:running"),
     // cb({ header: { t, w, h, fps, hands }, jpeg: Uint8Array }); call shown() once it's drawn.
     onFrame: (cb) => {
       const listener = (_event, data) => cb(data);
@@ -209,6 +236,10 @@ contextBridge.exposeInMainWorld("desktop", {
     // options: { source: "color" | "infrared" | "auto", size: "960x540"…, mics, pipeline }
     streamStart: (id, options) => ipcRenderer.invoke("kinect:stream-start", { ...options, id }),
     streamStop: (id) => ipcRenderer.invoke("kinect:stream-stop", id || null),
+    // A running Kinect's depth picture with its picture (3D Models): { w, h, fx, fy, cx, cy, u, depth (16-bit mm),
+    // colour (JPEG), colourW, colourH }; and the Kinects running now (their ids)
+    depth: (widest, id) => ipcRenderer.invoke("kinect:depth", { widest, id }),
+    running: () => ipcRenderer.invoke("kinect:running"),
     // A setting changed as it runs: "source infrared", "exposure auto 0.5", "led 200"…
     command: (id, line) => ipcRenderer.invoke("kinect:command", { id, line }),
     // cb({ id, header, jpeg, depth, body, audio }); call shown(id) once it's been dealt with.
@@ -533,6 +564,9 @@ contextBridge.exposeInMainWorld("desktop", {
     pickFolder: () => ipcRenderer.invoke("cluster:pick-folder"),
     upload: (what) => ipcRenderer.invoke("cluster:upload", what),
     download: (what) => ipcRenderer.invoke("cluster:download", what),
+    // (3D Models' builds through Cluster: a piece of its pictures' zip sent, a piece of its model's files back)
+    uploadPiece: (what) => ipcRenderer.invoke("cluster:upload-piece", what),
+    resultPiece: (what) => ipcRenderer.invoke("cluster:result-piece", what),
     onProgress: (cb) => {
       const listener = (_event, p) => cb(p);
       ipcRenderer.on("cluster:progress", listener);

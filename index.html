@@ -205,6 +205,12 @@
   #viz3dCard { max-width: 1180px; margin: 14px auto 0; }
   #threeContainer { width: 100%; height: 380px; border-radius: var(--radius-m); overflow: hidden; }
   .viz3d-caption { font-size: 11.5px; color: var(--text-faint); margin-top: 8px; text-align: center; }
+  /* (a 3D model with the hands: model-place.js) */
+  #modelTools { display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  #modelTools[hidden] { display: none; }
+  #modelNote { font-size: 12px; color: var(--text-dim); }
+  #modelNote.error { color: var(--danger-text); }
+  #modelNote.ok { color: var(--ok); }
 
   #panels { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
   .hand-card {
@@ -406,6 +412,9 @@
   <span class="spacer"></span>
   <span id="fpsBadge">FPS: —</span>
   <a class="header-link" href="viewer.html" target="_blank" rel="noopener">Recording Converter ↗</a>
+  <!-- 3D models (models.html: the user, 2026-12-01, photogrammetry's and scanning apps' models looked around and
+       shown with the live hands): a window of its own in the computer apps, the page in place on the phones. -->
+  <a id="modelsLink" class="header-link" href="models.html" target="_blank" rel="noopener">3D Models ↗</a>
   <!-- Cluster Call and Cluster, all of each (the user, 2026-11-29: "have cluster call as a tab in hand tracker", "have a
        cluster section there as well", beside Recording Converter and Remote Recording): in a window of its own in the
        computer apps (Cluster Call's made hidden as the app starts, so a call rings in it), a page of its own on the
@@ -1028,7 +1037,21 @@
     <label>View
       <select id="spin3d"><option value="off">Still (drag to turn)</option><option value="rotate">Rotate</option><option value="swing">Swing back and forth</option></select>
     </label>
+    <!-- A 3D model with the hands (model-place.js, 2026-12-01): lined up with the real scene once for each camera. -->
+    <label title="A 3D model from 3D Models (a scan of an object or a room), shown with your hands where it really is. Line it up once for each camera.">Model
+      <select id="model3d"><option value="">None</option></select>
+    </label>
+    <span id="modelTools" hidden>
+      <button id="modelMove" aria-pressed="false" title="Move the model with the mouse (drag its arrows)">Move</button>
+      <button id="modelTurn" aria-pressed="false" title="Turn the model with the mouse (drag its rings)">Turn</button>
+      <button id="modelSize" aria-pressed="false" title="Make the model bigger or smaller with the mouse">Resize</button>
+      <button id="modelMark" aria-pressed="false" title="Click spots on the model to mark them, for lining it up by touch">Mark spots</button>
+      <button id="modelTouch" aria-pressed="false" title="Touch the marked spots on the real object with your index fingertip, one after another (a depth camera such as an OAK-D measures your hand)">Line up by touch</button>
+      <button id="modelAuto" title="An OAK-D camera's depth: the model fitted onto the real object it measures, by itself (put the model roughly where the object is first, if it's far off)">Line up by itself</button>
+      <button id="modelReset" title="Put the model back in front of the camera">Reset</button>
+    </span>
   </div>
+  <div id="modelNote" class="viz3d-caption" hidden></div>
   <div class="viz3d-caption">Blue = left hand &nbsp;•&nbsp; Orange = right hand &nbsp;•&nbsp; Each hand drives its own simulated gripper &nbsp;•&nbsp; Drag to rotate the view</div>
 </div>
 
@@ -1066,6 +1089,8 @@
 <script src="node_modules/@mediapipe/drawing_utils/drawing_utils.js"></script>
 <script src="node_modules/three/build/three.min.js"></script>
 <script src="node_modules/three/examples/js/controls/OrbitControls.js"></script>
+<script src="node_modules/three/examples/js/controls/TransformControls.js"></script>
+<script src="node_modules/three/examples/js/loaders/GLTFLoader.js"></script>
 <script src="node_modules/tesseract.js/dist/tesseract.min.js"></script>
 <script src="label-ass.js"></script>
 <script src="label-layers.js"></script>
@@ -1094,6 +1119,8 @@
 <script src="take-names.js"></script>
 <script src="remote-record-ui.js"></script>
 <script src="oak-source.js"></script>
+<script src="kinect-view.js"></script>
+<script src="kinect-source.js"></script>
 <script src="annotate-core.js"></script>
 <script src="ops-sessions.js"></script>
 <script src="bt-link-client.js"></script>
@@ -1123,6 +1150,10 @@
 <script src="theremin.js"></script>
 <script src="download-menu.js"></script>
 <script src="view-zoom.js"></script>
+<script src="model-library.js"></script>
+<script src="model-view.js"></script>
+<script src="model-depth.js"></script>
+<script src="model-place.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

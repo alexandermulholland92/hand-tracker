@@ -567,7 +567,7 @@ def main():
     try:
         start("pi", pi_port, pie_port, pi_ht_url, {"HT_CLUSTER_AUTOCONVERT_DIR": vids, **({"HT_CLUSTER_FFPROBE": fp} if fp else {})})
         ask(pi_port, "POST", "/api/settings", {"module": "jobs", "key": "home", "value": True})
-        start("pie", pie_port, pi_port, pie_ht_url, {"HT_CLUSTER_SIM_RECORDINGS": pie_rec})
+        start("pie", pie_port, pi_port, pie_ht_url, {"HT_CLUSTER_SIM_RECORDINGS": pie_rec, "HT_CLUSTER_SIM_PHOTOGRAMMETRY": "1"})
         check("pi says it keeps the job list", jobs_status(pi_port).get("home") is True)
 
         # What a computer can pick from: pie's recordings, pi's folders
@@ -616,6 +616,34 @@ def main():
             whole, disp = b"", "HTTP %d" % e.code
         check("In a browser: the zip saved whole from a one-time link (no header), from pi through pie", code == 200 and whole == got and len(got) > 0
               and 'filename="Smaller MP4s.zip"' in disp, (code, t, len(whole), len(got), disp))
+
+        # A 3D model from a phone's or the website's pictures (kind "model"): one zip of them (and one picture's depth),
+        # sent to pi, which keeps the list; taken by pie alone, the member with COLMAP and OpenMVS (its stand-in here)
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+            for k in range(1, 6):
+                z.writestr("%04d.jpg" % k, b"\xff\xd8 a picture %d" % k)
+            z.writestr("0002.bin", b"\x00\x00" * 12)
+            z.writestr("0002.json", '{"w": 4, "h": 3, "colourW": 64, "colourH": 48}')
+        pics = buf.getvalue()
+        code, made = act(pi_port, "create", {"kind": "model", "title": "A model", "files": [{"name": "pictures.zip", "size": len(pics), "upload": True}]})
+        jm = made.get("job")
+        cu, _ = ask(pi_port, "PUT", "/api/jobs/upload?job=%s&name=pictures.zip&at=0&last=1" % jm, data=pics)
+        cs, _ = act(pi_port, "start", {"job": jm})
+        dm = wait_for(lambda: (job_state(pi_port, jm) or {}).get("state") in ("done", "failed") and job_state(pi_port, jm), 120)
+        code, res = act(pi_port, "results", {"job": jm})
+        paths = sorted(f["path"] for f in res.get("files", []))
+        meta = None
+        if "model.json" in paths:
+            c2, raw = ask(pi_port, "GET", "/api/jobs/result-file?job=%s&path=model.json&at=0" % jm)
+            meta = json.loads(raw.decode("utf-8")) if c2 == 200 and isinstance(raw, bytes) else raw
+        st = jobs_status(pie_port), jobs_status(pi_port)
+        check("A 3D model's pictures (a zip, one with its depth) built by pie, the only member with COLMAP and OpenMVS; its model and its numbers back on pi",
+              code == 200 and cu == 200 and cs == 200 and dm and dm.get("state") == "done" and dm["items"][0].get("worker") == "pie" and paths == ["model.json", "model.obj"] and
+              isinstance(meta, dict) and meta.get("images") == 5 and meta.get("metresPerUnit") == 0.01 and st[0].get("photogrammetry") is True and st[1].get("photogrammetry") is False,
+              (made, cu, cs, dm, paths, meta))
 
         # A command over a file sent from a computer
         payload = b"hello from a computer\n" * 1000

@@ -513,6 +513,20 @@ while True:
         conf_data.roi = Rect(rect_center, rect_size)
         cfg = SpatialLocationCalculatorConfig()
         cfg.addROI(conf_data)
+        # (Hand Tracker, 2026-12-01: the index fingertip's own place too, for lining a 3D model up by touch: a smaller
+        # square at it, within the depth picture, its middle depth; xyz's 4th to 6th numbers)
+        tip_size = max(int(sqn_rr_size * frame_size / 20), 6)
+        t_x = min(max(int(sqn_lms[16] * frame_size - tip_size/2 + crop_w), 0), img_w + 2*crop_w - tip_size)
+        t_y = min(max(int(sqn_lms[17] * frame_size - tip_size/2 - pad_h + crop_h), 0), img_h + 2*crop_h - tip_size)
+        conf_tip = SpatialLocationCalculatorConfigData()
+        conf_tip.depthThresholds.lowerThreshold = 100
+        conf_tip.depthThresholds.upperThreshold = 10000
+        conf_tip.roi = Rect(Point2f(t_x, t_y), Size2f(tip_size, tip_size))
+        try:
+            conf_tip.calculationAlgorithm = SpatialLocationCalculatorAlgorithm.MEDIAN
+        except Exception:
+            pass
+        cfg.addROI(conf_tip)
         node.io['spatial_location_config'].send(cfg)
         ${_TRACE2} ("Manager sent ROI to spatial_location_config")
         # Wait xyz response
@@ -520,6 +534,9 @@ while True:
         ${_TRACE2} ("Manager received spatial_location")
         coords = xyz_data[0].spatialCoordinates
         xyz = [coords.x, coords.y, coords.z]
+        if len(xyz_data) > 1:
+            tip = xyz_data[1].spatialCoordinates
+            xyz += [tip.x, tip.y, tip.z]
         roi = xyz_data[0].config.roi
         xyz_zone = [int(roi.topLeft().x - crop_w), int(roi.topLeft().y - crop_h), int(roi.bottomRight().x - crop_w), int(roi.bottomRight().y - crop_h)]
         ${_IF_XYZ}

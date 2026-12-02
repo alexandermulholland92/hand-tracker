@@ -14,6 +14,7 @@
  *   c.forget(name)
  *   await c.upload({ target, job, files: [{ path, name }] }, onProgress)  files for a job, to the Pi that keeps the list
  *   await c.download({ target, job, dir }, onProgress)                     a job's results, into dir/<its title>/
+ *   await c.uploadPiece({ target, path, data }) / c.resultPiece({ target, path })   3D Models' builds (model-cluster.js)
  *
  * HT_CLUSTER_NODES=host:port,… are asked as well (the checks: a simulated Pi on this computer; with
  * HT_CLUSTER_ONLY=1, only those).
@@ -100,9 +101,9 @@ function ask(target, method, urlPath, body, { raw = null, timeout = ASK_MS, to =
 }
 
 class Cluster {
-  constructor({ file, extra = process.env.HT_CLUSTER_NODES } = {}) {
+  constructor({ file, extra } = {}) {
     this.file = file;
-    this.extra = String(extra || "").split(",").map((s) => s.trim()).filter(Boolean);
+    this.fixedExtra = extra; // (else HT_CLUSTER_NODES, read each time: only the checks that set it see its devices)
     this.known = {}; // name -> { target, seen, node }
     this.notOne = new Map(); // target -> until when it isn't asked again
     this.phoneVia = new Map(); // a phone's address -> the Pi it's asked through (the Pis have its key)
@@ -112,6 +113,10 @@ class Cluster {
       const saved = JSON.parse(fs.readFileSync(file, "utf8"));
       if (saved && typeof saved === "object") this.known = saved;
     } catch {}
+  }
+
+  get extra() {
+    return String(this.fixedExtra !== undefined ? this.fixedExtra : process.env.HT_CLUSTER_NODES || "").split(",").map((s) => s.trim()).filter(Boolean);
   }
 
   save() {
@@ -227,6 +232,21 @@ class Cluster {
       }
     }
     return { ok: true };
+  }
+
+  // 3D Models' builds through Cluster (model-cluster.js; the user, 2026-12-02): a piece of a job's file from the page's
+  // memory, and a piece of one of its results back (only those two requests, only to a device of the cluster's).
+  uploadPiece({ target, path: p, data } = {}) {
+    if (!/^\/api\/jobs\/upload\?job=[^&]+&name=[^&]+&at=\d+&last=[01]$/.test(String(p || "")) || !(data instanceof Uint8Array) || data.length > UPLOAD_PIECE) {
+      throw new Error("Not a piece of a job's file.");
+    }
+    return this.ask(this.target(target), "PUT", p, undefined, { raw: Buffer.from(data), timeout: 120000 });
+  }
+
+  async resultPiece({ target, path: p } = {}) {
+    if (!/^\/api\/jobs\/result-file\?job=[^&]+&path=[^&]+&at=\d+$/.test(String(p || ""))) throw new Error("Not a piece of a job's results.");
+    const a = await this.ask(this.target(target), "GET", p, undefined, { timeout: 120000 });
+    return a.bytes ? { status: a.status, bytes: new Uint8Array(a.bytes) } : a;
   }
 
   // A job's results, from the Pi that keeps the job list, into dir/<the job's title>/.

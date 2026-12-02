@@ -232,6 +232,17 @@
       <div class="canvas-caption">${caption}</div>
     </div>`;
 
+  // The take in 3D (take-3d.js): its hands as the live 3D view draws them, inside the 3D model it was recorded with
+  // (the user, 2026-12-01: "Recordings in it"), or one picked from this device's 3D Models.
+  const take3dCard = () => (window.Take3D && window.THREE ? `
+    <div class="card">
+      <div class="section-label">In 3D</div>
+      <div id="take3d" class="take3d"></div>
+      <div class="player"><label>3D model <select id="take3dModel"><option value="">None</option></select></label>
+        <a href="models.html" target="_blank" rel="noopener">3D Models ↗</a></div>
+      <div id="take3dNote" class="canvas-caption"></div>
+    </div>` : "");
+
   // A box that starts collapsed: a header with a hint of what's inside and a Show/Hide button.
   const fold = (label, hint, body, extraClass = "card") => `
     <details class="fold ${extraClass}">
@@ -521,6 +532,7 @@
       </div>
 
       ${playerCard("Playback", `${hands.map((h) => `<span style="color:${handColor(h.handedness)}">■ ${esc(h.handedness || "Hand")}</span>`).join(" &nbsp; ")} &nbsp;•&nbsp; ${mirrored ? "mirrored, as shown in the app" : "camera view"}`)}
+      ${take3dCard()}
       ${annotatable(current.filePath) ? AnnotateUI.card() : ""}
       ${gridPossible(current.filePath) ? gridCard() : ""}
 
@@ -729,7 +741,12 @@
     const scene = handScene(data);
     canvas.height = Math.round(canvas.width * scene.aspect);
     const ctx = canvas.getContext("2d");
-    player = createPlayer(duration, (t) => scene.draw(ctx, canvas.width, canvas.height, t));
+    // (and in 3D, inside its 3D model: take-3d.js)
+    const view3d = window.Take3D && $("take3d") ? Take3D.attach($("take3d"), data, { select: $("take3dModel"), note: $("take3dNote") }) : null;
+    player = createPlayer(duration, (t) => {
+      scene.draw(ctx, canvas.width, canvas.height, t);
+      if (view3d) view3d.draw(t);
+    });
   }
 
   function setupHandTable(data) {
