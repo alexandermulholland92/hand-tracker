@@ -174,7 +174,7 @@ def shared_folders(node):
     those its switches share: [path] (simulated: HT_CLUSTER_FTP_FOLDERS for the exports)."""
     if node.simulate:
         out = [p for p in (os.environ.get("HT_CLUSTER_FTP_FOLDERS") or "").split(os.pathsep) if p and os.path.isdir(p)]
-    elif node.windows:  # (no NFS: only its switches' folders)
+    elif getattr(node, "windows", False):  # (no NFS: only its switches' folders)
         out = []
     else:
         out = [p for p in exported(node, "/etc/exports") if os.path.isdir(p)]
@@ -187,7 +187,7 @@ def shared_folders(node):
 def sync_shares(node):
     """The switches' folders shared over NFS too (the root helper, to Tailscale's addresses only), but not those
     /etc/exports or Transmission's share has already; one that didn't go in is tried again after SHARE_RETRY_S."""
-    if node.simulate or node.windows:  # (a Windows PC: over FTP only)
+    if node.simulate or getattr(node, "windows", False):  # (a Windows PC: over FTP only)
         return
     others = set(p for f in OTHERS for p in exported(node, f))
     need = [(n, p) for n, p in nfs_wanted(node) if p not in others]
@@ -347,7 +347,7 @@ def make_server(node, root, folders):
                 self.close()
 
     # (a Pi: every address, IPv4 too; on Windows "::" takes IPv6 only, so there its IPv4 ones, Tailscale's among them)
-    where = "127.0.0.1" if node.simulate else "0.0.0.0" if node.windows else "::"
+    where = "127.0.0.1" if node.simulate else "0.0.0.0" if getattr(node, "windows", False) else "::"
     return ThreadedFTPServer((where, ftp_port(node)), Handler)
 
 
@@ -405,7 +405,7 @@ def stopping(node):
 
 def status(node):
     if not available(node):
-        return {"summary": "Its FTP server isn't here yet: Get the FTP server puts it in (%s, about 0.2 MB)" % ("pyftpdlib, from PyPI" if node.windows else "Debian's"),
+        return {"summary": "Its FTP server isn't here yet: Get the FTP server puts it in (%s, about 0.2 MB)" % ("pyftpdlib, from PyPI" if getattr(node, "windows", False) else "Debian's"),
                 "ready": False, "missing": True,
                 "warnings": ["Sharing over the network didn't work: %s" % _share["error"]] if _share["error"] else []}
     if _state["error"]:
@@ -426,7 +426,7 @@ def act_get(node, args):
     into the service's own Python (as the user: no administrator)."""
     if node.simulate:
         return {"ok": False, "error": "Not while simulated."}
-    if node.windows:
+    if getattr(node, "windows", False):
         py = sys.executable
         if os.path.basename(py).lower() == "pythonw.exe":
             py = os.path.join(os.path.dirname(py), "python.exe")
