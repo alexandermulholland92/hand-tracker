@@ -18,6 +18,14 @@ A computer's Cluster app logs in another way: it asks this device for a login (G
 account's own devices may ask, as everything of the service's) and gets one for its own Tailscale address only, for
 LOGIN_S; with it, the same as a phone.
 
+On a phone (the user, 2026-12-02: "can ftp work for phones too?", phones sharing their folders, Android and iPhone):
+the same server in the Cluster app's own Python (pyftpdlib comes with the app), sharing what its switches say: on
+Android the phone's whole storage, Downloads, its photos and videos (DCIM, Pictures, Movies), Hand Tracker's takes,
+Music and Documents (once Android's All files access is on for the app); on an iPhone the Cluster app's own folder
+(in the Files app), only while the app is open. A phone can't take other phones' keys, so everyone logs in to a phone
+with a login it gives (GET /api/ftp/login, asked through a Pi: the Pi says whose request it passes on,
+X-HT-Cluster-From).
+
 On a Windows PC: no NFS (its switches' folders are shared over FTP only), its top folder's links are junctions (which
 need no administrator), and hidden there also means Windows' hidden or system files (AppData, say).
 
@@ -38,13 +46,24 @@ TITLE = "FTP link (phones and computers)"
 ORDER = 62
 ON = True
 EVERY = 10
-PLATFORMS = ("linux", "windows")
+PLATFORMS = ("linux", "windows", "android", "ios")
 PORT = 2121
 PASSIVE = (2122, 2141)  # (a link's data on one of these)
 PERMS = "elrawm"  # list folders and files, fetch, append, send, make folders (no delete, rename or changing modes)
 ROOT_NAME = "ftp-root"  # (in the state folder: a link to each shared folder, which pyftpdlib serves)
 SHARE = [("shareHome", "~", "your whole home folder"), ("shareDownloads", "Downloads", "Downloads"), ("shareVideos", "Videos", "Videos"),
          ("shareMusic", "Music", "Music"), ("sharePictures", "Pictures", "Pictures"), ("shareDocuments", "Documents", "Documents")]
+# (a phone's own: what's in its storage; "@takes" for Hand Tracker's takes, wherever the app says they are)
+PHONE_SHARE = {
+    "android": [("shareRoot", "~", "the phone's whole storage"), ("shareDownloads", ["Download"], "Downloads"),
+                ("sharePhotos", ["DCIM", "Pictures", "Movies"], "photos and videos (DCIM, Pictures, Movies)"),
+                ("shareTakes", "@takes", "Hand Tracker's takes"), ("shareMusic", ["Music"], "Music"), ("shareDocuments", ["Documents"], "Documents")],
+    "ios": [("shareFiles", "~", "this app's own folder (in the Files app)")],
+}
+PLATFORM = os.environ.get("HT_CLUSTER_PLATFORM") or ""
+if PLATFORM in PHONE_SHARE:
+    SHARE = PHONE_SHARE[PLATFORM]
+HOME_LABEL = {"android": "Phone storage", "ios": "Cluster files"}  # (its whole storage, or the app's folder, at the top)
 SETTINGS = [{"key": k, "title": "Share %s" % words, "default": False} for k, _, words in SHARE]
 SHARES = "/etc/exports.d/ht-cluster-shares.exports"  # (the root helper's share-folders: the switches' folders)
 OTHERS = ("/etc/exports", "/etc/exports.d/ht-cluster.exports")  # (yours, and Transmission's: not shared twice)
@@ -89,18 +108,38 @@ def exported(node, path):
     return out
 
 
+def is_phone(node):
+    return bool(getattr(node, "phone", False))
+
+
 def home_dir(node):
     sim = (os.environ.get("HT_CLUSTER_FTP_HOME") or os.environ.get("HT_CLUSTER_SIM_HOME")) if node.simulate else None
+    if not sim and is_phone(node):  # (Android's storage, or the iPhone app's own folder: as the app says)
+        sim = os.environ.get("HT_CLUSTER_PHONE_STORAGE") or os.environ.get("HT_CLUSTER_PHONE_FILES")
     return os.path.normpath(sim or os.path.expanduser("~"))
+
+
+def label(node, f):
+    """A shared folder's name at the top: its own, or on a phone "Phone storage" / "Cluster files" for its whole."""
+    if is_phone(node) and os.path.normcase(os.path.normpath(f)) == os.path.normcase(home_dir(node)):
+        return HOME_LABEL.get(PLATFORM) or "Phone storage"
+    return os.path.basename(f.rstrip("/\\")) or f
 
 
 def wanted(node):
     """The folders its switches share, those there: [(name: "~" for your whole home, path)]."""
     home, out = home_dir(node), []
-    for key, name, _ in SHARE:
-        p = home if name == "~" else os.path.join(home, name)
-        if node.setting("ftp", key) and os.path.isdir(p) and not os.path.islink(p):
-            out.append((name, p))
+    for key, names, _ in SHARE:
+        if not node.setting("ftp", key):
+            continue
+        if names == "@takes":  # (a phone's Hand Tracker takes: where the app says they are)
+            t = os.environ.get("HT_CLUSTER_PHONE_RECORDINGS") or ""
+            pairs = [(os.path.basename(t.rstrip("/")) or "Hand Tracker", t)] if t else []
+        else:
+            pairs = [(n, home if n == "~" else os.path.join(home, n)) for n in ([names] if isinstance(names, str) else names)]
+        for name, p in pairs:
+            if os.path.isdir(p) and not os.path.islink(p) and p not in [x[1] for x in out]:
+                out.append((name, p))
     return out
 
 
@@ -174,7 +213,7 @@ def shared_folders(node):
     those its switches share: [path] (simulated: HT_CLUSTER_FTP_FOLDERS for the exports)."""
     if node.simulate:
         out = [p for p in (os.environ.get("HT_CLUSTER_FTP_FOLDERS") or "").split(os.pathsep) if p and os.path.isdir(p)]
-    elif getattr(node, "windows", False):  # (no NFS: only its switches' folders)
+    elif getattr(node, "windows", False) or is_phone(node):  # (no NFS: only its switches' folders)
         out = []
     else:
         out = [p for p in exported(node, "/etc/exports") if os.path.isdir(p)]
@@ -187,7 +226,7 @@ def shared_folders(node):
 def sync_shares(node):
     """The switches' folders shared over NFS too (the root helper, to Tailscale's addresses only), but not those
     /etc/exports or Transmission's share has already; one that didn't go in is tried again after SHARE_RETRY_S."""
-    if node.simulate or getattr(node, "windows", False):  # (a Windows PC: over FTP only)
+    if node.simulate or getattr(node, "windows", False) or is_phone(node):  # (a Windows PC, a phone: over FTP only)
         return
     others = set(p for f in OTHERS for p in exported(node, f))
     need = [(n, p) for n, p in nfs_wanted(node) if p not in others]
@@ -245,7 +284,7 @@ def root_dir(node, folders):
     os.makedirs(root, exist_ok=True)
     want, names = {}, set()
     for f in folders:
-        name = os.path.basename(f.rstrip("/\\")) or "root"
+        name = label(node, f) or "root"
         base, n = name, 2
         while name.lower() in names:
             name, n = "%s %d" % (base, n), n + 1
@@ -347,7 +386,7 @@ def make_server(node, root, folders):
                 self.close()
 
     # (a Pi: every address, IPv4 too; on Windows "::" takes IPv6 only, so there its IPv4 ones, Tailscale's among them)
-    where = "127.0.0.1" if node.simulate else "0.0.0.0" if getattr(node, "windows", False) else "::"
+    where = "127.0.0.1" if node.simulate else "0.0.0.0" if getattr(node, "windows", False) or is_phone(node) else "::"
     return ThreadedFTPServer((where, ftp_port(node)), Handler)
 
 
@@ -363,6 +402,8 @@ def route_login(node, h, query):
     import ht_cluster
 
     ip = str(ht_cluster._ip(h.client_address[0]) or "")
+    if is_phone(node):  # (asked through a Pi, which says whose request it is: only a Pi with this phone's key gets here)
+        ip = str(ht_cluster._ip(h.headers.get("X-HT-Cluster-From") or "") or ip)
     if not ip:
         return node.send(h, 400, {"error": "No address to give a login for."})
     now = time.time()
@@ -405,6 +446,8 @@ def stopping(node):
 
 def status(node):
     if not available(node):
+        if is_phone(node):
+            return {"summary": "This app's build has no FTP server (a newer one has)", "ready": False}
         return {"summary": "Its FTP server isn't here yet: Get the FTP server puts it in (%s, about 0.2 MB)" % ("pyftpdlib, from PyPI" if getattr(node, "windows", False) else "Debian's"),
                 "ready": False, "missing": True,
                 "warnings": ["Sharing over the network didn't work: %s" % _share["error"]] if _share["error"] else []}
@@ -414,10 +457,15 @@ def status(node):
     warnings = ["Sharing over the network didn't work: %s" % _share["error"]] if _share["error"] else []
     if _share["capped"]:
         warnings.append("Only the first %d folders of your home are shared over the network (NFS)" % NFS_MAX)
+    if PLATFORM == "android" and is_phone(node) and any(node.setting("ftp", k) for k, _, _ in SHARE):
+        try:
+            os.listdir(home_dir(node))
+        except OSError:
+            warnings.append("Cluster can't read this phone's files yet: turn on All files access for it (Allow, under This phone in the cluster)")
     if not folders:
         return {"summary": "On, but this device shares no folders yet (its ⚙ settings, under FTP link, can share some)",
                 "ready": True, "port": PORT, "folders": [], "warnings": warnings}
-    names = [os.path.basename(f.rstrip("/\\")) or f for f in folders]
+    names = [label(node, f) for f in folders]
     return {"summary": "Phones and computers see %s over FTP (port %d)" % (", ".join(names), PORT), "ready": True, "port": PORT, "folders": names, "warnings": warnings}
 
 

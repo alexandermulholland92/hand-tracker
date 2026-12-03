@@ -140,6 +140,8 @@ function addWheels(app, folder) {
   const wheels = fs.readdirSync(folder).filter((f) => f.endsWith(sim ? "_arm64_iphonesimulator.whl" : "_arm64_iphoneos.whl"));
   if (!wheels.length) throw new Error(`No wheels for ${sim ? "the simulator" : "iPhones"} in ${folder}`);
   for (const w of wheels) execFileSync("unzip", ["-q", "-o", path.join(folder, w), "-d", site]);
+  // (pure Python, get-ios-wheels.sh's pure folder: pyftpdlib and the rest, as they are)
+  if (fs.existsSync(path.join(folder, "pure"))) execFileSync("ditto", [path.join(folder, "pure"), site]);
   const found = [];
   const walk = (d) => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {

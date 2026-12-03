@@ -357,6 +357,8 @@
       phone: true,
       list,
       addPi,
+      // (a phone's FTP link: a login it gives this phone, asked through the Pi that has its key)
+      ftpLogin: (target) => ask(target, "GET", "/api/ftp/login"),
       // (the Pis this app knows, as its own member service finds the others through them)
       seeds: () => [...new Set([...Object.values(known).filter((k) => !(k.node && ["android", "ios"].includes(k.node.platform))).map((k) => k.target),
         ...peers.list.filter((ip) => !phoneVia.has(ip))])].slice(0, 32),
@@ -411,6 +413,27 @@
   // what was said stay, by the device's name.)
   const Ftp = (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Ftp) || (window.desktop && window.desktop.cluster && window.desktop.cluster.ftp);
   const onComputer = !!(window.desktop && window.desktop.cluster && window.desktop.cluster.ftp);
+  // A phone's shared folders (the user, 2026-12-02: "can ftp work for phones too?"): a phone knows no one's key, so it
+  // gives a login (GET /api/ftp/login, asked through a Pi as phones are); on a computer, cluster-ftp.js asks for it.
+  const ftpLogins = new Map(); // a phone's address -> { user, key, at }
+  const isPhone = (pi) => !!(pi && pi.node && ["android", "ios"].includes(pi.node.platform));
+  async function ftpArgs(pi, extra) {
+    const args = { host: pi.target, ...extra };
+    if (!isPhone(pi) || onComputer || !api.ftpLogin) return args;
+    let l = ftpLogins.get(pi.target);
+    if (!l || Date.now() - l.at > 3600e3) {
+      const a = await api.ftpLogin(pi.target);
+      if (a.status !== 200 || !a.key) throw new Error(a.error || `It didn't give a login (it answered ${a.status}).`);
+      l = { user: String(a.user || "computer"), key: String(a.key), at: Date.now() };
+      ftpLogins.set(pi.target, l);
+    }
+    return { ...args, user: l.user, key: l.key };
+  }
+  // (one that didn't work: its login asked for again next time, a phone having started again, say)
+  const ftpFailed = (pi, e) => {
+    ftpLogins.delete(pi.target);
+    return (e && e.message) || String(e);
+  };
   const shownFiles = new Map(); // device's name -> { pi, path, entries, busy, error, note }
   const filesBoxes = new Map(); // device's name -> its box in the card showing now
   const sizeText = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} kB` : `${n} B`);
@@ -441,11 +464,11 @@
     if (opening) render(); // (its button shown pressed, its box in its card)
     else renderFiles(pi.name);
     try {
-      const a = await Ftp.list({ host: pi.target, path });
+      const a = await Ftp.list(await ftpArgs(pi, { path }));
       files.entries = (a.entries || []).sort((x, y) => (x.dir === y.dir ? x.name.localeCompare(y.name) : x.dir ? -1 : 1));
     } catch (e) {
       files.entries = [];
-      files.error = (e && e.message) || String(e);
+      files.error = ftpFailed(pi, e);
     }
     files.busy = false;
     renderFiles(pi.name);
@@ -477,10 +500,10 @@
     const send = el("button", { textContent: "Send a file here", disabled: files.path === "/" || files.busy, title: `A file from this ${onComputer ? "computer" : "phone"}, into this folder on the device` });
     send.onclick = async () => {
       try {
-        const a = await Ftp.upload({ host: files.pi.target, dir: files.path });
+        const a = await Ftp.upload(await ftpArgs(files.pi, { dir: files.path }));
         files.note = `Sent ${a.name}${a.size >= 0 ? ` (${sizeText(a.size)})` : ""}.`;
       } catch (e) {
-        files.note = (e && e.message) || String(e);
+        files.note = ftpFailed(files.pi, e);
       }
       if (shownFiles.get(name) === files) openFiles(files.pi, files.path);
     };
@@ -489,9 +512,9 @@
       const folder = (prompt("The new folder's name:") || "").trim();
       if (!folder || /[\/\\]/.test(folder)) return;
       try {
-        await Ftp.mkdir({ host: files.pi.target, path: joinPath(files.path, folder) });
+        await Ftp.mkdir(await ftpArgs(files.pi, { path: joinPath(files.path, folder) }));
       } catch (e) {
-        files.note = (e && e.message) || String(e);
+        files.note = ftpFailed(files.pi, e);
       }
       if (shownFiles.get(name) === files) openFiles(files.pi, files.path);
     };
@@ -509,10 +532,10 @@
           renderFiles(name);
         });
         try {
-          const got = await Ftp.download({ host: files.pi.target, path: joinPath(files.path, e.name), name: e.name, size: e.size });
+          const got = await Ftp.download(await ftpArgs(files.pi, { path: joinPath(files.path, e.name), name: e.name, size: e.size }));
           files.note = onComputer && !(got && got.saved) ? "" : `${e.name} is in ${(got && got.saved) || "Downloads"}.`;
         } catch (err) {
-          files.note = `${e.name}: ${(err && err.message) || err}`;
+          files.note = `${e.name}: ${ftpFailed(files.pi, err)}`;
         } finally {
           if (handle && handle.remove) handle.remove();
         }

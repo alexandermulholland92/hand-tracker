@@ -147,7 +147,9 @@ public class MemberService extends Service {
                     .put("HT_CLUSTER_SEEDS", p.getString("seeds", ""))
                     .put("HT_CLUSTER_STATE", state.getAbsolutePath())
                     .put("HT_CLUSTER_PORT", String.valueOf(PORT))
-                    .put("HOME", getFilesDir().getAbsolutePath());
+                    .put("HOME", getFilesDir().getAbsolutePath())
+                    // (the phone's storage, its shared folders' top: modules/ftp.py, once All files access is on)
+                    .put("HT_CLUSTER_PHONE_STORAGE", android.os.Environment.getExternalStorageDirectory().getAbsolutePath());
             // (its Hand Tracker apps' takes, Documents/Hand Tracker, shared with the cluster as a Pi's are: only once this
             // app may read them there, All files access; told later too, as it's allowed: check())
             String takes = takesFolder();

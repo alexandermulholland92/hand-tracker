@@ -198,7 +198,12 @@ def main():
         have_ftp = True
     except ImportError:
         have_ftp = False
-    ftp_port = free_port()
+    ftp_port, phone_ftp = free_port(), free_port()
+    phone_home = os.path.join(tmp, "phone-storage")  # (the Android phone's storage: its shared folders, the user, 2026-12-02)
+    for d in ("Download", "DCIM", "Music", "Documents", "Android"):
+        os.makedirs(os.path.join(phone_home, d))
+    with open(os.path.join(phone_home, "Download", "song.txt"), "w", encoding="utf-8") as f:
+        f.write("from the phone's Downloads")
 
     def start(name, port, peers, extra):
         env = dict(os.environ, HT_CLUSTER_SIM_NAME=name, HT_CLUSTER_SIM_PEERS=",".join("127.0.0.1:%d" % p for p in peers),
@@ -225,8 +230,10 @@ def main():
         wait_for(lambda: ask(pi, "GET", "/api/node")[0] == 200, 20)
         ask(pi, "POST", "/api/settings", {"module": "jobs", "key": "home", "value": True})
         ask(pi, "POST", "/api/settings", {"module": "jobs", "key": "take", "value": False})
-        start("OnePlus", phone, [pi], phone_env("android", "OnePlus", "80,charging"))
-        start("iPhone", iphone, [pi], phone_env("ios", "iPhone", "55"))
+        ftp_env = lambda port: ({"HT_CLUSTER_FTP_PORT": str(port), **({"PYTHONPATH": ftp_lib + os.pathsep + os.environ.get("PYTHONPATH", "")} if ftp_lib else {})}
+                                if have_ftp else {})
+        start("OnePlus", phone, [pi], {**phone_env("android", "OnePlus", "80,charging"), **ftp_env(phone_ftp), "HT_CLUSTER_FTP_HOME": phone_home})
+        start("iPhone", iphone, [pi], {**phone_env("ios", "iPhone", "55"), **ftp_env(free_port())})
 
         # each phone's key: given to pi, which reaches it with it
         node = wait_for(lambda: (lambda c, d: d if c == 200 and d.get("name") == "OnePlus" else None)(*ask(pi, "GET", "/api/node", headers=via(phone))), 40)
@@ -236,7 +243,12 @@ def main():
         code3, d3 = ask(pi, "POST", "/api/phone", {"key": "short"})
         check("A request to a phone without its key, or with another, is refused; pi takes only a real key", code == 403 and code2 == 403 and code3 == 400, (code, code2, code3))
         mods = sorted(m["name"] for m in (node or {}).get("modules", []))
-        check("A phone runs only the modules made for phones (health, jobs, downloads)", mods == ["downloads", "health", "jobs"], mods)
+        check("A phone runs only the modules made for phones (health, jobs, downloads, its FTP link)", mods == ["downloads", "ftp", "health", "jobs"], mods)
+        isets = [s["key"] for s in (module(wait_for(lambda: (lambda c, d: d if c == 200 and d.get("name") == "iPhone" else None)(*ask(pi, "GET", "/api/node", headers=via(iphone))), 40), "ftp") or {}).get("settings", [])]
+        asets = [s["key"] for s in (module(node, "ftp") or {}).get("settings", [])]
+        check("...its FTP link's switches: Android's storage, Downloads, photos, takes, Music, Documents; the iPhone's own folder; each off",
+              asets == ["shareRoot", "shareDownloads", "sharePhotos", "shareTakes", "shareMusic", "shareDocuments"] and isets == ["shareFiles"]
+              and not any(s.get("value") for s in (module(node, "ftp") or {}).get("settings", [])), (asets, isets))
         dl = (module(node, "downloads") or {}).get("status") or {}
         check("...its downloads too: its own Transmission (the app's), no splitting by pieces (no libtorrent there)", bool(module(node, "downloads")) and dl.get("pieces") in (False, None), dl)
         st = (module(node, "health") or {}).get("status") or {}
@@ -369,6 +381,51 @@ def main():
             check("A computer's Cluster app: pi gives it a login (asked of pi), with which it sees the shared folder; the same one asked again; another key, or its key as a phone's, refused",
                   code == 200 and isinstance(login, dict) and login.get("user") == "computer" and not comp.get("error") and comp.get("top") == ["shared"]
                   and comp["same"] and comp.get("computer") == "refused" and comp.get("OnePlus") == "refused", comp)
+            # a phone's own shared folders (the user, 2026-12-02: "can ftp work for phones too?"): its switches, and a login
+            # it gives, asked through pi (only pi has the phone's key), for the asker's address
+            ph = {}
+            for k in ("shareDownloads", "sharePhotos"):
+                ask(pi, "POST", "/api/settings", {"module": "ftp", "key": k, "value": True}, headers=via(phone))
+            ph["direct"] = ask(phone, "GET", "/api/ftp/login")[0]
+            lc, plogin = wait_for(lambda: (lambda c, d: (c, d) if c == 200 else None)(*ask(pi, "GET", "/api/ftp/login", headers=via(phone))), 30) or (0, {})
+            ph["login"] = lc
+
+            def phone_ftp_try(user, word):
+                c = ftplib.FTP()
+                c.connect("127.0.0.1", phone_ftp, timeout=10)
+                c.login(user, word)
+                return c
+
+            try:
+                c = wait_for(lambda: (lambda c: c if sorted(c.nlst("/")) == ["DCIM", "Download"] else c.quit() and None)(phone_ftp_try("computer", plogin.get("key", ""))), 20)
+                ph["top"] = sorted(c.nlst("/")) if c else None
+                if c:
+                    got = io.BytesIO()
+                    c.retrbinary("RETR /Download/song.txt", got.write)
+                    ph["fetched"] = got.getvalue()
+                    c.storbinary("STOR /DCIM/sent.jpg", io.BytesIO(b"to the phone"))
+                    try:
+                        c.cwd("/Android")
+                        ph["android"] = "opened"
+                    except ftplib.error_perm:
+                        ph["android"] = "refused"
+                    c.quit()
+            except Exception as e:
+                ph["error"] = repr(e)
+            for user, word in (("computer", "x" * 43), ("OnePlus", key)):
+                try:
+                    phone_ftp_try(user, word).quit()
+                    ph[user] = "let in"
+                except ftplib.error_perm:
+                    ph[user] = "refused"
+            ask(pi, "POST", "/api/settings", {"module": "ftp", "key": "shareRoot", "value": True}, headers=via(phone))
+            fst = wait_for(lambda: (lambda st: st if "Phone storage" in (st.get("folders") or []) else None)(
+                (module((lambda c, d: d if c == 200 else {})(*ask(pi, "GET", "/api/node", headers=via(phone))), "ftp") or {}).get("status") or {}), 20)
+            ph["folders"] = (fst or {}).get("folders")
+            check("A phone shares its folders over FTP: the switches' folders only (Downloads, DCIM), with a login asked through pi (not of the phone itself); fetched from, sent to; other keys refused",
+                  ph["direct"] == 403 and ph["login"] == 200 and not ph.get("error") and ph.get("top") == ["DCIM", "Download"] and ph.get("fetched") == b"from the phone's Downloads"
+                  and os.path.exists(os.path.join(phone_home, "DCIM", "sent.jpg")) and ph.get("android") == "refused" and ph.get("computer") == "refused" and ph.get("OnePlus") == "refused", ph)
+            check("...its whole storage too, shown as Phone storage", ph["folders"] == ["Phone storage", "Download", "DCIM"] or (ph["folders"] or [None])[0] == "Phone storage", ph["folders"])
         else:
             print("SKIP  the FTP link (no pyftpdlib: HT_TEST_PYFTPDLIB)")
 

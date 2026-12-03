@@ -46,6 +46,8 @@ import java.util.regex.Pattern;
  *   download({ host, path, name, size }) -> { saved }  into the phone's Downloads, "progress" { name, got, size } as it goes
  *   upload({ host, dir }) -> { name, size }  a file picked on the phone, sent into that folder
  *   mkdir({ host, path }) -> {}
+ * Each may carry { user, key }: a login the device gave (a phone's shared folders: GET /api/ftp/login, asked through a
+ * Pi, as phones are asked), used instead of this phone's own name and key (which only the Pis and PCs know).
  * Only over Tailscale (the Pi takes nothing else); passive FTP, binary. Only the Cluster app has it.
  */
 @CapacitorPlugin(name = "Ftp")
@@ -54,20 +56,29 @@ public class FtpPlugin extends Plugin {
     private static final Pattern HOST = Pattern.compile("^(100\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)$");
     private static final Pattern PATH = Pattern.compile("^/[^\\u0000-\\u001f]{0,1000}$");
     private static final Pattern NAME = Pattern.compile("^[^/\\\\\\u0000-\\u001f]{1,200}$");
+    private static final Pattern LOGIN_USER = Pattern.compile("^computer$");
+    private static final Pattern LOGIN_KEY = Pattern.compile("^[A-Za-z0-9_-]{20,64}$");
     private final ExecutorService pool = Executors.newCachedThreadPool();
 
-    private FTPClient connect(String host) throws IOException {
+    private FTPClient connect(PluginCall call) throws IOException {
+        String host = call.getString("host", "");
         if (host == null || !HOST.matcher(host).matches()) throw new IOException("That isn't a device of the cluster.");
         Context c = getContext();
-        File keyFile = new File(new File(c.getFilesDir(), "cluster-state"), "phone-key");
-        if (!keyFile.exists()) throw new IOException("Turn on This phone in the cluster first: the devices know this phone by its key.");
-        String key;
-        try (InputStream in = new FileInputStream(keyFile)) {
-            byte[] b = new byte[256];
-            int n = in.read(b);
-            key = new String(b, 0, Math.max(0, n), StandardCharsets.US_ASCII).trim();
+        String name, key;
+        String givenUser = call.getString("user"), givenKey = call.getString("key");
+        if (givenUser != null && givenKey != null && LOGIN_USER.matcher(givenUser).matches() && LOGIN_KEY.matcher(givenKey).matches()) {
+            name = givenUser; // (a login the device gave: a phone's shared folders)
+            key = givenKey;
+        } else {
+            File keyFile = new File(new File(c.getFilesDir(), "cluster-state"), "phone-key");
+            if (!keyFile.exists()) throw new IOException("Turn on This phone in the cluster first: the devices know this phone by its key.");
+            try (InputStream in = new FileInputStream(keyFile)) {
+                byte[] b = new byte[256];
+                int n = in.read(b);
+                key = new String(b, 0, Math.max(0, n), StandardCharsets.US_ASCII).trim();
+            }
+            name = c.getSharedPreferences(MemberService.PREFS, Context.MODE_PRIVATE).getString("name", MemberService.defaultName());
         }
-        String name = c.getSharedPreferences(MemberService.PREFS, Context.MODE_PRIVATE).getString("name", MemberService.defaultName());
         FTPClient f = new FTPClient();
         f.setConnectTimeout(10000);
         f.setDefaultTimeout(30000);
@@ -108,7 +119,7 @@ public class FtpPlugin extends Plugin {
         pool.execute(() -> {
             FTPClient f = null;
             try {
-                f = connect(call.getString("host", ""));
+                f = connect(call);
                 String p = path(call, "path");
                 JSArray entries = new JSArray();
                 for (FTPFile e : f.listFiles(p)) {
@@ -137,7 +148,7 @@ public class FtpPlugin extends Plugin {
         pool.execute(() -> {
             FTPClient f = null;
             try {
-                f = connect(call.getString("host", ""));
+                f = connect(call);
                 if (!f.makeDirectory(path(call, "path"))) throw new IOException("The folder wasn't made: " + f.getReplyString().trim());
                 call.resolve();
             } catch (Exception e) {
@@ -160,7 +171,7 @@ public class FtpPlugin extends Plugin {
                 if (name == null || !NAME.matcher(name).matches()) throw new IOException("Not a name it can save.");
                 Object given = call.getData().opt("size");
                 long size = given instanceof Number ? ((Number) given).longValue() : -1L;
-                f = connect(call.getString("host", ""));
+                f = connect(call);
                 OutputStream os;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ContentValues v = new ContentValues();
@@ -242,7 +253,7 @@ public class FtpPlugin extends Plugin {
                 }
                 if (name == null || !NAME.matcher(name).matches()) throw new IOException("That file's name can't go there.");
                 String dir = path(call, "dir");
-                f = connect(call.getString("host", ""));
+                f = connect(call);
                 String to = (dir.endsWith("/") ? dir : dir + "/") + name;
                 try (InputStream in = resolver.openInputStream(uri)) {
                     if (in == null) throw new IOException("The file couldn't be read.");

@@ -743,6 +743,8 @@ public class MemberPlugin: CAPPlugin, CAPBridgedPlugin {
             "HT_CLUSTER_NATIVE_CALL": String(UInt(bitPattern: unsafeBitCast(htNativeCall, to: Int.self))),
             "HT_CLUSTER_NATIVE_FREE": String(UInt(bitPattern: unsafeBitCast(htNativeFree, to: Int.self))),
             "HT_CLUSTER_ORT": Bundle.main.bundlePath + "/Frameworks/ClusterORT.framework/ClusterORT",
+            // (this app's own folder, the one the Files app shows: what it shares over FTP, modules/ftp.py)
+            "HT_CLUSTER_PHONE_FILES": FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path,
         ]
     }
 

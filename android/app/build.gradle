@@ -167,14 +167,55 @@ try {
 // Python for the Cluster app's member service (Chaquopy): 3.13 (the newest with numpy and Pillow for Android phones),
 // built with this computer's Python 3.13 (Chaquopy finds it: py -3.13), numpy and Pillow for the animal model's
 // pictures. Its own code is assets (copied to the phone's files: the service reads its modules from its folder); only
-// the small starter is Python here (src/cluster/python).
+// the small starter is Python here (src/cluster/python). pyftpdlib (with asyncore and asynchat, which Python 3.12 left
+// out) for the phone's own FTP link: its shared folders (modules/ftp.py).
+// pyftpdlib has only its source on PyPI and Chaquopy installs wheels only: its source (its SHA-256 checked) made a wheel
+// here, as it is (pure Python: its package folder and the wheel's own files).
+def ftpWheelDir = new File(buildDir, "ftp-wheel")
+def ftpWheel = new File(ftpWheelDir, "pyftpdlib-2.2.0-py3-none-any.whl")
 if (clusterBuild) {
+    tasks.register("pyftpdlibWheel") {
+        outputs.file(ftpWheel)
+        doLast {
+            def sha = "4ba0642078792df63dd3b2e9c8f838f2a3ecf428c7518d5921c0530d53512acf"
+            def url = "https://files.pythonhosted.org/packages/f9/42/8751c5f58ae59b09e070da4fa322ae9693a340d2cc456b5a380b2c1ee47a/pyftpdlib-2.2.0.tar.gz"
+            def hashOf = { File f -> java.security.MessageDigest.getInstance("SHA-256").digest(f.bytes).encodeHex().toString() }
+            ftpWheelDir.mkdirs()
+            def sdist = new File(ftpWheelDir, "pyftpdlib-2.2.0.tar.gz")
+            if (!sdist.exists() || hashOf(sdist) != sha) new URL(url).withInputStream { i -> sdist.withOutputStream { it << i } }
+            if (hashOf(sdist) != sha) throw new GradleException("pyftpdlib-2.2.0.tar.gz isn't the one expected (its SHA-256 differs).")
+            def tree = new File(ftpWheelDir, "tree")
+            project.delete(tree)
+            project.copy {
+                from(tarTree(resources.gzip(sdist))) { include "pyftpdlib-2.2.0/pyftpdlib/**"; exclude "**/test/**" }
+                into tree
+                eachFile { it.path = it.path.substring("pyftpdlib-2.2.0/".length()) }
+                includeEmptyDirs = false
+            }
+            def info = new File(tree, "pyftpdlib-2.2.0.dist-info")
+            info.mkdirs()
+            new File(info, "METADATA").text = "Metadata-Version: 2.1\nName: pyftpdlib\nVersion: 2.2.0\n"
+            new File(info, "WHEEL").text = "Wheel-Version: 1.0\nGenerator: hand-tracker\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+            def rows = [] // (each file's SHA-256 and size, as a wheel's RECORD has them)
+            tree.eachFileRecurse(groovy.io.FileType.FILES) {
+                def hash = Base64.getUrlEncoder().withoutPadding().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(it.bytes))
+                rows << tree.toPath().relativize(it.toPath()).toString().replace("\\", "/") + ",sha256=" + hash + "," + it.length()
+            }
+            new File(info, "RECORD").text = (rows + ["pyftpdlib-2.2.0.dist-info/RECORD,,"]).join("\n") + "\n"
+            ftpWheel.delete()
+            ant.zip(destfile: ftpWheel, basedir: tree)
+        }
+    }
+    tasks.matching { it.name ==~ /install.*PythonRequirements/ }.configureEach { dependsOn "pyftpdlibWheel" }
     chaquopy {
         defaultConfig {
             version = "3.13"
             pip {
                 install "numpy==1.26.2"
                 install "pillow==11.0.0"
+                install ftpWheel.path
+                install "pyasyncore==1.0.4"
+                install "pyasynchat==1.0.4"
             }
         }
     }

@@ -1085,6 +1085,9 @@ class Node:
             key = self.phone_key_for(target)
             if key:
                 conn.putheader("X-HT-Cluster-Key", key)
+                # (whose request it is, for a phone: its FTP link gives a login for that device's address, as it can't
+                # tell who's asking otherwise; only a request this Pi let in, from this account's devices, gets here)
+                conn.putheader("X-HT-Cluster-From", str(_ip(h.client_address[0]) or ""))
             if h.headers.get("Content-Type"):
                 conn.putheader("Content-Type", h.headers["Content-Type"])
             if n or method != "GET":

@@ -301,9 +301,15 @@ public class FtpPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate {
     // (the build's simulator check only, launched with -HTSelfTest: the simulated Pi's FTP link, on this computer)
     private var selfTest: Bool { ProcessInfo.processInfo.arguments.contains("-HTSelfTest") }
 
-    private func client(_ host: String) throws -> FtpClient {
+    // (a call may carry { user, key }: a login the device gave, for a phone's shared folders, asked through a Pi; else
+    // this iPhone's own name and key, which the Pis and PCs know)
+    private func client(_ host: String, _ call: CAPPluginCall) throws -> FtpClient {
         guard host.range(of: Self.HOST, options: .regularExpression) != nil || (selfTest && host == "127.0.0.1") else {
             throw FtpClient.Failure(text: "That isn't a device of the cluster.")
+        }
+        if let u = call.getString("user"), let k = call.getString("key"), u == "computer",
+           k.range(of: "^[A-Za-z0-9_-]{20,64}$", options: .regularExpression) != nil {
+            return try FtpClient(host: host, port: Self.PORT, user: u, key: k)
         }
         let state = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("cluster-state")
         guard let key = (try? String(contentsOf: state.appendingPathComponent("phone-key"), encoding: .utf8))?
@@ -334,7 +340,7 @@ public class FtpPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate {
     @objc func list(_ call: CAPPluginCall) {
         work(call) {
             let p = try self.path(call, "path")
-            let f = try self.client(call.getString("host") ?? "")
+            let f = try self.client(call.getString("host") ?? "", call)
             defer { f.close() }
             let entries = try f.list(p)
             return ["path": p, "entries": entries]
@@ -344,7 +350,7 @@ public class FtpPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate {
     @objc func mkdir(_ call: CAPPluginCall) {
         work(call) {
             let p = try self.path(call, "path")
-            let f = try self.client(call.getString("host") ?? "")
+            let f = try self.client(call.getString("host") ?? "", call)
             defer { f.close() }
             try f.mkdir(p)
             return [:]
@@ -359,7 +365,7 @@ public class FtpPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate {
             let name = call.getString("name") ?? ""
             guard name.range(of: Self.NAME, options: .regularExpression) != nil, name != ".", name != ".." else { throw FtpClient.Failure(text: "Not a file there.") }
             let size = Int64(call.getDouble("size") ?? -1)
-            let f = try self.client(call.getString("host") ?? "")
+            let f = try self.client(call.getString("host") ?? "", call)
             defer { f.close() }
             let file = FtpPlugin.unique(name)
             do {
@@ -426,7 +432,7 @@ public class FtpPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate {
         work(call) {
             defer { if !keep { try? FileManager.default.removeItem(at: file) } }
             guard name.range(of: Self.NAME, options: .regularExpression) != nil, name != ".", name != ".." else { throw FtpClient.Failure(text: "That file's name can't be used there.") }
-            let f = try self.client(host)
+            let f = try self.client(host, call)
             defer { f.close() }
             let sent = try f.store(dir.replacingOccurrences(of: "/+$", with: "", options: .regularExpression) + "/" + name, from: file)
             return ["name": name, "size": sent]
