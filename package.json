@@ -83,6 +83,7 @@
       "ps4cam/ps4cam_helper.py",
       "!oak/__pycache__/**",
       "models/**",
+      "three-examples/**",
       "index.html",
       "viewer.html",
       "camera-tile.html",

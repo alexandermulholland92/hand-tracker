@@ -170,6 +170,14 @@ function ownApp() {
   ];
 }
 
+// three.js's examples (its loaders, exporters and controls: 3D Models, the viewer, the main page) copied beside the app
+// as three-examples/: electron-builder leaves every node_modules folder named "examples" out, whatever "files" says
+// (NodeModuleCopyHelper), so a built app had none (the user's Pi, 2026-12-02: "three.js's loaders aren't on this
+// page"); the app serves node_modules/three/examples/ from there (electron/main.js).
+const threeExamples = path.join(__dirname, "..", "three-examples");
+fs.rmSync(threeExamples, { recursive: true, force: true });
+fs.cpSync(path.join(__dirname, "..", "node_modules", "three", "examples", "js"), path.join(threeExamples, "js"), { recursive: true });
+
 let status = 1;
 try {
   const args = ["electron-builder", PLATFORM[target], TARGET[target], ...(arch ? [`--${arch}`] : []), `-c.extraMetadata.buildTime=${new Date().toISOString()}`, ...(commit ? [`-c.extraMetadata.commit=${commit}`] : [])];
@@ -178,6 +186,7 @@ try {
   const result = spawnSync("npx", args, { stdio: "inherit", shell: true });
   status = result.status === null ? 1 : result.status;
 } finally {
+  fs.rmSync(threeExamples, { recursive: true, force: true });
   if (swapFfmpeg) {
     fs.rmSync(ffmpeg, { force: true });
     fs.renameSync(ffmpeg + ".host", ffmpeg);

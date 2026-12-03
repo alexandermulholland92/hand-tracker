@@ -253,8 +253,12 @@ function serveAppFiles() {
     if (rel === "/" || rel === "") rel = "/index.html";
     const filePath = path.normalize(path.join(APP_ROOT, rel));
     if (!filePath.startsWith(APP_ROOT + path.sep)) return new Response("Forbidden", { status: 403 });
+    // (three.js's examples, in a built app: beside it as three-examples/, electron-builder having left node_modules'
+    // "examples" folders out: scripts/dist.js)
+    const three = "/node_modules/three/examples/";
+    const alt = rel.replace(/\\/g, "/").startsWith(three) ? path.normalize(path.join(APP_ROOT, "three-examples", rel.replace(/\\/g, "/").slice(three.length))) : null;
     try {
-      const data = await readFile(filePath);
+      const data = await readFile(filePath).catch((e) => (alt && alt.startsWith(APP_ROOT + path.sep) ? readFile(alt) : Promise.reject(e)));
       const type = MIME[path.extname(filePath).toLowerCase()] || "application/octet-stream";
       return new Response(data, { headers: { "Content-Type": type } });
     } catch {
