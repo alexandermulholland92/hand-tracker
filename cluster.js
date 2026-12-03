@@ -403,12 +403,14 @@
       },
     };
   }
-  // ---------- a Pi's shared folders, over its FTP link (the Cluster app on Android: its Ftp plugin) ----------
+  // ---------- a Pi's shared folders, over its FTP link (the Cluster app on Android: its Ftp plugin; on an iPhone
+  // ClusterFtp.swift; on a computer electron/cluster-ftp.js, the user, 2026-12-02: "allow computers to run the ftp as well") ----------
   // Each device's inside its own card, in its FTP link module (the user, 2026-11-29: "move the file explorer for the ftp
   // for each device inside their device module rather than at the top of the page"), opened and closed with its card's
   // Shared folders button; several devices' at once. (Its card is drawn again every few seconds: what's open, where, and
   // what was said stay, by the device's name.)
-  const Ftp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Ftp;
+  const Ftp = (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Ftp) || (window.desktop && window.desktop.cluster && window.desktop.cluster.ftp);
+  const onComputer = !!(window.desktop && window.desktop.cluster && window.desktop.cluster.ftp);
   const shownFiles = new Map(); // device's name -> { pi, path, entries, busy, error, note }
   const filesBoxes = new Map(); // device's name -> its box in the card showing now
   const sizeText = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} kB` : `${n} B`);
@@ -472,7 +474,7 @@
     close.onclick = () => closeFiles(name);
     const up = el("button", { textContent: "↑ Up", disabled: files.path === "/" || files.busy });
     up.onclick = () => openFiles(files.pi, files.path.replace(/\/[^/]*\/?$/, "") || "/");
-    const send = el("button", { textContent: "Send a file here", disabled: files.path === "/" || files.busy, title: "A file from this phone, into this folder on the device" });
+    const send = el("button", { textContent: "Send a file here", disabled: files.path === "/" || files.busy, title: `A file from this ${onComputer ? "computer" : "phone"}, into this folder on the device` });
     send.onclick = async () => {
       try {
         const a = await Ftp.upload({ host: files.pi.target, dir: files.path });
@@ -498,7 +500,8 @@
       row.onclick = async () => {
         if (e.dir) return openFiles(files.pi, joinPath(files.path, e.name));
         const into = window.Capacitor && window.Capacitor.getPlatform && window.Capacitor.getPlatform() === "ios" ? "this iPhone's files (the Files app)" : "this phone's Downloads";
-        if (!confirm(`Fetch ${e.name} (${sizeText(e.size)}) into ${into}?`)) return;
+        // (a computer: its Save dialog asks where, which is the asking)
+        if (!onComputer && !confirm(`Fetch ${e.name} (${sizeText(e.size)}) into ${into}?`)) return;
         files.note = `Fetching ${e.name}…`;
         renderFiles(name);
         const handle = await Ftp.addListener("progress", (p) => {
@@ -507,7 +510,7 @@
         });
         try {
           const got = await Ftp.download({ host: files.pi.target, path: joinPath(files.path, e.name), name: e.name, size: e.size });
-          files.note = `${e.name} is in ${(got && got.saved) || "Downloads"}.`;
+          files.note = onComputer && !(got && got.saved) ? "" : `${e.name} is in ${(got && got.saved) || "Downloads"}.`;
         } catch (err) {
           files.note = `${e.name}: ${(err && err.message) || err}`;
         } finally {
@@ -687,6 +690,8 @@
     // (on the home too: it takes a share of a split as the other computers do)
     if (m.name === "downloads" && a.name === "getLibtorrent") return st.ready && st.pieces === false;
     if (m.name === "downloads" && a.name === "getTransmission") return st.ready === false;
+    // (the FTP server: only where it isn't there yet)
+    if (m.name === "ftp" && a.name === "getFtp") return st.missing === true;
     // (Hand Tracker's apps, modules/installs.py: only the ones not on that device, where it can put them in, one at a time)
     if (m.name === "installs" && a.name.startsWith("install-")) return !!st.canInstall && !st.doing && (st.apps || []).some((x) => `install-${x.slug}` === a.name && !x.here);
     return true;

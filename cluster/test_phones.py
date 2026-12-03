@@ -344,6 +344,31 @@ def main():
             check("...with it as pi's whole home, nothing hidden in it is listed, fetched, opened or sent there",
                   out.get("list") == ["film.txt", "sent.txt"] and [out.get(k) for k in ("getHidden", "cdHidden", "putHidden")] == ["refused"] * 3
                   and not os.path.exists(os.path.join(shared, ".evil")), out)
+            # a computer's Cluster app (electron/cluster-ftp.js): a login asked of pi itself, for its own address only
+            comp = {}
+            code, login = ask(pi, "GET", "/api/ftp/login")
+            comp["login"] = (code, sorted(login) if isinstance(login, dict) else login)
+            try:
+                c = ftplib.FTP()
+                c.connect("127.0.0.1", ftp_port, timeout=10)
+                c.login("computer", login.get("key") if isinstance(login, dict) else "")
+                comp["top"] = sorted(c.nlst("/"))
+                c.quit()
+            except Exception as e:
+                comp["error"] = repr(e)
+            code2, again = ask(pi, "GET", "/api/ftp/login")
+            comp["same"] = code2 == 200 and isinstance(again, dict) and isinstance(login, dict) and again.get("key") == login.get("key")
+            for user, word in (("computer", "x" * 43), ("OnePlus", login.get("key") if isinstance(login, dict) else "")):
+                try:
+                    c = ftplib.FTP()
+                    c.connect("127.0.0.1", ftp_port, timeout=10)
+                    c.login(user, word)
+                    comp[user] = "let in"
+                except ftplib.error_perm:
+                    comp[user] = "refused"
+            check("A computer's Cluster app: pi gives it a login (asked of pi), with which it sees the shared folder; the same one asked again; another key, or its key as a phone's, refused",
+                  code == 200 and isinstance(login, dict) and login.get("user") == "computer" and not comp.get("error") and comp.get("top") == ["shared"]
+                  and comp["same"] and comp.get("computer") == "refused" and comp.get("OnePlus") == "refused", comp)
         else:
             print("SKIP  the FTP link (no pyftpdlib: HT_TEST_PYFTPDLIB)")
 

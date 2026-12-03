@@ -572,6 +572,24 @@ contextBridge.exposeInMainWorld("desktop", {
       ipcRenderer.on("cluster:progress", listener);
       return () => ipcRenderer.removeListener("cluster:progress", listener);
     },
+    // (a device's shared folders over its FTP link, as on a phone: electron/cluster-ftp.js, with the phones' Ftp plugin's
+    // calls: list, mkdir, download (where: a Save dialog), upload (a file picked here), and its "progress")
+    ftp: (() => {
+      const call = (channel, what) => ipcRenderer.invoke(channel, what).catch((e) => {
+        throw new Error(String((e && e.message) || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+      });
+      return {
+        list: (what) => call("cluster:ftp-list", what),
+        mkdir: (what) => call("cluster:ftp-mkdir", what),
+        download: (what) => call("cluster:ftp-download", what),
+        upload: (what) => call("cluster:ftp-upload", what),
+        addListener: async (_name, cb) => {
+          const listener = (_event, p) => cb(p);
+          ipcRenderer.on("cluster:ftp-progress", listener);
+          return { remove: () => ipcRenderer.removeListener("cluster:ftp-progress", listener) };
+        },
+      };
+    })(),
   },
   // 3D Models' library as files, shared by Hand Tracker and the 3D Models app (electron/model-store.js; model-library.js
   // uses it where shared() says so): list() -> entries; get(id) -> entry | null; glb(id) -> ArrayBuffer | null;

@@ -17,7 +17,9 @@
  * page as a Pi serves it (a second Pi asked through it, a job from a file picked there, its results
  * saved from a one-time link, another site's page refused); a Pi that stops answering faded, with
  * Forget; Hand Tracker ↗ at the top (the app started on a computer or phone, or offered where it's missing; a
- * browser's opens its page). The service's own checks: cluster/test_cluster.py.
+ * browser's opens its page); with pyftpdlib (HT_TEST_PYFTPDLIB: a folder with it, for a Python that has asyncore), the
+ * Pi's shared folders opened from this computer over its FTP link (a file fetched, one sent). The service's own checks:
+ * cluster/test_cluster.py.
  */
 const { app, BrowserWindow } = require("electron");
 const { spawn, spawnSync } = require("child_process");
@@ -139,6 +141,11 @@ const letter = path.join(tmp, "letter.txt");
 fs.writeFileSync(letter, "hello from this computer\n");
 const saveIn = path.join(tmp, "saved");
 fs.mkdirSync(saveIn);
+// (the Pi's FTP link, with pyftpdlib: a shared folder, as its NFS exports would be)
+const ftpLib = process.env.HT_TEST_PYFTPDLIB || "";
+const ftpShared = path.join(tmp, "ftp-shared", "shared");
+fs.mkdirSync(ftpShared, { recursive: true });
+fs.writeFileSync(path.join(ftpShared, "film.txt"), "a film");
 const { dialog } = require("electron");
 dialog.showOpenDialog = async (_win, options) => ({ canceled: false, filePaths: (options.properties || []).includes("openDirectory") ? [saveIn] : [letter] });
 
@@ -191,6 +198,7 @@ app.whenReady().then(async () => {
         HT_CLUSTER_SIM_NAME: os.hostname().split(".")[0], HT_CLUSTER_ROOT_HELPER: fakeHelper, HT_TEST_HELPER_LOG: path.join(tmp, "helper.log"), HT_TEST_FAKE_TR: fakeTr,
         HT_CLUSTER_TR_PORT: String(await freePort()), HT_CLUSTER_TR_OLD_PORT: String(await freePort()), HT_CLUSTER_TR_CONFIG: trConfig, HT_CLUSTER_SIM_GTK: gtk,
         HT_CLUSTER_SIM_HOME: trHome, HT_CLUSTER_SIM_FAST: "1",
+        ...(ftpLib ? { PYTHONPATH: [ftpLib, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter), HT_CLUSTER_FTP_FOLDERS: ftpShared, HT_CLUSTER_FTP_PORT: String(await freePort()) } : {}),
       },
       stdio: "ignore",
     });
@@ -237,6 +245,31 @@ app.whenReady().then(async () => {
         && a.url.startsWith("https://github.com/alexandermulholland92/hand-tracker/releases/download/latest-build/")) && /This computer's apps/.test(mine.btn) && /not on this computer/.test(mine.box),
       mine);
     await js(`document.getElementById("phoneAppsBox").hidden = true; true`);
+    // The Pi's shared folders from this computer, over its FTP link (the user, 2026-12-02: "allow computers to run the ftp
+    // as well"; electron/cluster-ftp.js, with a login the Pi gives this computer): its Shared folders button, a folder
+    // opened, a file fetched where the Save dialog says, one of this computer's sent into it
+    if (ftpLib) {
+      const filesText = () => js("(document.querySelector('#pis .files') || {}).innerText || ''");
+      const row = (name) => js(`(() => { const r = [...document.querySelectorAll('#pis .files .fileRow')].find((x) => x.textContent.includes(${JSON.stringify(name)})); if (r) r.click(); return !!r; })()`);
+      const opened = await until(() => js("(() => { const b = [...document.querySelectorAll('#pis button')].find((x) => x.textContent === 'Shared folders'); if (b) b.click(); return !!b; })()"), 30000);
+      const top = await until(async () => { const t = await filesText(); return /shared/.test(t) && !/Looking/.test(t) && t; }, 20000);
+      const getFtp = await js("[...document.querySelectorAll('#pis button')].some((b) => /^Get the FTP server/.test(b.textContent))");
+      check("This computer opens the Pi's shared folders (its Shared folders button, over its FTP link; no Get the FTP server where it's there)", !!opened && !!top && !getFtp, { opened, getFtp, top: await filesText() });
+      await until(() => row("shared"), 10000);
+      const inside = await until(async () => { const t = await filesText(); return t.includes("film.txt") && t; }, 20000);
+      check("...a folder opened, its files listed with their sizes", !!inside && /film\.txt · 6 B/.test(inside), await filesText());
+      const savedTo = path.join(saveIn, "film-copy.txt");
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: savedTo });
+      await row("film.txt");
+      const fetched = await until(async () => fs.existsSync(savedTo) && /is in/.test(await filesText()), 20000);
+      check("...a file fetched to where this computer's Save dialog says", !!fetched && fs.readFileSync(savedTo, "utf8") === "a film", await filesText());
+      await js("[...document.querySelectorAll('#pis .files button')].find((b) => b.textContent === 'Send a file here').click(); null");
+      const sent = await until(async () => fs.existsSync(path.join(ftpShared, path.basename(letter))) && /Sent /.test(await filesText()), 20000);
+      check("...a file of this computer's sent into it", !!sent && fs.readFileSync(path.join(ftpShared, path.basename(letter)), "utf8") === fs.readFileSync(letter, "utf8"), await filesText());
+      await js("[...document.querySelectorAll('#pis .files button')].find((b) => b.textContent === '✕').click(); null");
+    } else {
+      console.log("SKIP  the Pi's shared folders from this computer (no pyftpdlib: HT_TEST_PYFTPDLIB)");
+    }
     // Hand Tracker ↗ at the top (the user, 2026-11-30: "Have cluster include a hand tracker page"; on a computer "Open the
     // Hand Tracker app"): the app started or brought up (here written down instead: HT_CLUSTER_OPEN_APP_SIM), or, not on
     // this computer, its download offered (the browser's download stood in for)

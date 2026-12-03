@@ -575,6 +575,21 @@ if (APP.kind === "cluster" || APP.kind === "full" || APP.kind === "models") {
   // (3D Models' builds through Cluster, model-cluster.js: its pictures' zip a piece at a time, its model's files back)
   handle("cluster:upload-piece", (_e, what) => theCluster().uploadPiece(what || {}));
   handle("cluster:result-piece", (_e, what) => theCluster().resultPiece(what || {}));
+  // (a device's shared folders over its FTP link, as a phone's Cluster opens them: electron/cluster-ftp.js; the user,
+  // 2026-12-02: "allow computers to run the ftp as well", both ways)
+  let ftp = null;
+  const theFtp = () => ftp || (ftp = new (require("./cluster-ftp").ClusterFtp)(theCluster()));
+  const where = (what) => ({ ...(what || {}), target: (what && (what.target || what.host)) || "" });
+  handle("cluster:ftp-list", (_e, what) => theFtp().list(where(what)));
+  handle("cluster:ftp-mkdir", (_e, what) => theFtp().mkdir(where(what)));
+  handle("cluster:ftp-download", (event, what) => theFtp().download(where(what), (p) => !event.sender.isDestroyed() && event.sender.send("cluster:ftp-progress", p), async (name) => {
+    const got = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), { title: `Save ${name}`, defaultPath: path.join(app.getPath("downloads"), name) });
+    return got.canceled || !got.filePath ? null : got.filePath;
+  }));
+  handle("cluster:ftp-upload", (event, what) => theFtp().upload(where(what), async () => {
+    const got = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), { title: "A file to send", properties: ["openFile"] });
+    return got.canceled ? null : got.filePaths[0];
+  }));
 }
 
 // ---------- 3D Models' library on this computer (electron/model-store.js) ----------
