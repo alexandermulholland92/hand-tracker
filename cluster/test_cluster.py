@@ -557,9 +557,9 @@ def check_installs(tmp, gh, ht):
     try:
         st = wait_for(lambda: (module(port, "installs").get("status") or {}).get("apps"), 15) and module(port, "installs")["status"]
         here = [a["slug"] for a in (st or {}).get("apps", []) if a["here"]]
-        check("Hand Tracker's apps: the ones here and the ones not, each of the six",
-              bool(st) and len(st["apps"]) == 6 and here == ["hand-tracker", "cluster-call"] and st.get("canInstall") is True
-              and st["summary"].startswith("Not here yet: Hand Mouse, Remote Recording, Recording Converter, Cluster."), st)
+        check("Hand Tracker's apps: the ones here and the ones not, each of the seven",
+              bool(st) and len(st["apps"]) == 7 and here == ["hand-tracker", "cluster-call"] and st.get("canInstall") is True
+              and st["summary"].startswith("Not here yet: Hand Mouse, Remote Recording, Recording Converter, 3D Models, Cluster."), st)
         names = [a["name"] for a in module(port, "installs").get("actions", [])]
         check("...each with its Install button (the page shows only the ones not here)", "install-hand-mouse" in names and "install-cluster-call" in names, names)
         code, d = ask(port, "POST", "/api/action", {"module": "installs", "action": "install-hand-mouse"})
