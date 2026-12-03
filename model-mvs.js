@@ -23,6 +23,16 @@
     return "";
   }
 
+  // Whether this device's WebGPU is only the processor's (SwiftShader, no graphics card for it: a Raspberry Pi's): it
+  // works, but slowly. Asked once.
+  let slowAsked = null;
+  function slow() {
+    if (ready()) return Promise.resolve(false);
+    slowAsked = slowAsked || navigator.gpu.requestAdapter().then((a) => !a || !!(a.isFallbackAdapter || (a.info && (a.info.isFallbackAdapter || /swiftshader/i.test(`${a.info.architecture} ${a.info.description}`)))))
+      .catch(() => false);
+    return slowAsked;
+  }
+
   const pause = () => new Promise((r) => setTimeout(r, 0));
 
   // ----- 1. The cameras: COLMAP in the browser -----
@@ -416,5 +426,5 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     return [0, 1, 2].map((r) => inv[3 * r] * b[0] + inv[3 * r + 1] * b[1] + inv[3 * r + 2] * b[2]);
   }
 
-  global.ModelMvs = { ready, build };
+  global.ModelMvs = { ready, slow, build };
 })(window);

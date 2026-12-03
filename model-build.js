@@ -30,9 +30,12 @@
     const out = [];
     const n = global.ModelCapture ? global.ModelCapture.depthFrames().length : 0;
     if (global.ModelMat && global.AR) out.push({ id: "mat", label: "This device, on the printed marker mat", ready: true, why: "" });
+    // (WebGPU only the processor's, a Raspberry Pi's: the browser builder works, slowly, and another computer's are
+    // offered first; the user, 2026-12-02: "Both")
+    const slowWeb = global.ModelMvs && global.ModelMvs.slow ? await global.ModelMvs.slow() : false;
     if (global.ModelMvs) {
       const why = global.ModelMvs.ready();
-      out.push({ id: "web", label: "This device, with COLMAP in the browser (its graphics card)", ready: !why, why });
+      out.push({ id: "web", label: slowWeb ? "This device, with COLMAP in the browser (slow here: its processor does the graphics card's work)" : "This device, with COLMAP in the browser (its graphics card)", ready: !why, why });
     }
     // (a depth camera here or on a rig, or this phone's own depth: model-ar.js)
     const phone = global.ModelAR ? await global.ModelAR.canScan().catch(() => null) : null;
@@ -58,6 +61,10 @@
     if (global.ModelCluster && !out.some((w) => /^pc:/.test(w.id) && w.ready)) {
       const c = await global.ModelCluster.ready().catch(() => ({ ok: false, why: "" }));
       if (c.ok || c.why) out.push({ id: "cluster", label: `Through Cluster${c.builders && c.builders.length ? `, on ${c.builders.join(" or ")}` : ""} (COLMAP + OpenMVS)`, ready: !!c.ok, why: c.why });
+    }
+    if (slowWeb) {
+      const away = (w) => w.ready && (/^pc:/.test(w.id) || w.id === "cluster");
+      return [...out.filter(away), ...out.filter((w) => !away(w))];
     }
     return out;
   }

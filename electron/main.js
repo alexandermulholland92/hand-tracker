@@ -135,6 +135,11 @@ app.commandLine.appendSwitch("disable-features", ["CalculateNativeWinOcclusion",
 // On ARM boards (a Raspberry Pi), use the GPU even if Chromium's list doubts its driver:
 // hand tracking runs on WebGL, and without the GPU it crawls.
 if (process.platform === "linux" && process.arch === "arm64") app.commandLine.appendSwitch("ignore-gpu-blocklist");
+// ...and WebGPU on there, for 3D Models' browser builder (model-mvs.js; the user, 2026-12-02, on cloud: "WebGPU is not
+// available"). Electron keeps it off on Linux; a Pi 5's graphics chip (V3D) isn't taken by it (it lacks a Vulkan feature
+// WebGPU needs), so it's the processor's (SwiftShader): slow, and said so (model-build.js offers another computer first).
+// Nothing else here uses WebGPU: the hand tracking keeps WebGL.
+if (process.platform === "linux" && process.arch === "arm64") app.commandLine.appendSwitch("enable-unsafe-webgpu");
 // On Linux, drawing keeps its own pace (60 a second) rather than the screen's: with the screen
 // off (a Raspberry Pi's blanks after 10 minutes), its pace dropped to a frame or two a second,
 // and each camera preview, picture read back and video frame waited up to a second for one, so
