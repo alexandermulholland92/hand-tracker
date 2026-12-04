@@ -123,6 +123,12 @@ button { padding: var(--pad-btn); cursor: pointer; }
 button:hover:not(:disabled) { background: var(--surface-3); }
 button:active:not(:disabled) { transform: translateY(1px); }
 button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: default; }
+/* (a drop-down no wider than the page, in every app: a long choice ends in "…" when closed, whole in its list; and
+   what holds one can shrink to it: the user, 2026-12-04, "dropdown menus wrap rather than continue in the page going
+   right", "Make sure this applies to all the apps in the suite") */
+select { max-width: min(100%, calc(100vw - 32px)); min-width: 0; text-overflow: ellipsis; }
+label:has(select) { max-width: 100%; min-width: 0; }
+:has(> select) { min-width: 0; }
 button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible, a:focus-visible {
   outline: 2px solid var(--focus); outline-offset: 2px;
 }

@@ -463,7 +463,7 @@ app.whenReady().then(async () => {
     // (the user, 2026-11-24: sorted alphabetically, by activity (fastest now first), by age (newest first) or by queue,
     // reversed if asked, the last choice remembered on this device)
     const sortBy = (by, reverse = false) => js(`(() => { const s = document.getElementById('trSort'), r = document.getElementById('trReverse');
-      s.value = ${JSON.stringify(by)}; s.dispatchEvent(new Event('change')); if (r.checked !== ${reverse}) r.click(); return null; })()`);
+      s.focus(); s.value = ${JSON.stringify(by)}; s.dispatchEvent(new Event('change')); if (r.checked !== ${reverse}) r.click(); return null; })()`);
     const sorted = {};
     for (const [by, reverse] of [["name", false], ["activity", false], ["age", false], ["age", true], ["queue", false]]) {
       await sortBy(by, reverse);

@@ -43,7 +43,7 @@
   button { padding: 7px 12px; }
   input[type="number"] { width: 84px; padding: 6px 8px; }
   .layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
-  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  @media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } }
 
   #viewWrap { position: relative; width: 100%; height: min(68vh, 720px); min-height: 280px; border-radius: var(--radius-m); overflow: hidden; background: #14161b; }
   #view { position: absolute; inset: 0; }
@@ -81,7 +81,7 @@
   /* Building a model from pictures */
   #buildCard { margin-bottom: 14px; }
   .build-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-  @media (max-width: 900px) { .build-steps { grid-template-columns: 1fr; } }
+  @media (max-width: 900px) { .build-steps { grid-template-columns: minmax(0, 1fr); } }
   .build-step { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text-dim); min-width: 0; }
   .build-step b { color: var(--text-strong); font-size: 13px; }
   .build-step label { display: flex; gap: 6px; align-items: flex-start; line-height: 1.4; }

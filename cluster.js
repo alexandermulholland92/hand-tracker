@@ -968,7 +968,13 @@
     } catch {}
     renderTransmission();
   }
-  $("trSort").onchange = () => setTrSort({ by: $("trSort").value });
+  // (the list let go of once chosen: the page isn't redrawn while a list has the focus, so the new order waited for
+  // the next click elsewhere, Reverse's (the user, 2026-12-04: "to sort I have to double click reverse to get it to
+  // switch"))
+  $("trSort").onchange = () => {
+    $("trSort").blur();
+    setTrSort({ by: $("trSort").value });
+  };
   $("trReverse").onchange = () => setTrSort({ reverse: $("trReverse").checked });
 
   // Each torrent's traffic: its drop-down (open ones by the torrent's hash, with their graph's span) and the

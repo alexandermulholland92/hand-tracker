@@ -1,10 +1,13 @@
 // appearance.js: the look of every page (theme.css): the user, 2026-11-28, "A choice in settings": Auto (this
 // device's own light or dark), Polished dark, Light, Glassy dark or Bright and colorful. Remembered on this device (each
 // app its own; every page of one app follows a change at once), and set before the page is drawn: loaded in <head>.
+// Glassy dark until one is chosen (the user, 2026-12-04: "Have the theme be glassy dark for all apps by default"; it
+// was Auto): a choice made before stays, Auto now kept as one too.
 //   Appearance.LOOKS: [[value, label]]; Appearance.get() / set(value); Appearance.look(): the one shown now.
 //   Any <select data-appearance> on the page is filled with the choices and kept to the setting.
 (function (global) {
   const KEY = "hand-tracker:appearance";
+  const FIRST = "glass"; // (the look until one is chosen)
   const LOOKS = [
     ["auto", "Auto (this device's light or dark)"],
     ["dark", "Polished dark"],
@@ -19,9 +22,9 @@
   function get() {
     try {
       const v = global.localStorage.getItem(KEY);
-      return LOOKS.some(([k]) => k === v) ? v : "auto";
+      return LOOKS.some(([k]) => k === v) ? v : FIRST;
     } catch {
-      return "auto"; // (storage blocked: Auto)
+      return FIRST; // (storage blocked)
     }
   }
   const look = (choice = get()) => (choice === "auto" ? (dark && !dark.matches ? "light" : "dark") : choice);
@@ -50,8 +53,7 @@
   function set(choice) {
     if (!LOOKS.some(([k]) => k === choice)) return;
     try {
-      if (choice === "auto") global.localStorage.removeItem(KEY);
-      else global.localStorage.setItem(KEY, choice);
+      global.localStorage.setItem(KEY, choice);
     } catch {}
     apply();
   }
