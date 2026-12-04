@@ -9396,6 +9396,48 @@ async function checkModelsIn(js) {
     })()`);
     check("...filmed as a phone does: a figure lit by a lamp (its shadow on the paper), on a wooden table in a room of coloured things, filmed upright round it low and from above: 7.5 x 10 x 5 cm (within 5 mm), not a slab to the roof; filmed only low down, its head (seen only against the room) still there (10 cm high, within 8 mm)",
       mf.both.views >= 36 && near(mf.both.size[0], 0.075, 5) && near(mf.both.size[1], 0.1, 5) && near(mf.both.size[2], 0.05, 5) && near(mf.low.size[1], 0.1, 8) && near(mf.low.size[0], 0.075, 8), JSON.stringify(mf));
+    // ...and the mat on a bed (the user, 2026-12-04, 76 pictures: "Only 2 pictures showed the mat clearly enough"):
+    // its paper sagging 6 mm in the middle and wrinkled, the first 2 pictures taken with the phone on its side (only
+    // the first picture's size was taken), and a plain grey box on it (as dark and colourless as a shadow: it was
+    // carved away as one)
+    const mb = await mjs(`(async () => {
+      const T = THREE, L = ModelMat.layout(), dict = new AR.Dictionary("ARUCO_MIP_36h12"), PX = 10;
+      let seed = 11; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+      const mc = document.createElement("canvas"); mc.width = mc.height = L.mat * PX;
+      const g = mc.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, mc.width, mc.height);
+      for (const m of L.markers) {
+        const c = (L.marker / 8) * PX, code = dict.codeList[m.id];
+        g.fillStyle = "#000"; g.fillRect(m.x * PX, m.y * PX, L.marker * PX, L.marker * PX);
+        g.fillStyle = "#fff";
+        for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) if (code[y * 6 + x] === "1") g.fillRect(m.x * PX + (x + 1) * c, m.y * PX + (y + 1) * c, c, c);
+      }
+      const scene = new T.Scene(); scene.background = new T.Color(0x777777);
+      const tex = new T.CanvasTexture(mc); tex.anisotropy = 16; tex.encoding = T.sRGBEncoding;
+      const geo = new T.PlaneGeometry(L.mat / 1000, L.mat / 1000, 60, 60), pa = geo.attributes.position, half = L.mat / 2000;
+      for (let i = 0; i < pa.count; i++) { const x = pa.getX(i), y = pa.getY(i); pa.setZ(i, -0.006 * (1 - (x / half) ** 2) + 0.001 * Math.sin(x * 60 + 1) * Math.cos(y * 45)); }
+      const mat = new T.Mesh(geo, new T.MeshBasicMaterial({ map: tex })); mat.rotation.x = -Math.PI / 2; mat.position.y = 0.01; scene.add(mat);
+      const bed = new T.Mesh(new T.PlaneGeometry(2, 2), new T.MeshBasicMaterial({ color: 0x8a8f94 })); bed.rotation.x = -Math.PI / 2; scene.add(bed);
+      const box = new T.Mesh(new T.BoxGeometry(0.04, 0.05, 0.04), new T.MeshBasicMaterial({ color: 0x202020 })); box.position.y = 0.035; scene.add(box);
+      const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); renderer.setPixelRatio(1); renderer.outputEncoding = T.sRGBEncoding;
+      const shots = [];
+      for (let k = 0; k < 30; k++) {
+        const side = k < 2, W = side ? 1280 : 720, H = side ? 720 : 1280;
+        renderer.setSize(W, H);
+        const camera = new T.PerspectiveCamera(side ? (2 * Math.atan(Math.tan((70 * Math.PI) / 360) * (720 / 1280)) * 180) / Math.PI : 70, W / H, 0.01, 10);
+        const az = (k / 30) * Math.PI * 2 + 0.3 * rnd(), el = ([30, 50, 65][k % 3] * Math.PI) / 180, d = 0.33 * (0.9 + 0.2 * rnd());
+        camera.position.set(d * Math.cos(el) * Math.sin(az), 0.01 + d * Math.sin(el), d * Math.cos(el) * Math.cos(az));
+        camera.lookAt((rnd() - 0.5) * 0.03, 0.01, (rnd() - 0.5) * 0.03); camera.rotateZ((rnd() - 0.5) * 0.2);
+        renderer.render(scene, camera);
+        shots.push({ blob: await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.85)), width: W, height: H });
+      }
+      renderer.dispose();
+      const r = await ModelMat.build(shots);
+      const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new T.Vector3()).toArray();
+      ModelView.release(o);
+      return { views: r.views, size, note: r.note };
+    })()`);
+    check("...the mat on a bed (sagging 6 mm, wrinkled), its first 2 pictures on their side, a plain grey 4 x 5 x 4 cm box on it: 28 or more of 30 pictures placed, the box there (width and depth within 5 mm; height within 15: grey against a grey room, the space over it has the room's colour), the mat said to look bent",
+      mb.views >= 28 && near(mb.size[0], 0.04, 5) && near(mb.size[2], 0.04, 5) && near(mb.size[1], 0.05, 15) && /looked bent/.test(mb.note), JSON.stringify(mb));
 
     // Built in the browser (model-mvs.js: COLMAP compiled for the browser, then each picture's depth on the graphics
     // card): a blotchy 12.7 x 10 x 13.2 cm stone on a speckled board, filmed from 28 places round it (640 x 480) ->

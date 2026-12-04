@@ -192,8 +192,10 @@
   // each, the picture's middle its optical centre, square pixels), or null.
   function focalFrom(Hs, cx, cy) {
     let ab = 0, aa = 0;
-    for (const H of Hs) {
-      const P = mul3([1, 0, -cx, 0, 1, -cy, 0, 0, 1], H);
+    for (const one of Hs) {
+      // (a picture's own centre and size, { H, cx, cy, k }: its focal length k times the first's)
+      const H = one.H || one, ox = one.H ? one.cx : cx, oy = one.H ? one.cy : cy, k = one.H ? one.k || 1 : 1;
+      const P = mul3([1 / k, 0, -ox / k, 0, 1 / k, -oy / k, 0, 0, 1], H);
       const [h11, h12, , h21, h22, , h31, h32] = P;
       const eqs = [[h11 * h12 + h21 * h22, -h31 * h32], [h11 * h11 + h21 * h21 - h12 * h12 - h22 * h22, h32 * h32 - h31 * h31]];
       for (const [a, b] of eqs) (ab += a * b), (aa += a * a);
@@ -289,11 +291,22 @@
       await new Promise((r) => setTimeout(r, 0));
     }
     if (found.length < 6) throw new Error(`Only ${found.length} of the ${shots.length} pictures show the mat's markers (2 or more each): keep the whole mat in each picture, and print it at 100%.`);
-    const W = found[0].w, H = found[0].h, cx = W / 2 - 0.5, cy = H / 2 - 0.5;
-    const same = found.filter((v) => v.w === W && v.h === H);
-    const total = (f) => same.reduce((s, v) => s + Math.min(25, pose(v.H, v.pts3, v.pts2, f, cx, cy).error) ** 2, 0);
-    const guess = focalFrom(same.map((v) => v.H), cx, cy);
-    let lo = guess ? guess * 0.7 : 0.4 * Math.max(W, H), hi = guess ? guess * 1.4 : 2.5 * Math.max(W, H);
+    // The pictures of one camera: the most of one shape, upright and on its side together (a phone turned: the same
+    // camera, its picture turned), any size of that shape (its focal length in pixels in proportion). Only the first
+    // picture's size was taken (the user, 2026-12-04, 76 pictures: "Only 2 pictures showed the mat clearly enough":
+    // the first ones another size, the rest were left out).
+    const shape = (v) => (Math.max(v.w, v.h) / Math.min(v.w, v.h)).toFixed(2);
+    const shapes = new Map();
+    for (const v of found) shapes.set(shape(v), (shapes.get(shape(v)) || 0) + 1);
+    const main = [...shapes.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    const same = found.filter((v) => shape(v) === main);
+    const big = same.reduce((m, v) => (Math.max(v.w, v.h) > Math.max(m.w, m.h) ? v : m), same[0]);
+    const W = big.w, H = big.h, longest = Math.max(W, H);
+    for (const v of same) (v.k = Math.max(v.w, v.h) / longest), (v.cx = v.w / 2 - 0.5), (v.cy = v.h / 2 - 0.5);
+    const cx = W / 2 - 0.5, cy = H / 2 - 0.5;
+    const total = (f) => same.reduce((s, v) => s + Math.min(25, pose(v.H, v.pts3, v.pts2, f * v.k, v.cx, v.cy).error / v.k) ** 2, 0);
+    const guess = focalFrom(same.map((v) => ({ H: v.H, cx: v.cx, cy: v.cy, k: v.k })));
+    let lo = guess ? guess * 0.7 : 0.4 * longest, hi = guess ? guess * 1.4 : 2.5 * longest;
     const g = (Math.sqrt(5) - 1) / 2;
     let a = hi - g * (hi - lo), b = lo + g * (hi - lo), fa = total(a), fb = total(b);
     for (let it = 0; it < 30; it++) {
@@ -301,13 +314,17 @@
       else (lo = a), (a = b), (fa = fb), (b = lo + g * (hi - lo)), (fb = total(b));
     }
     const focal = (lo + hi) / 2;
-    const views = [], skipped = [];
-    for (const v of same) {
-      const p = pose(v.H, v.pts3, v.pts2, focal, cx, cy);
-      if (p.error <= 3 && p.t[2] > 0) views.push({ shot: v.shot, R: p.R, t: p.t, error: p.error, markers: v.markers });
-      else skipped.push(v.shot);
+    // Each picture kept when its markers' corners fit within 3 pixels as they were found (at most 1280 across), or
+    // within 2.5 times what most pictures do: a mat that isn't quite flat (paper on a bed, say) puts every picture's
+    // corners a little off, and only a third of a sagging mat's pictures were kept (up to 12)
+    const fits = same.map((v) => ({ v, p: pose(v.H, v.pts3, v.pts2, focal * v.k, v.cx, v.cy), px: Math.max(1, (Math.max(v.w, v.h)) / DETECT_WIDEST) }));
+    const rel = fits.filter((x) => x.p.t[2] > 0).map((x) => x.p.error / x.px).sort((a, b) => a - b);
+    const usual = rel.length ? rel[rel.length >> 1] : 0, limit = Math.min(12, Math.max(3, 2.5 * usual));
+    const views = [];
+    for (const { v, p, px } of fits) {
+      if (p.error <= limit * px && p.t[2] > 0) views.push({ shot: v.shot, R: p.R, t: p.t, error: p.error, markers: v.markers, focal: focal * v.k, cx: v.cx, cy: v.cy });
     }
-    return { focal, cx, cy, width: W, height: H, views, skipped: shots.length - views.length };
+    return { focal, cx, cy, width: W, height: H, views, skipped: shots.length - views.length, bent: usual > 2, otherShape: found.length - same.length };
   }
 
   // ----- Where each picture shows paper -----
@@ -336,7 +353,7 @@
   // the square's edge (its brightness fitted as a slope across the picture: light falls off), shadows on it (darker,
   // the same colour) still paper.
   function maskOf(img, view, cam) {
-    const k = img.scale, f = cam.focal * k, cx = (cam.cx + 0.5) * k - 0.5, cy = (cam.cy + 0.5) * k - 0.5;
+    const k = img.scale, f = view.focal * k, cx = (view.cx + 0.5) * k - 0.5, cy = (view.cy + 0.5) * k - 0.5;
     const { R, t } = view;
     const project = (X) => {
       const c = [R[0] * X[0] + R[1] * X[1] + R[2] * X[2] + t[0], R[3] * X[0] + R[4] * X[1] + R[5] * X[2] + t[1], R[6] * X[0] + R[7] * X[1] + R[8] * X[2] + t[2]];
@@ -396,11 +413,16 @@
       const x = i % w, y = (i - x) / w, l = lum(i), expect = Math.max(30, plane[0] * x + plane[1] * y + plane[2]);
       const ratio = l / expect;
       const cr = l > 0 ? Math.hypot(data[4 * i] / l - chroma[0], data[4 * i + 1] / l - chroma[1]) : 1;
-      // paper: as bright as it should be, or darker but its colour (a shadow); else the object
-      const paper = ratio > 0.82 ? cr < 0.05 : ratio > 0.45 && cr < 0.035;
-      mask[i] = paper ? 0 : 1;
+      // paper: as bright as it should be; darker but its colour, 4: a shadow, or a grey or black object (which looks
+      // the same: shadowsToo tells them apart, by other pictures); else the object
+      mask[i] = ratio > 0.82 && cr < 0.05 ? 0 : ratio > 0.3 && cr < 0.05 ? 4 : 1;
     }
-    // (lone pixels made like their neighbours: a 3 x 3 majority)
+    return { mask: tidy(mask.map((m) => (m === 4 ? 0 : m)), w, h), raw: mask, white: med };
+  }
+
+  // A picture's mask made tidy: lone pixels made like their neighbours (a 3 x 3 majority), and the object's edge
+  // pixels, half paper half object, made paper (the outline a pixel in, as it really is).
+  function tidy(mask, w, h) {
     const out = mask.slice();
     for (let y = 1; y < h - 1; y++) {
       for (let x = 1; x < w - 1; x++) {
@@ -414,7 +436,6 @@
         out[i] = ones * 2 > n ? 1 : 0;
       }
     }
-    // (the object's edge pixels, half paper half object, made paper: the outline a pixel in, as it really is)
     const edge = out.slice();
     for (let y = 1; y < h - 1; y++) {
       for (let x = 1; x < w - 1; x++) {
@@ -422,12 +443,45 @@
         if (out[i] === 1 && (out[i - 1] === 0 || out[i + 1] === 0 || out[i - w] === 0 || out[i + w] === 0)) edge[i] = 0;
       }
     }
-    return { mask: edge, white: med };
+    return edge;
+  }
+
+  // A shadow or a grey object (the user, 2026-12-04: a grey box came out paper, carved away, as dark as a shadow and
+  // as colourless): a shadow lies on the paper, so other pictures see that spot of the paper darker too (or the
+  // object in front of it); in front of a grey object, the paper behind it is seen bare and bright by other pictures.
+  // Each such pixel: the object if 2 or more pictures see bright paper where its line of sight meets the paper, else
+  // not known (a shadow, or the object's lower part, whose line of sight meets the paper under it, which no picture
+  // sees: taken for a shadow, a grey box's lower half was carved away); the space above a shadow is carved by the
+  // pictures that see past it. Then each picture's mask made tidy.
+  function shadowsToo(views, cam) {
+    const H = views.map((v) => planeToPicture(v, cam)), Hinv = H.map(invert3);
+    for (const [a, v] of views.entries()) {
+      const { w, h } = v.img, raw = v.raw;
+      if (!raw) continue;
+      const step = Math.max(1, Math.floor(views.length / 12)), others = [];
+      for (let b = (a + 1) % views.length, n = 0; n < views.length - 1; b = (b + 1) % views.length, n++) if (n % step === 0 && b !== a && views[b].raw) others.push(b);
+      const inv = Hinv[a], out = raw.slice();
+      for (let i = 0; i < w * h; i++) {
+        if (raw[i] !== 4) continue;
+        const x = i % w, y = (i - x) / w, pz = inv[6] * x + inv[7] * y + inv[8];
+        if (!(pz > 0)) continue;
+        const X = (inv[0] * x + inv[1] * y + inv[2]) / pz, Y = (inv[3] * x + inv[4] * y + inv[5]) / pz;
+        let bright = 0;
+        for (const b of others) {
+          const Hb = H[b], qz = Hb[6] * X + Hb[7] * Y + Hb[8];
+          if (!(qz > 0)) continue;
+          const o = views[b].img, u = Math.round((Hb[0] * X + Hb[1] * Y + Hb[2]) / qz), vv = Math.round((Hb[3] * X + Hb[4] * Y + Hb[5]) / qz);
+          if (u >= 0 && vv >= 0 && u < o.w && vv < o.h && views[b].raw[vv * o.w + u] === 0 && ++bright >= 2) break;
+        }
+        out[i] = bright >= 2 ? 1 : 255;
+      }
+      v.mask = tidy(out, w, h);
+    }
   }
 
   // The mat's plane (the table it lies on, x and y in metres) to a picture's pixels (its working size): H = K [r1 r2 t].
   function planeToPicture(view, cam) {
-    const s = view.img.scale, f = cam.focal * s, cx = (cam.cx + 0.5) * s - 0.5, cy = (cam.cy + 0.5) * s - 0.5, R = view.R, t = view.t;
+    const s = view.img.scale, f = view.focal * s, cx = (view.cx + 0.5) * s - 0.5, cy = (view.cy + 0.5) * s - 0.5, R = view.R, t = view.t;
     return [f * R[0] + cx * R[6], f * R[1] + cx * R[7], f * t[0] + cx * t[2], f * R[3] + cy * R[6], f * R[4] + cy * R[7], f * t[1] + cy * t[2], R[6], R[7], t[2]];
   }
 
@@ -438,6 +492,7 @@
   function tableToo(views, cam) {
     const H = views.map((v) => planeToPicture(v, cam)), Hinv = H.map(invert3);
     const dir = views.map((v) => [v.R[6], v.R[7], v.R[8]]); // (each camera's forward, in the mat's space)
+    const inner = (INNER[1] - INNER[0]) / 2000;
     for (const [a, v] of views.entries()) {
       if (!v.white) continue;
       // the pictures to compare with: well round from it (their views 35 to 75 degrees apart: one close by sees the same
@@ -454,6 +509,9 @@
           if (!(pz > 0)) continue; // (past the table's horizon)
           const X = (inv[0] * x + inv[1] * y + inv[2]) / pz, Y = (inv[3] * x + inv[4] * y + inv[5]) / pz;
           if (Math.abs(X) > 0.6 || Math.abs(Y) > 0.6) continue;
+          // (not where the object stands, the paper's square: under a plain grey object, whose line of sight meets the
+          // paper under it, every picture sees the same grey there, as flat paper would look)
+          if (Math.abs(X) <= inner && Math.abs(Y) <= inner) continue;
           let same = 0, looked = 0;
           for (const b of others) {
             const Hb = H[b], qz = Hb[6] * X + Hb[7] * Y + Hb[8];
@@ -487,7 +545,7 @@
     const box = [];
     for (const x of [-half, half]) for (const y of [-half, half]) for (const z of [0, HEIGHT]) box.push([x, y, z]);
     const looks = views.map((v) => {
-      const s = v.img.scale, f = cam.focal * s, cx = (cam.cx + 0.5) * s - 0.5, cy = (cam.cy + 0.5) * s - 0.5, R = v.R, t = v.t;
+      const s = v.img.scale, f = v.focal * s, cx = (v.cx + 0.5) * s - 0.5, cy = (v.cy + 0.5) * s - 0.5, R = v.R, t = v.t;
       const pts = box.map((X) => {
         const c = [R[0] * X[0] + R[1] * X[1] + R[2] * X[2] + t[0], R[3] * X[0] + R[4] * X[1] + R[5] * X[2] + t[1], R[6] * X[0] + R[7] * X[1] + R[8] * X[2] + t[2]];
         return [(f * c[0]) / c[2] + cx, (f * c[1]) / c[2] + cy];
@@ -560,20 +618,22 @@
     if (!shots || shots.length < 8) throw new Error("A model on the marker mat needs pictures first: 30 or more, all round it.");
     // (cameras: solve's, found before: built again without finding them again)
     const cam = cameras || (await solve(shots, { onProgress: (p) => onProgress({ ...p, progress: 0.3 * p.progress }) }));
-    if (cam.views.length < 8) throw new Error(`Only ${cam.views.length} pictures showed the mat clearly enough: film it all the way round, keeping the whole mat in each picture.`);
+    if (cam.views.length < 8) throw new Error(`Only ${cam.views.length} pictures showed the mat clearly enough: film it all the way round, keeping the whole mat in each picture${cam.bent ? ", the mat flat on a table (it looks bent)" : ""}.`);
     halt();
     // each picture decoded at its working size, with its mask
     const views = [];
     for (const [k, v] of cam.views.entries()) {
       const img = await decode(v.shot.blob, WORK_WIDEST);
       const m = maskOf(img, v, cam);
-      views.push({ ...v, img, mask: m.mask, white: m.white });
+      views.push({ ...v, img, mask: m.mask, raw: m.raw, white: m.white });
       onProgress({ stage: "masks", progress: 0.3 + 0.2 * ((k + 1) / cam.views.length), message: `Finding the object in each picture: ${k + 1} of ${cam.views.length}` });
       await new Promise((r) => setTimeout(r, 0));
       halt();
     }
     onProgress({ stage: "masks", progress: 0.5, message: "Finding the table round it in each picture…" });
     await new Promise((r) => setTimeout(r, 0));
+    shadowsToo(views, cam);
+    for (const v of views) v.raw = null;
     tableToo(views, cam);
     colourToo(views, cam);
     halt();
@@ -583,7 +643,7 @@
     const n3 = N * N * N, seen = new Uint8Array(n3), paper = new Uint8Array(n3), soft = new Uint8Array(n3), framed = new Uint8Array(n3);
     const half = side / 2;
     for (const [k, v] of views.entries()) {
-      const { R, t, img, mask } = v, s = img.scale, f = cam.focal * s, cx = (cam.cx + 0.5) * s - 0.5, cy = (cam.cy + 0.5) * s - 0.5, w = img.w, hgt = img.h;
+      const { R, t, img, mask } = v, s = img.scale, f = v.focal * s, cx = (v.cx + 0.5) * s - 0.5, cy = (v.cy + 0.5) * s - 0.5, w = img.w, hgt = img.h;
       for (let kz = 2; kz < N; kz++) {
         const z = o[2] + (kz + 0.5) * voxel;
         for (let ky = 0; ky < N; ky++) {
@@ -673,9 +733,9 @@
       best.sort((a, b) => b.facing - a.facing);
       let r = 0, g = 0, b = 0, ws = 0;
       for (const { k, facing } of best.slice(0, 3)) {
-        const v = views[k], R = v.R, t = v.t, s = v.img.scale, f = cam.focal * s;
+        const v = views[k], R = v.R, t = v.t, s = v.img.scale, f = v.focal * s;
         const c = [R[0] * p[0] + R[1] * p[1] + R[2] * p[2] + t[0], R[3] * p[0] + R[4] * p[1] + R[5] * p[2] + t[1], R[6] * p[0] + R[7] * p[1] + R[8] * p[2] + t[2]];
-        const u = Math.round((f * c[0]) / c[2] + (cam.cx + 0.5) * s - 0.5), vv = Math.round((f * c[1]) / c[2] + (cam.cy + 0.5) * s - 0.5);
+        const u = Math.round((f * c[0]) / c[2] + (v.cx + 0.5) * s - 0.5), vv = Math.round((f * c[1]) / c[2] + (v.cy + 0.5) * s - 0.5);
         if (u < 0 || vv < 0 || u >= v.img.w || vv >= v.img.h) continue;
         const q = 4 * (vv * v.img.w + u), wt = facing * facing;
         r += v.img.data[q] * wt, g += v.img.data[q + 1] * wt, b += v.img.data[q + 2] * wt, ws += wt;
@@ -710,9 +770,9 @@
     const cm = (v) => (v * 100).toFixed(1);
     return {
       glb, source: "marker-mat", metresPerUnit: 1, size, views: cam.views.length, focal: cam.focal,
-      note: `${cam.views.length} of ${shots.length} pictures placed by the mat's markers; ${cm(size[0])} × ${cm(size[1])} × ${cm(size[2])} cm (wide × high × deep), from the mat's size.`,
+      note: `${cam.views.length} of ${shots.length} pictures placed by the mat's markers; ${cm(size[0])} × ${cm(size[1])} × ${cm(size[2])} cm (wide × high × deep), from the mat's size.${cam.bent ? " The mat looked bent (paper on something soft?): flat on a table, the model comes out sharper." : ""}`,
     };
   }
 
-  global.ModelMat = { layout, pdf, solve, build, parts: { homography, focalFrom, pose, maskOf, tableToo, colourToo, CORNERS } };
+  global.ModelMat = { layout, pdf, solve, build, parts: { homography, focalFrom, pose, maskOf, shadowsToo, tableToo, colourToo, CORNERS } };
 })(window);
