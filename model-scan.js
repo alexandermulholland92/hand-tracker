@@ -157,7 +157,10 @@
 
   // The table: the upward-facing plane most of the first picture's points lie on (RANSAC, then fitted to them), in the
   // camera's space, its normal towards the camera (its up). Null when there's none (a wall faced head-on isn't one).
-  function findTable(F) {
+  // up: the world's up in the camera's space when the device knows it (a phone's own poses: its world's y is up); else
+  // the camera's own up is taken as roughly up (an OAK or a Kinect stood level), which a phone held upright isn't (its
+  // depth pictures come the camera chip's way, turned a quarter from the screen).
+  function findTable(F, up = null) {
     const P = [];
     for (let y = 0; y < F.h; y += 3) {
       for (let x = 0; x < F.w; x += 3) {
@@ -181,7 +184,7 @@
       nx /= len, ny /= len, nz /= len;
       let d = -(nx * P[a] + ny * P[a + 1] + nz * P[a + 2]);
       if (d < 0) nx = -nx, ny = -ny, nz = -nz, d = -d;
-      if (ny > -0.35) continue; // (facing up: towards the camera's up, y being down)
+      if (up ? nx * up[0] + ny * up[1] + nz * up[2] < 0.8 : ny > -0.35) continue; // (facing up: the world's, or the camera's, y being down)
       let on = 0;
       for (let i = 0; i < P.length; i += 3) if (near(nx, ny, nz, d, i)) on++;
       if (!best || on > best.on) best = { on, n: [nx, ny, nz], d };
@@ -716,15 +719,38 @@
     return { R: orthonormal(rel.R), t: rel.t };
   }
 
+  // The world's up in a picture's camera space, from the device's own pose (camera to a world whose y is up: ARCore's,
+  // WebXR's): the pose's turn's second row. Null without one.
+  function upOf(F) {
+    const R = F && F.pose && Array.isArray(F.pose.R) ? F.pose.R.map(Number) : null;
+    if (!R || R.length !== 9 || R.some((v) => !isFinite(v))) return null;
+    const l = Math.hypot(R[3], R[4], R[5]);
+    return l > 0.5 ? [R[3] / l, R[4] / l, R[5] / l] : null;
+  }
+
   async function fuseMesh(frames, { mode = "moves", onProgress = () => {}, stopped = () => false, onFrame = null } = {}) {
     if (!frames || frames.length < 5) throw new Error("A depth scan needs an OAK camera's depth: film the object with one first.");
     const halt = () => {
       if (stopped()) throw new Error("Stopped.");
     };
-    const first = await prepare(frames[0]);
-    const table = findTable(first);
-    const region = objectRegion(first, table);
-    if (!region) throw new Error("No object was found in the middle of the first picture: start with it in the middle, about half a metre from the camera.");
+    // The first picture: the first of the early ones with the object in its middle (a phone's first depth pictures are
+    // often nearly empty: its depth comes from its moves, so it's thin until the phone has moved a little).
+    let first = null, table = null, region = null, start = 0;
+    const look = Math.min(frames.length - 5, Math.max(5, Math.ceil(frames.length / 3)));
+    for (let k = 0; k <= look && !region; k++) {
+      halt();
+      const F = await prepare(frames[k]);
+      const t = findTable(F, upOf(frames[k]));
+      const r = objectRegion(F, t);
+      if (r) (first = F), (table = t), (region = r), (start = k);
+    }
+    if (!region) {
+      throw new Error(frames[0].pose
+        ? "No object was found in the middle of the depth pictures: keep it in the middle of the screen, 30 to 50 cm away, and move the phone a little side to side before pressing Start, so it can measure depth first."
+        : "No object was found in the middle of the first picture: start with it in the middle, about half a metre from the camera.");
+    }
+    if (start) frames = frames.slice(start);
+    const upHint = upOf(frames[0]);
     // When the camera moves round, the table round the object stays still with it: fused too, the camera followed by it
     // as well (cut away from the model at the end). When the object turns, the table doesn't turn with it: left out.
     const turns = mode === "turns";
@@ -773,7 +799,7 @@
     onProgress({ stage: "mesh", progress: 0.88, message: "Making its surface a mesh…" });
     await pause();
     // Stood as it stood: up the table's up (the camera's up without one), its front towards the first picture's camera.
-    const up = table ? table.n : [0, -1, 0];
+    const up = table ? table.n : upHint || [0, -1, 0];
     const mesh = bigPieces(cutSupport(surfaceNets(V), up, V.voxel));
     if (!mesh.idx.length) throw new Error("No surface came out of the depth pictures: film the object from nearer (about half a metre).");
     const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];

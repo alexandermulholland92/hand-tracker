@@ -264,6 +264,8 @@
   // ----- Seeing it in AR, standing in the room at its real size (model-ar.js; the user, 2026-12-02: "See models in AR":
   // the iPhone's Quick Look, the Android app's own AR view, and from the website) -----
   ModelAR.kind().then((k) => ($("arBtn").hidden = !k)).catch(() => {});
+  // (the Android app: why its AR view or scan crashed last time, said once, so it can be told and fixed)
+  ModelAR.lastStop().then((why) => why && status(why, "error")).catch(() => {});
   $("arBtn").addEventListener("click", async () => {
     if (!openEntry || $("arBtn").disabled) return;
     $("arBtn").disabled = true;
@@ -665,7 +667,7 @@
         buildNote("Scanning with the phone's depth…");
         const frames = await ModelAR.scan({ note: (t) => buildNote(t) });
         await ModelCapture.fromDepthScan(frames, { onShot: addThumb, onDepth: () => showShots() });
-        buildNote(`${frames.length} depth pictures from the phone, each with where it was: build "A depth scan" for its real size.`, "ok");
+        buildNote(`${frames.length} depth pictures from the phone, each with where it was: build with "This phone, from its depth scan" for its real size.`, "ok");
         fillWays("scan");
       } catch (e) {
         buildNote(e.message === "Stopped." ? "Stopped." : `The scan didn't work: ${e.message || e}`, e.message === "Stopped." ? "" : "error");

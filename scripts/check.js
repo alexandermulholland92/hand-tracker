@@ -9153,10 +9153,15 @@ async function checkModelsIn(js) {
       const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
       const norm = (a) => { const l = Math.hypot(...a); return a.map((v) => v / l); };
       const cv = document.createElement("canvas"); cv.width = W; cv.height = H; const g = cv.getContext("2d");
+      // (upright: the phone held upright, its depth pictures the camera chip's way, a quarter turn from level; empties:
+      // that many first pictures with no depth yet, as ARCore's are before the phone has moved)
+      const makeFile = async (upright = false, empties = 0) => {
       const parts = [];
-      for (let k = 0; k < 36; k++) {
+      for (let n = 0; n < 36 + empties; n++) {
+        const k = Math.max(0, n - empties), empty = n < empties;
         const a = (2 * Math.PI * k) / 36, eye = [0.4 * Math.sin(a), 0.28, 0.4 * Math.cos(a)];
-        const f = norm(sub([0, 0.04, 0], eye)), r = norm(cross(f, [0, 1, 0])), d = cross(f, r);
+        const f = norm(sub([0, 0.04, 0], eye)), r0 = norm(cross(f, [0, 1, 0])), d0 = cross(f, r0);
+        const r = upright ? d0 : r0, d = upright ? r0.map((v) => -v) : d0;
         const depth = new Uint16Array(W * H), img = g.createImageData(W, H);
         for (let v = 0; v < H; v++) for (let u = 0; u < W; u++) {
           const x = (u - CX) / FX, y = (v - CY) / FX, dir = norm([r[0] * x + d[0] * y + f[0], r[1] * x + d[1] * y + f[1], r[2] * x + d[2] * y + f[2]]);
@@ -9167,19 +9172,30 @@ async function checkModelsIn(js) {
           if (t0 < t1 && t0 > 0 && t0 < best) { best = t0; c = 220; }
           const i = v * W + u;
           // (half the pictures' depth spoilt: two thirds of it gone)
-          if (best < Infinity && !(k % 2 && i % 3)) depth[i] = Math.round(best * dot(dir, f) * 1000);
+          if (best < Infinity && !empty && !(k % 2 && i % 3)) depth[i] = Math.round(best * dot(dir, f) * 1000);
           if (best < Infinity) img.data.set([c, c, c, 255], 4 * i);
         }
         g.putImageData(img, 0, 0);
         const jpeg = new Uint8Array(await (await new Promise((res) => cv.toBlob(res, "image/jpeg", 0.9))).arrayBuffer());
         const R = [r[0], d[0], f[0], r[1], d[1], f[1], r[2], d[2], f[2]]; // (the camera's axes in the world, by rows)
-        const head = new TextEncoder().encode(JSON.stringify({ w: W, h: H, fx: FX, fy: FX, cx: CX, cy: CY, colourW: W, colourH: H, u: 1000 + k * 200, pose: { R, t: eye }, depthBytes: depth.byteLength, colourBytes: jpeg.length }));
+        const head = new TextEncoder().encode(JSON.stringify({ w: W, h: H, fx: FX, fy: FX, cx: CX, cy: CY, colourW: W, colourH: H, u: 1000 + n * 200, pose: { R, t: eye }, depthBytes: depth.byteLength, colourBytes: jpeg.length }));
         const len = new Uint8Array(4); new DataView(len.buffer).setUint32(0, head.length, true);
         parts.push(len, head, new Uint8Array(depth.buffer), jpeg);
       }
       const file = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
       let at = 0;
       for (const p of parts) { file.set(p, at); at += p.length; }
+      return file;
+      };
+      // a phone held upright, its first 3 depth pictures empty: started from the first with the object in it, the
+      // table found by the phone's own up (2026-12-04: "No object was found in the middle of the first picture")
+      ModelCapture.clear();
+      const upFrames = ModelCapture.readDepthScan(await makeFile(true, 3));
+      const ru = await ModelScan.fuse(upFrames, { mode: "moves" });
+      const ou = await ModelView.load(ru.glb), iu = ModelImport.describe(ou);
+      ModelView.release(ou);
+      const upright = { read: upFrames.length, used: ru.used, lost: ru.lost, size: iu.size, note: ru.note };
+      const file = await makeFile();
       ModelCapture.clear();
       const frames = ModelCapture.readDepthScan(file);
       await ModelCapture.fromDepthScan(frames, {});
@@ -9187,7 +9203,7 @@ async function checkModelsIn(js) {
       const r = await ModelScan.fuse(kept, { mode: "moves" });
       const o = await ModelView.load(r.glb), info = ModelImport.describe(o);
       ModelView.release(o);
-      const out = { read: frames.length, kept: kept.length, posed: kept.filter((x) => x.pose).length, shots: ModelCapture.shots().length, used: r.used, lost: r.lost, mpu: r.metresPerUnit, size: info.size };
+      const out = { read: frames.length, kept: kept.length, posed: kept.filter((x) => x.pose).length, shots: ModelCapture.shots().length, used: r.used, lost: r.lost, mpu: r.metresPerUnit, size: info.size, upright };
       ModelCapture.clear();
       // WebXR's depth (a phone held upright: its depth picture across the view), turned the way the view is
       const dw = 160, dh = 90, raw = new Uint16Array(dw * dh);
@@ -9202,6 +9218,8 @@ async function checkModelsIn(js) {
     })()`);
     check("...a phone's own scan (as the Android app's ARCore writes it), half its pictures' depth too thin to place them: read back with each one's place, all 36 kept and fused at its real size (10 x 8 x 6 cm, within 4 mm; less the table's few mm, as above)",
       ps.read === 36 && ps.kept === 36 && ps.posed === 36 && ps.used === 36 && ps.lost === 0 && ps.mpu === 1 && near(ps.size[0], 0.1, 4) && near(ps.size[1], 0.0755, 4) && near(ps.size[2], 0.06, 4), JSON.stringify(ps));
+    check("...the same with the phone held upright (its depth pictures a quarter turn from level) and its first 3 depth pictures empty: started from the 4th, the table found by the phone's own up, the same size",
+      ps.upright.read === 39 && ps.upright.used === 36 && ps.upright.lost === 0 && !/No table/.test(ps.upright.note) && near(ps.upright.size[0], 0.1, 4) && near(ps.upright.size[1], 0.0755, 4) && near(ps.upright.size[2], 0.06, 4), JSON.stringify(ps.upright));
     // Seeing a model in AR (model-ar.js): the Android app's pack of it (plain meshes in metres: the box, set 12 cm
     // across, stood on the floor), and AR offered only where there is some (not in the computer app)
     const ar = await mjs(`(async () => {

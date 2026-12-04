@@ -272,7 +272,13 @@
     if (k === "android-app") {
       note("Making it for AR…");
       const p = await pack(glb, mpu);
-      await plugin().show({ pack: base64(p.bytes), name, guessed: p.guessed });
+      // (in pieces: a big model's pack sent whole, tens of MB of text, ran the app out of memory on its way across)
+      const PIECE = 1 << 20;
+      for (let at = 0; at < p.bytes.length; at += PIECE) {
+        note(`Making it for AR… ${Math.min(100, Math.round((100 * (at + PIECE)) / p.bytes.length))}%`);
+        await plugin().add({ piece: base64(p.bytes.subarray(at, at + PIECE)), first: at === 0 });
+      }
+      await plugin().show({ name, guessed: p.guessed });
       return note(`Opened in AR (${sizeText(p)}).${p.guessed ? " Its real size isn't set, so it's shown 30 cm across." : ""}`);
     }
     throw new Error("AR needs a phone or tablet: Hand Tracker's iPhone or Android app, or this page in Chrome on Android or Safari on an iPhone.");
@@ -523,5 +529,12 @@
     return glb;
   }
 
-  global.ModelAR = { kind, show, pack, fromPack, inMetres, canScan, scan, canCapture, capture, _depthFrame: depthFrame };
+  // Why the Android app's AR view or scan stopped last time, when it crashed (ArBase.java): a sentence, or null.
+  async function lastStop() {
+    if ((await kind()) !== "android-app") return null;
+    const r = await plugin().lastStop().catch(() => ({}));
+    return (r && r.why) || null;
+  }
+
+  global.ModelAR = { kind, lastStop, show, pack, fromPack, inMetres, canScan, scan, canCapture, capture, _depthFrame: depthFrame };
 })(window);

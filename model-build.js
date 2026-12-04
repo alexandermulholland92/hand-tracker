@@ -40,7 +40,16 @@
     // (a depth camera here or on a rig, or this phone's own depth: model-ar.js)
     const phone = global.ModelAR ? await global.ModelAR.canScan().catch(() => null) : null;
     if (global.ModelScan && global.ModelCapture && (n || phone || (desktop && (desktop.oak || desktop.kinect)) || (global.ModelDepth && global.ModelDepth.canReachRigs()))) {
-      out.push({ id: "scan", label: "A depth scan (the depth camera's depth, here)", ready: n >= 5, why: n ? "too few depth pictures" : `film with a depth camera first: an OAK-D or a Kinect${phone ? ", or this phone's own depth" : ""}` });
+      // (on a phone, named as this phone's: the user, 2026-12-04, saw no way to build on the phone itself beside the
+      // mat and COLMAP; it's built on the phone, from the scan made with "This phone's AR depth" under Film with)
+      const onPhone = phone && !(desktop && (desktop.oak || desktop.kinect));
+      const label = onPhone
+        ? phone === "android-app" ? "This phone, from its depth scan (ARCore, real size)" : "This phone, from its depth scan (WebXR, real size)"
+        : "A depth scan (the depth camera's depth, here)";
+      const why = n ? "too few depth pictures" : onPhone
+        ? `scan first: choose "${phone === "android-app" ? "This phone's AR depth" : "This phone's depth"}" in step 2, then Film it`
+        : `film with a depth camera first: an OAK-D or a Kinect${phone ? ", or this phone's own depth" : ""}`;
+      out.push({ id: "scan", label, ready: n >= 5, why });
     }
     if (desktop && desktop.photogrammetry) {
       const t = await desktop.photogrammetry.tools().catch(() => ({ ready: false, why: "the computer app couldn't say" }));

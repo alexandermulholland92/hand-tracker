@@ -145,6 +145,12 @@ public class ArScanActivity extends ArBase {
         if (now - lastAt < EVERY_MS) return;
         lastAt = now;
         try (Image depth = frame.acquireDepthImage16Bits(); Image colour = frame.acquireCameraImage()) {
+            // (the first picture kept only once the middle's depth is measured: ARCore's depth comes from the phone's
+            // moves, so it's thin until the phone has moved a little, and the model starts from that first picture)
+            if (frames == 0 && middleKnown(depth) < 0.5f) {
+                tell("Move the phone a little side to side, with the object in the middle: it's still measuring its depth.");
+                return;
+            }
             write(frame, camera, depth, colour);
             frames++;
             tell(String.format(Locale.US, "Recording: %d depth pictures. Go slowly all the way round, then press Stop.", frames));
@@ -154,6 +160,22 @@ public class ArScanActivity extends ArBase {
         } catch (IOException e) {
             fail("The scan couldn't be kept: " + e.getMessage());
         }
+    }
+
+    // How much of the depth picture's middle (its middle 40% each way) has a depth from 12 cm to 2.5 m (0-1).
+    private static float middleKnown(Image depth) {
+        int w = depth.getWidth(), h = depth.getHeight();
+        Image.Plane plane = depth.getPlanes()[0];
+        ByteBuffer buf = plane.getBuffer().order(ByteOrder.LITTLE_ENDIAN);
+        int row = plane.getRowStride(), known = 0, all = 0;
+        for (int y = (int) (h * 0.3f); y < h * 0.7f; y++) {
+            for (int x = (int) (w * 0.3f); x < w * 0.7f; x++) {
+                int mm = buf.getShort(y * row + x * 2) & 0xffff;
+                all++;
+                if (mm >= 120 && mm <= 2500) known++;
+            }
+        }
+        return all > 0 ? known / (float) all : 0f;
     }
 
     private void write(Frame frame, Camera camera, Image depth, Image colour) throws IOException {

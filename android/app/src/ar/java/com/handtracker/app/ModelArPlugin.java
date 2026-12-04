@@ -22,7 +22,9 @@ import java.io.FileOutputStream;
  * on the phone itself": Android phones scanning with ARCore's tracking and depth, at real size). Only in Hand Tracker
  * (src/ar: the full and play flavors, which have ARCore), registered by name (MainActivity).
  *   available() -> { ar: "yes" | "install" | "no", why }  (install: Google Play Services for AR, from the Play Store, first)
- *   show({ pack (base64: model-ar.js's), name, guessed }) -> {}       ModelArActivity: the model stood where it's tapped
+ *   add({ piece (base64), first }) -> {}                               a piece of model-ar.js's pack, into its file
+ *   show({ pack? (base64; else the pieces added), name, guessed }) -> {}   ModelArActivity: the model stood where it's tapped
+ *   lastStop() -> { why? }                                             why the AR view or scan crashed last time (ArBase)
  *   scan() -> { file, frames }                                         ArScanActivity: its depth pictures, colour pictures
  *                                                                      and places in a file of the app's (read by the page)
  */
@@ -42,23 +44,56 @@ public class ModelArPlugin extends Plugin {
         call.resolve(ret);
     }
 
+    private File packFile() {
+        return new File(getContext().getCacheDir(), "ar-model.htpk");
+    }
+
+    // A piece of the pack (base64), added to its file (first: the file started again). The page sends a model in pieces:
+    // a big model's pack in one message (tens of MB as text, copied several times on the way) ran the app out of memory.
+    @PluginMethod
+    public void add(PluginCall call) {
+        String piece = call.getString("piece");
+        if (piece == null) {
+            call.reject("No piece.");
+            return;
+        }
+        try (FileOutputStream out = new FileOutputStream(packFile(), !Boolean.TRUE.equals(call.getBoolean("first", false)))) {
+            out.write(Base64.decode(piece, Base64.NO_WRAP));
+            call.resolve();
+        } catch (Throwable e) {
+            call.reject("The model couldn't be kept for AR: " + e.getMessage());
+        }
+    }
+
+    // Why the AR view stopped last time, when it didn't close by itself (a crash): ArBase's note, else Android's own
+    // reason for the app's end. Null when it closed as it should. Said once.
+    @PluginMethod
+    public void lastStop(PluginCall call) {
+        JSObject ret = new JSObject();
+        String why = ArBase.lastStop(getContext());
+        if (why != null) ret.put("why", why);
+        call.resolve(ret);
+    }
+
     @PluginMethod
     public void show(PluginCall call) {
         String packed = call.getString("pack");
-        if (packed == null) {
+        File f = packFile();
+        if (packed == null && !f.exists()) {
             call.reject("No model.");
             return;
         }
         try {
-            File f = new File(getContext().getCacheDir(), "ar-model.htpk");
-            try (FileOutputStream out = new FileOutputStream(f)) {
-                out.write(Base64.decode(packed, Base64.NO_WRAP));
+            if (packed != null) {
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    out.write(Base64.decode(packed, Base64.NO_WRAP));
+                }
             }
             Intent i = new Intent(getContext(), ModelArActivity.class)
                     .putExtra(ModelArActivity.EXTRA_PACK, f.getAbsolutePath())
                     .putExtra(ModelArActivity.EXTRA_GUESSED, Boolean.TRUE.equals(call.getBoolean("guessed", false)));
             startActivityForResult(call, i, "shown");
-        } catch (Exception e) {
+        } catch (Throwable e) {
             call.reject("The model couldn't be shown in AR: " + e.getMessage());
         }
     }

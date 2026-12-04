@@ -1,7 +1,17 @@
 package com.handtracker.app;
 
 import android.Manifest;
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
+import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.List;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.opengl.GLES20;
@@ -60,9 +70,96 @@ abstract class ArBase extends AppCompatActivity implements GLSurfaceView.Rendere
 
     protected abstract void drawFrame(Frame frame, Camera camera);
 
+    // ----- Why the AR view stopped, when it crashed (the user, 2026-12-04: "keeps crashing", with no log to read): a
+    // note kept while an AR screen is open (when it opened, which one), a Java crash's reason added to it; the page asks
+    // for it next time (ModelArPlugin.lastStop), with Android's own reason for the app's end (a native crash, memory). -----
+    private static final String MARK = "ar-open.txt";
+    private static volatile int openNow;
+    private static boolean handlerSet;
+
+    private static File mark(Context c) {
+        return new File(c.getFilesDir(), MARK);
+    }
+
+    private static void note(Context c, String text, boolean append) {
+        try (FileOutputStream out = new FileOutputStream(mark(c), append)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void watchCrashes() {
+        note(this, System.currentTimeMillis() + "\n" + getClass().getSimpleName() + "\n", false);
+        synchronized (ArBase.class) {
+            if (handlerSet) return;
+            handlerSet = true;
+        }
+        final Context app = getApplicationContext();
+        final Thread.UncaughtExceptionHandler before = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            if (openNow > 0) {
+                StringBuilder s = new StringBuilder(String.valueOf(e));
+                StackTraceElement[] at = e.getStackTrace();
+                for (int i = 0; i < Math.min(8, at.length); i++) s.append("\n  at ").append(at[i]);
+                Throwable cause = e.getCause();
+                if (cause != null) s.append("\nCaused by: ").append(cause);
+                note(app, s.toString(), true);
+            }
+            if (before != null) before.uncaughtException(t, e);
+        });
+    }
+
+    // -> what to tell (once), or null: closed as it should, or an AR screen is open now.
+    static String lastStop(Context c) {
+        if (openNow > 0) return null;
+        File f = mark(c);
+        if (!f.exists()) return null;
+        String text;
+        try {
+            text = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+        } catch (Throwable e) {
+            text = "";
+        }
+        f.delete();
+        String[] lines = text.split("\n", 3);
+        long opened = 0;
+        try {
+            opened = Long.parseLong(lines[0].trim());
+        } catch (Exception ignored) {
+        }
+        String screen = lines.length > 1 && lines[1].contains("Scan") ? "The AR scan" : "The AR view";
+        if (lines.length > 2 && !lines[2].trim().isEmpty()) return screen + " crashed last time: " + lines[2].trim();
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+                List<ApplicationExitInfo> ends = am.getHistoricalProcessExitReasons(c.getPackageName(), 0, 5);
+                for (ApplicationExitInfo x : ends) {
+                    if (x.getTimestamp() < opened) continue;
+                    String d = x.getDescription() != null && !x.getDescription().isEmpty() ? " (" + x.getDescription() + ")" : "";
+                    switch (x.getReason()) {
+                        case ApplicationExitInfo.REASON_CRASH_NATIVE:
+                            return screen + " crashed last time, inside ARCore or the phone's graphics" + d + ".";
+                        case ApplicationExitInfo.REASON_CRASH:
+                            return screen + " crashed last time" + d + ".";
+                        case ApplicationExitInfo.REASON_LOW_MEMORY:
+                            return screen + " closed last time: the phone ran out of memory" + d + ".";
+                        case ApplicationExitInfo.REASON_ANR:
+                            return screen + " stopped responding last time, and Android closed it" + d + ".";
+                        default:
+                            break;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        openNow++;
+        watchCrashes();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         root = new FrameLayout(this);
         view = new GLSurfaceView(this);
@@ -172,6 +269,8 @@ abstract class ArBase extends AppCompatActivity implements GLSurfaceView.Rendere
             session.close();
             session = null;
         }
+        if (openNow > 0) openNow--;
+        if (openNow == 0) mark(this).delete(); // (closed as it should)
         super.onDestroy();
     }
 
@@ -187,8 +286,10 @@ abstract class ArBase extends AppCompatActivity implements GLSurfaceView.Rendere
         try {
             background.create();
             created();
-        } catch (Exception e) {
-            fail("AR couldn't draw: " + e.getMessage());
+        } catch (OutOfMemoryError e) {
+            fail("This model is too big for the phone's AR view (it ran out of memory).");
+        } catch (Throwable e) {
+            fail("AR couldn't draw: " + e);
         }
     }
 
