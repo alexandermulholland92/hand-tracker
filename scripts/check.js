@@ -9336,6 +9336,66 @@ async function checkModelsIn(js) {
     })()`);
     check("...built on the printed marker mat: 39 or more of 40 made-up pictures placed by its markers (focal length found within 2%), an 8 x 6 x 5 cm box carved at its real size (width and depth within 6 mm; height within 12: a flat top's roof only low pictures trim); its PDF to print",
       mt.views >= 39 && Math.abs(mt.focal / 772 - 1) < 0.02 && mt.mpu === 1 && mt.source === "marker-mat" && near(mt.size[0], 0.08, 6) && near(mt.size[2], 0.05, 6) && near(mt.size[1], 0.06, 12) && mt.pdf, JSON.stringify(mt));
+    // ...and as a phone films it (the user, 2026-12-04: "the mat isn't helping for the 3d builder, I'm just getting
+    // oblong and indistinguishable shapes"): a figure (a blue body, a red head, a yellow arm: 7.5 x 10 x 5 cm) lit by
+    // a lamp, its shadow on the paper, on a wooden table in a room of coloured things, filmed upright (720 x 1280, 70°
+    // high) round it low and again from above, then only low down. It came out 15 cm high, a slab up to the roof over
+    // it (only the paper said where the object isn't); now the table and room say so too, by their colours.
+    const mf = await mjs(`(async () => {
+      const T = THREE, W = 720, H = 1280, L = ModelMat.layout(), dict = new AR.Dictionary("ARUCO_MIP_36h12"), PX = 10;
+      let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+      const mc = document.createElement("canvas"); mc.width = mc.height = L.mat * PX;
+      const g = mc.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, mc.width, mc.height);
+      for (const m of L.markers) {
+        const c = (L.marker / 8) * PX, code = dict.codeList[m.id];
+        g.fillStyle = "#000"; g.fillRect(m.x * PX, m.y * PX, L.marker * PX, L.marker * PX);
+        g.fillStyle = "#fff";
+        for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) if (code[y * 6 + x] === "1") g.fillRect(m.x * PX + (x + 1) * c, m.y * PX + (y + 1) * c, c, c);
+      }
+      const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(1); renderer.setSize(W, H); renderer.outputEncoding = T.sRGBEncoding; renderer.shadowMap.enabled = true; renderer.shadowMap.type = T.PCFSoftShadowMap;
+      const scene = new T.Scene(); scene.background = new T.Color(0x9aa3ad);
+      const M = (o) => new T.MeshStandardMaterial(Object.assign({ roughness: 0.8, metalness: 0 }, o));
+      const tex = new T.CanvasTexture(mc); tex.anisotropy = 16; tex.encoding = T.sRGBEncoding;
+      const page = new T.Mesh(new T.PlaneGeometry(0.21, 0.297), M({ color: 0xffffff })); page.rotation.x = -Math.PI / 2; page.position.set(0, 0.0001, 0.297 / 2 - L.at[1] / 1000 - L.mat / 2000); page.receiveShadow = true; scene.add(page);
+      const mat = new T.Mesh(new T.PlaneGeometry(L.mat / 1000, L.mat / 1000), M({ map: tex })); mat.rotation.x = -Math.PI / 2; mat.position.y = 0.0002; mat.receiveShadow = true; scene.add(mat);
+      const wc = document.createElement("canvas"); wc.width = wc.height = 512; const wg = wc.getContext("2d");
+      for (let y = 0; y < 512; y++) { wg.fillStyle = "hsl(28, 45%, " + (30 + 8 * Math.sin(y * 0.15 + Math.sin(y * 0.02) * 4)) + "%)"; wg.fillRect(0, y, 512, 1); }
+      const wt = new T.CanvasTexture(wc); wt.encoding = T.sRGBEncoding; wt.wrapS = wt.wrapT = T.RepeatWrapping; wt.repeat.set(4, 4);
+      const table = new T.Mesh(new T.PlaneGeometry(2, 2), M({ map: wt })); table.rotation.x = -Math.PI / 2; table.receiveShadow = true; scene.add(table);
+      for (let k = 0; k < 24; k++) {
+        const a = (k / 24) * Math.PI * 2, r = 0.6 + rnd() * 0.3;
+        const b = new T.Mesh(new T.BoxGeometry(0.1 + rnd() * 0.2, 0.1 + rnd() * 0.5, 0.1), M({ color: new T.Color().setHSL(rnd(), 0.5, 0.25 + rnd() * 0.5) }));
+        b.position.set(r * Math.sin(a), 0.1, r * Math.cos(a)); b.lookAt(0, 0.1, 0); scene.add(b);
+      }
+      const add = (geo, color, x, y, z) => { const m = new T.Mesh(geo, M({ color })); m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; scene.add(m); };
+      add(new T.CylinderGeometry(0.025, 0.025, 0.06, 64), 0x2a4fb0, 0, 0.03, 0);
+      add(new T.SphereGeometry(0.02, 48, 32), 0xc03028, 0, 0.08, 0);
+      add(new T.BoxGeometry(0.03, 0.015, 0.015), 0xe0b020, 0.035, 0.045, 0);
+      scene.add(new T.HemisphereLight(0xfff0d8, 0x554433, 0.55));
+      const sun = new T.DirectionalLight(0xffe2b8, 0.9); sun.position.set(0.25, 0.6, 0.15); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+      Object.assign(sun.shadow.camera, { left: -0.3, right: 0.3, top: 0.3, bottom: -0.3, near: 0.1, far: 2 }); sun.shadow.bias = -0.0005; sun.shadow.radius = 4; scene.add(sun);
+      const camera = new T.PerspectiveCamera(70, W / H, 0.01, 10);
+      const film = async (els, views) => {
+        const shots = [];
+        for (let k = 0; k < views; k++) {
+          const az = (k / views) * Math.PI * 2 + 0.3 * rnd(), el = (els[k % els.length] * Math.PI) / 180, d = 0.33 * (0.9 + 0.2 * rnd());
+          camera.position.set(d * Math.cos(el) * Math.sin(az), d * Math.sin(el), d * Math.cos(el) * Math.cos(az));
+          camera.lookAt((rnd() - 0.5) * 0.03, 0.03, (rnd() - 0.5) * 0.03); camera.rotateZ((rnd() - 0.5) * 0.15);
+          renderer.render(scene, camera);
+          shots.push({ blob: await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.85)), width: W, height: H });
+        }
+        const r = await ModelMat.build(shots);
+        const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new T.Vector3()).toArray();
+        ModelView.release(o);
+        return { views: r.views, size };
+      };
+      const both = await film([30, 60], 40), low = await film([35], 30);
+      renderer.dispose();
+      return { both, low };
+    })()`);
+    check("...filmed as a phone does: a figure lit by a lamp (its shadow on the paper), on a wooden table in a room of coloured things, filmed upright round it low and from above: 7.5 x 10 x 5 cm (within 5 mm), not a slab to the roof; filmed only low down, its head (seen only against the room) still there (10 cm high, within 8 mm)",
+      mf.both.views >= 36 && near(mf.both.size[0], 0.075, 5) && near(mf.both.size[1], 0.1, 5) && near(mf.both.size[2], 0.05, 5) && near(mf.low.size[1], 0.1, 8) && near(mf.low.size[0], 0.075, 8), JSON.stringify(mf));
 
     // Built in the browser (model-mvs.js: COLMAP compiled for the browser, then each picture's depth on the graphics
     // card): a blotchy 12.7 x 10 x 13.2 cm stone on a speckled board, filmed from 28 places round it (640 x 480) ->

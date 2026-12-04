@@ -471,6 +471,80 @@
       }
     }
   }
+  // What each picture shows past the paper, judged by its colour (the user, 2026-12-04: "the mat isn't helping for the
+  // 3d builder, I'm just getting oblong and indistinguishable shapes"): only the paper said where the object isn't, so
+  // the space above and round its top, seen against the table and the room in most pictures, stayed (a slab up to the
+  // 15 cm roof). The background's colours: what's outside the space carved (it can't be the object) and the paper; the
+  // object's: what stands in front of the paper. A pixel off the mat, in front of the space carved, then: 3 (empty by
+  // its colour: counted less surely than paper) if it's far likelier the background's and a colour that picture's
+  // background has plenty of (a part of the object never seen in front of the paper, its colour not known as the
+  // object's, isn't taken for the background: a red head seen only from low down, with something red in the room), 1
+  // if far likelier the object's.
+  function colourToo(views, cam) {
+    const ob = new Float64Array(4096), bgs = views.map(() => new Float64Array(4096));
+    const bin = (d, q) => ((d[q] >> 4) << 8) | ((d[q + 1] >> 4) << 4) | (d[q + 2] >> 4);
+    const half = (INNER[1] - INNER[0]) / 2000, edge = MAT / 2000;
+    const box = [];
+    for (const x of [-half, half]) for (const y of [-half, half]) for (const z of [0, HEIGHT]) box.push([x, y, z]);
+    const looks = views.map((v) => {
+      const s = v.img.scale, f = cam.focal * s, cx = (cam.cx + 0.5) * s - 0.5, cy = (cam.cy + 0.5) * s - 0.5, R = v.R, t = v.t;
+      const pts = box.map((X) => {
+        const c = [R[0] * X[0] + R[1] * X[1] + R[2] * X[2] + t[0], R[3] * X[0] + R[4] * X[1] + R[5] * X[2] + t[1], R[6] * X[0] + R[7] * X[1] + R[8] * X[2] + t[2]];
+        return [(f * c[0]) / c[2] + cx, (f * c[1]) / c[2] + cy];
+      });
+      // (the box's outline in the picture: its corners' convex hull)
+      pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      const turn = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+      const lower = [], upper = [];
+      for (const p of pts) {
+        while (lower.length >= 2 && turn(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+        lower.push(p);
+      }
+      for (const p of pts.slice().reverse()) {
+        while (upper.length >= 2 && turn(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+        upper.push(p);
+      }
+      const hull = lower.slice(0, -1).concat(upper.slice(0, -1));
+      const inside = (x, y) => {
+        for (let k = 0; k < hull.length; k++) {
+          const a = hull[k], b = hull[(k + 1) % hull.length];
+          if ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) < 0) return false;
+        }
+        return true;
+      };
+      const ys = hull.map((p) => p[1]), xs = hull.map((p) => p[0]);
+      return { inside, x0: Math.floor(Math.min(...xs)), x1: Math.ceil(Math.max(...xs)), y0: Math.floor(Math.min(...ys)), y1: Math.ceil(Math.max(...ys)), Hinv: invert3(planeToPicture(v, cam)) };
+    });
+    const within = (L, x, y) => x >= L.x0 && x <= L.x1 && y >= L.y0 && y <= L.y1 && L.inside(x, y);
+    for (const [a, v] of views.entries()) {
+      const { w, h, data } = v.img, mask = v.mask, L = looks[a];
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x, m = mask[i];
+          if (m === 1) ob[bin(data, 4 * i)] += 1;
+          else if (m === 0 || !within(L, x, y)) bgs[a][bin(data, 4 * i)] += 1;
+        }
+      }
+    }
+    const no = ob.reduce((s, c) => s + c, 0) || 1;
+    if (no < 200) return; // (too little of the object seen in front of the paper to know its colours)
+    for (const [a, v] of views.entries()) {
+      const { w, h, data } = v.img, mask = v.mask, L = looks[a], inv = L.Hinv, bg = bgs[a], nb = bg.reduce((s, c) => s + c, 0) || 1;
+      for (let y = Math.max(0, L.y0); y <= Math.min(h - 1, L.y1); y++) {
+        for (let x = Math.max(0, L.x0); x <= Math.min(w - 1, L.x1); x++) {
+          const i = y * w + x;
+          if (mask[i] !== 255 || !L.inside(x, y)) continue;
+          // (not on the mat: its markers' black, which a dark object looks like, stays not known)
+          const pz = inv[6] * x + inv[7] * y + inv[8];
+          if (pz > 0 && Math.abs((inv[0] * x + inv[1] * y + inv[2]) / pz) <= edge && Math.abs((inv[3] * x + inv[4] * y + inv[5]) / pz) <= edge) continue;
+          const b = bin(data, 4 * i), pb = (bg[b] + 0.5) / nb, po = (ob[b] + 0.5) / no;
+          if (po * 4 < pb && pb > 0.002) mask[i] = 3;
+          else if (pb * 4 < po) mask[i] = 1;
+        }
+      }
+    }
+  }
+
   function invert3(M) {
     const [a, b, c, d, e, f, g, h, i] = M;
     const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
@@ -501,11 +575,12 @@
     onProgress({ stage: "masks", progress: 0.5, message: "Finding the table round it in each picture…" });
     await new Promise((r) => setTimeout(r, 0));
     tableToo(views, cam);
+    colourToo(views, cam);
     halt();
     // The volume: the object's square on the mat, up to HEIGHT; two layers below the paper (empty: its bottom closed)
     const side = (INNER[1] - INNER[0]) / 1000, N = 160, voxel = HEIGHT / (N - 4);
     const o = [-HEIGHT / 2, -HEIGHT / 2, -2 * voxel];
-    const n3 = N * N * N, seen = new Uint8Array(n3), paper = new Uint8Array(n3);
+    const n3 = N * N * N, seen = new Uint8Array(n3), paper = new Uint8Array(n3), soft = new Uint8Array(n3), framed = new Uint8Array(n3);
     const half = side / 2;
     for (const [k, v] of views.entries()) {
       const { R, t, img, mask } = v, s = img.scale, f = cam.focal * s, cx = (cam.cx + 0.5) * s - 0.5, cy = (cam.cy + 0.5) * s - 0.5, w = img.w, hgt = img.h;
@@ -524,10 +599,12 @@
             if (x < -half || x > half || Z <= 0) continue;
             const u = Math.round((f * X) / Z + cx), vv = Math.round((f * Y) / Z + cy);
             if (u < 0 || vv < 0 || u >= w || vv >= hgt) continue;
+            if (framed[idx] < 255) framed[idx]++;
             const m = mask[vv * w + u];
             if (m === 255) continue;
             if (seen[idx] < 255) seen[idx]++;
             if (m === 0 && paper[idx] < 255) paper[idx]++;
+            else if (m === 3 && soft[idx] < 255) soft[idx]++;
           }
         }
       }
@@ -537,13 +614,26 @@
     }
     // Inside: seen on the mat by 3 or more pictures, and as paper by at most one of them, or a thirtieth (masks aren't
     // perfect; but a flat side is only seen past by the few pictures taken almost edge-on to it, so more can't be
-    // allowed); as a distance-like field (-1 inside, +1 outside, smoothed over 3 voxels) for its surface
+    // allowed), and as background by its colour by at most a fifth (colour is less sure than paper); then only what
+    // stands on the mat (joined to it: what floats above it is space no picture showed paper behind); as a
+    // distance-like field (-1 inside, +1 outside, smoothed over 3 voxels) for its surface
+    const solid = new Uint8Array(n3);
+    // (or in 6 or more pictures, most of which couldn't say: a part only ever seen against the room, its colour never
+    // seen in front of the paper, kept as long as it's joined to what stands on the mat)
+    for (let i = 0; i < n3; i++) {
+      solid[i] = (seen[i] >= 3 || (framed[i] >= 6 && seen[i] * 5 <= framed[i] * 2)) && paper[i] <= Math.max(1, Math.floor(seen[i] / 30)) && soft[i] <= Math.max(2, Math.floor(seen[i] / 5)) ? 1 : 0;
+    }
     const field = new Float32Array(n3).fill(1);
     let inside = 0;
-    for (let i = 0; i < n3; i++) {
-      if (seen[i] >= 3 && paper[i] <= Math.max(1, Math.floor(seen[i] / 30))) {
-        field[i] = -1;
-        inside++;
+    const stack = [];
+    for (let i = N * N * 2; i < N * N * 4; i++) if (solid[i]) (solid[i] = 2), stack.push(i); // (its two lowest layers)
+    while (stack.length) {
+      const i = stack.pop();
+      field[i] = -1;
+      inside++;
+      const kx = i % N, ky = ((i - kx) / N) % N;
+      for (const [d, ok] of [[1, kx < N - 1], [-1, kx > 0], [N, ky < N - 1], [-N, ky > 0], [N * N, i + N * N < n3], [-N * N, i >= N * N]]) {
+        if (ok && solid[i + d] === 1) (solid[i + d] = 2), stack.push(i + d);
       }
     }
     if (!inside) throw new Error("Nothing was left standing on the mat: is the object inside its middle square, and not white?");
@@ -624,5 +714,5 @@
     };
   }
 
-  global.ModelMat = { layout, pdf, solve, build, parts: { homography, focalFrom, pose, maskOf, tableToo, CORNERS } };
+  global.ModelMat = { layout, pdf, solve, build, parts: { homography, focalFrom, pose, maskOf, tableToo, colourToo, CORNERS } };
 })(window);
