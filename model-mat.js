@@ -446,6 +446,49 @@
     return edge;
   }
 
+  // A shine on the object (the user, 2026-12-04, an IR camera board, 3.8 cm square, black, glossy, a lens on it: "What
+  // is this blob supposed to be"): its board and lens, white where they mirror the light, look just like the paper, so
+  // the pictures from above carved them away. Bare paper on the object's square is bare paper from other sides too:
+  // each picture's paper there is kept if 2 or more pictures taken well round from it (25 degrees or more) see bright
+  // paper where its line of sight meets the mat; else (the spot hidden under the object) it's not known.
+  function shineToo(views, cam) {
+    const H = views.map((v) => planeToPicture(v, cam)), Hinv = H.map(invert3), inner = (INNER[1] - INNER[0]) / 2000;
+    const dir = views.map((v) => [v.R[6], v.R[7], v.R[8]]);
+    const out = views.map((v, a) => {
+      const raw = v.raw;
+      if (!raw) return null;
+      const others = [];
+      for (const [b, o] of views.entries()) {
+        if (b === a || !o.raw) continue;
+        const c = dir[a][0] * dir[b][0] + dir[a][1] * dir[b][1] + dir[a][2] * dir[b][2];
+        if (c <= Math.cos((25 * Math.PI) / 180)) others.push(b);
+      }
+      const step = Math.max(1, Math.floor(others.length / 12)), pick = others.filter((_, n) => n % step === 0);
+      const { w, h } = v.img, inv = Hinv[a], hidden = [];
+      for (let i = 0; i < w * h; i++) {
+        if (raw[i] !== 0) continue;
+        const x = i % w, y = (i - x) / w, pz = inv[6] * x + inv[7] * y + inv[8];
+        if (!(pz > 0)) continue;
+        const X = (inv[0] * x + inv[1] * y + inv[2]) / pz, Y = (inv[3] * x + inv[4] * y + inv[5]) / pz;
+        if (Math.abs(X) > inner || Math.abs(Y) > inner) continue;
+        let bare = 0, looked = 0;
+        for (const b of pick) {
+          const Hb = H[b], qz = Hb[6] * X + Hb[7] * Y + Hb[8];
+          if (!(qz > 0)) continue;
+          const o = views[b].img, u = Math.round((Hb[0] * X + Hb[1] * Y + Hb[2]) / qz), vv = Math.round((Hb[3] * X + Hb[4] * Y + Hb[5]) / qz);
+          if (u < 0 || vv < 0 || u >= o.w || vv >= o.h) continue;
+          looked++;
+          if (views[b].raw[vv * o.w + u] === 0 && ++bare >= 2) break;
+        }
+        // (only where 2 or more other pictures show that spot: pictures all from one side can't tell, and their paper
+        // stays paper)
+        if (bare < 2 && looked >= 2) hidden.push(i);
+      }
+      return hidden;
+    });
+    for (const [a, v] of views.entries()) if (out[a]) for (const i of out[a]) v.raw[i] = 255;
+  }
+
   // A shadow or a grey object (the user, 2026-12-04: a grey box came out paper, carved away, as dark as a shadow and
   // as colourless): a shadow lies on the paper, so other pictures see that spot of the paper darker too (or the
   // object in front of it); in front of a grey object, the paper behind it is seen bare and bright by other pictures.
@@ -632,6 +675,7 @@
     }
     onProgress({ stage: "masks", progress: 0.5, message: "Finding the table round it in each picture…" });
     await new Promise((r) => setTimeout(r, 0));
+    shineToo(views, cam);
     shadowsToo(views, cam);
     for (const v of views) v.raw = null;
     tableToo(views, cam);
@@ -677,42 +721,48 @@
     // allowed), and as background by its colour by at most a fifth (colour is less sure than paper); then only what
     // stands on the mat (joined to it: what floats above it is space no picture showed paper behind); as a
     // distance-like field (-1 inside, +1 outside, smoothed over 3 voxels) for its surface
-    const solid = new Uint8Array(n3);
     // (or in 6 or more pictures, most of which couldn't say: a part only ever seen against the room, its colour never
     // seen in front of the paper, kept as long as it's joined to what stands on the mat)
-    for (let i = 0; i < n3; i++) {
-      solid[i] = (seen[i] >= 3 || (framed[i] >= 6 && seen[i] * 5 <= framed[i] * 2)) && paper[i] <= Math.max(1, Math.floor(seen[i] / 30)) && soft[i] <= Math.max(2, Math.floor(seen[i] / 5)) ? 1 : 0;
-    }
-    const field = new Float32Array(n3).fill(1);
-    let inside = 0;
-    const stack = [];
-    for (let i = N * N * 2; i < N * N * 4; i++) if (solid[i]) (solid[i] = 2), stack.push(i); // (its two lowest layers)
-    while (stack.length) {
-      const i = stack.pop();
-      field[i] = -1;
-      inside++;
-      const kx = i % N, ky = ((i - kx) / N) % N;
-      for (const [d, ok] of [[1, kx < N - 1], [-1, kx > 0], [N, ky < N - 1], [-N, ky > 0], [N * N, i + N * N < n3], [-N * N, i >= N * N]]) {
-        if (ok && solid[i + d] === 1) (solid[i + d] = 2), stack.push(i + d);
+    // Where that leaves too little to make a surface of (the object carved away: some of it taken for paper by a few
+    // pictures, the user, 2026-12-04: "It couldn't be built: No surface came out of the pictures."), again with more of
+    // the pictures allowed to have seen paper there: a fifteenth (2 or more), then an eighth (3 or more).
+    const solid = new Uint8Array(n3), field = new Float32Array(n3), tmp = new Float32Array(n3), stack = [];
+    const parts = global.ModelScan.parts;
+    let inside = 0, mesh = null;
+    for (const [least, part] of [[1, 30], [2, 15], [3, 8]]) {
+      for (let i = 0; i < n3; i++) {
+        solid[i] = (seen[i] >= 3 || (framed[i] >= 6 && seen[i] * 5 <= framed[i] * 2)) && paper[i] <= Math.max(least, Math.floor(seen[i] / part)) && soft[i] <= Math.max(2, Math.floor(seen[i] / 5)) ? 1 : 0;
       }
+      field.fill(1);
+      inside = 0;
+      for (let i = N * N * 2; i < N * N * 4; i++) if (solid[i]) (solid[i] = 2), stack.push(i); // (its two lowest layers)
+      while (stack.length) {
+        const i = stack.pop();
+        field[i] = -1;
+        inside++;
+        const kx = i % N, ky = ((i - kx) / N) % N;
+        for (const [d, ok] of [[1, kx < N - 1], [-1, kx > 0], [N, ky < N - 1], [-N, ky > 0], [N * N, i + N * N < n3], [-N * N, i >= N * N]]) {
+          if (ok && solid[i + d] === 1) (solid[i + d] = 2), stack.push(i + d);
+        }
+      }
+      if (!inside) continue;
+      for (const [dx, dy, dz] of [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) {
+        const step = dx + dy * N + dz * N * N;
+        for (let i = 0; i < n3; i++) {
+          const a = i - step >= 0 ? field[i - step] : 1, c = i + step < n3 ? field[i + step] : 1;
+          tmp[i] = (a + field[i] + c) / 3;
+        }
+        field.set(tmp);
+      }
+      halt();
+      onProgress({ stage: "mesh", progress: 0.82, message: "Making its surface a mesh…" });
+      await new Promise((r) => setTimeout(r, 0));
+      const V = { N, voxel, o, tsdf: field, weight: new Uint8Array(n3).fill(1), cw: new Uint8Array(n3), r: new Uint8Array(n3), g: new Uint8Array(n3), b: new Uint8Array(n3) };
+      mesh = parts.bigPieces(parts.surfaceNets(V));
+      if (mesh.idx.length) break;
     }
     if (!inside) throw new Error("Nothing was left standing on the mat: is the object inside its middle square, and not white?");
-    const tmp = new Float32Array(n3);
-    for (const [dx, dy, dz] of [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) {
-      const step = dx + dy * N + dz * N * N;
-      for (let i = 0; i < n3; i++) {
-        const a = i - step >= 0 ? field[i - step] : 1, c = i + step < n3 ? field[i + step] : 1;
-        tmp[i] = (a + field[i] + c) / 3;
-      }
-      field.set(tmp);
-    }
-    halt();
-    onProgress({ stage: "mesh", progress: 0.82, message: "Making its surface a mesh…" });
-    await new Promise((r) => setTimeout(r, 0));
-    const V = { N, voxel, o, tsdf: field, weight: new Uint8Array(n3).fill(1), cw: new Uint8Array(n3), r: new Uint8Array(n3), g: new Uint8Array(n3), b: new Uint8Array(n3) };
-    const parts = global.ModelScan.parts;
-    const mesh = parts.bigPieces(parts.surfaceNets(V));
-    if (!mesh.idx.length) throw new Error("No surface came out of the pictures.");
+    if (!mesh || !mesh.idx.length) throw new Error("No surface came out of the pictures.");
     // Its colours: each point from the pictures facing it most (the three best, the best counting most)
     onProgress({ stage: "colour", progress: 0.9, message: "Colouring it from the pictures…" });
     await new Promise((r) => setTimeout(r, 0));
@@ -774,5 +824,5 @@
     };
   }
 
-  global.ModelMat = { layout, pdf, solve, build, parts: { homography, focalFrom, pose, maskOf, shadowsToo, tableToo, colourToo, CORNERS } };
+  global.ModelMat = { layout, pdf, solve, build, parts: { homography, focalFrom, pose, maskOf, shineToo, shadowsToo, tableToo, colourToo, CORNERS } };
 })(window);

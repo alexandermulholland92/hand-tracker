@@ -9438,6 +9438,66 @@ async function checkModelsIn(js) {
     })()`);
     check("...the mat on a bed (sagging 6 mm, wrinkled), its first 2 pictures on their side, a plain grey 4 x 5 x 4 cm box on it: 28 or more of 30 pictures placed, the box there (width and depth within 5 mm; height within 15: grey against a grey room, the space over it has the room's colour), the mat said to look bent",
       mb.views >= 28 && near(mb.size[0], 0.04, 5) && near(mb.size[2], 0.04, 5) && near(mb.size[1], 0.05, 15) && /looked bent/.test(mb.note), JSON.stringify(mb));
+    // ...and a shiny one (the user, 2026-12-04, an IR camera board 3.8 cm square: "What is this blob supposed to be"):
+    // a glossy black board on legs, a lens on a holder and two LEDs, on the mat on something white, lit from above,
+    // filmed from 45 to 75 degrees: the board and lens mirror the white round them where the pictures from above see
+    // them, which looked like paper and carved them away (here, before: a bite out of the lens, an eighth of it 6 mm from
+    // the middle)
+    const mg = await mjs(`(async () => {
+      const T = THREE, L = ModelMat.layout(), dict = new AR.Dictionary("ARUCO_MIP_36h12"), PX = 10, W = 720, H = 1280;
+      let seed = 5; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+      const mc = document.createElement("canvas"); mc.width = mc.height = L.mat * PX;
+      const g = mc.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, mc.width, mc.height);
+      for (const m of L.markers) {
+        const c = (L.marker / 8) * PX, code = dict.codeList[m.id];
+        g.fillStyle = "#000"; g.fillRect(m.x * PX, m.y * PX, L.marker * PX, L.marker * PX);
+        g.fillStyle = "#fff";
+        for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) if (code[y * 6 + x] === "1") g.fillRect(m.x * PX + (x + 1) * c, m.y * PX + (y + 1) * c, c, c);
+      }
+      const scene = new T.Scene(); scene.background = new T.Color(0x303030);
+      const M = (o) => new T.MeshStandardMaterial(Object.assign({ roughness: 0.6, metalness: 0 }, o));
+      const tex = new T.CanvasTexture(mc); tex.anisotropy = 16; tex.encoding = T.sRGBEncoding;
+      const mat = new T.Mesh(new T.PlaneGeometry(L.mat / 1000, L.mat / 1000), M({ map: tex })); mat.rotation.x = -Math.PI / 2; mat.receiveShadow = true; scene.add(mat);
+      const bowl = new T.Mesh(new T.SphereGeometry(0.4, 64, 32, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), M({ color: 0xf0f0f0, side: T.BackSide })); bowl.scale.y = 0.4; bowl.position.y = 0.148; bowl.receiveShadow = true; scene.add(bowl);
+      const add = (geo, m, x, y, z) => { const o = new T.Mesh(geo, m); o.position.set(x, y, z); o.castShadow = true; scene.add(o); };
+      add(new T.BoxGeometry(0.038, 0.0016, 0.038), M({ color: 0x101418, roughness: 0.25 }), 0, 0.004, 0);
+      for (const [x, z] of [[-0.016, -0.016], [0.016, -0.016], [-0.016, 0.016], [0.016, 0.016]]) add(new T.CylinderGeometry(0.0015, 0.0015, 0.004, 12), M({ color: 0xb08d57, metalness: 0.6, roughness: 0.3 }), x, 0.002, z);
+      add(new T.BoxGeometry(0.016, 0.01, 0.016), M({ color: 0x0a0a0a, roughness: 0.5 }), 0, 0.0098, 0);
+      add(new T.CylinderGeometry(0.0075, 0.0075, 0.012, 32), M({ color: 0x151515, roughness: 0.2 }), 0, 0.0208, 0);
+      for (const x of [-0.013, 0.013]) add(new T.CylinderGeometry(0.0025, 0.0025, 0.005, 16), M({ color: 0x7a1a1a, roughness: 0.2 }), x, 0.0073, 0.012);
+      scene.add(new T.HemisphereLight(0xffffff, 0x888888, 0.6));
+      const sun = new T.DirectionalLight(0xffffff, 0.7); sun.position.set(0.1, 0.6, 0.2); sun.castShadow = true; scene.add(sun);
+      const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); renderer.setPixelRatio(1); renderer.outputEncoding = T.sRGBEncoding; renderer.shadowMap.enabled = true; renderer.setSize(W, H);
+      const camera = new T.PerspectiveCamera(70, W / H, 0.01, 10), shots = [];
+      for (let k = 0; k < 60; k++) {
+        const az = (k / 60) * Math.PI * 2 + 0.3 * rnd(), el = ([45, 60, 75][k % 3] * Math.PI) / 180, d = 0.3 * (0.9 + 0.2 * rnd());
+        camera.position.set(d * Math.cos(el) * Math.sin(az), d * Math.sin(el), d * Math.cos(el) * Math.cos(az));
+        camera.lookAt((rnd() - 0.5) * 0.02, 0, (rnd() - 0.5) * 0.02); camera.rotateZ((rnd() - 0.5) * 0.3);
+        renderer.render(scene, camera);
+        shots.push({ blob: await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.85)), width: W, height: H });
+      }
+      renderer.dispose();
+      const r = await ModelMat.build(shots);
+      const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new T.Vector3()).toArray();
+      // the lens all round (the user: "make sure the lens is preserved"): 20 to 24 mm up, each eighth round the
+      // middle's farthest point (mm); a bite out of the lens is an eighth that doesn't reach its 7.5 mm
+      const ring = new Array(8).fill(0), v = new T.Vector3();
+      o.updateMatrixWorld(true);
+      o.traverse((m) => {
+        const pos = m.isMesh && m.geometry.getAttribute("position");
+        if (!pos) return;
+        for (let i = 0; i < pos.count; i++) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+          if (v.y < 0.02 || v.y > 0.024) continue;
+          const rr = Math.hypot(v.x, v.z) * 1000, a = Math.floor(((Math.atan2(v.z, v.x) + Math.PI) / (2 * Math.PI)) * 8) % 8;
+          if (rr < 13) ring[a] = Math.max(ring[a], +rr.toFixed(1));
+        }
+      });
+      ModelView.release(o);
+      return { views: r.views, size, ring };
+    })()`);
+    check("...a shiny black camera board (3.8 x 3.8 cm, a lens 1.5 cm across on it: 2.7 cm high) on something white, filmed from 45 to 75 degrees: its shine, which mirrors the white round it, not taken for the paper: 3.8 cm wide and deep (within 5 mm), 2.7 high (within 6 mm), its lens whole all round (each eighth of it, 2 cm up, 7 to 12 mm from the middle: no bite out of it, not a blob)",
+      mg.views >= 55 && near(mg.size[0], 0.038, 5) && near(mg.size[2], 0.038, 5) && near(mg.size[1], 0.027, 6) && mg.ring.every((x) => x >= 7 && x <= 12), JSON.stringify(mg));
 
     // Built in the browser (model-mvs.js: COLMAP compiled for the browser, then each picture's depth on the graphics
     // card): a blotchy 12.7 x 10 x 13.2 cm stone on a speckled board, filmed from 28 places round it (640 x 480) ->
