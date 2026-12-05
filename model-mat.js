@@ -417,7 +417,7 @@
       // the same: shadowsToo tells them apart, by other pictures); else the object
       mask[i] = ratio > 0.82 && cr < 0.05 ? 0 : ratio > 0.3 && cr < 0.05 ? 4 : 1;
     }
-    return { mask: tidy(mask.map((m) => (m === 4 ? 0 : m)), w, h), raw: mask, white: med };
+    return { mask: tidy(mask.map((m) => (m === 4 ? 0 : m)), w, h), raw: mask, white: med, light: plane };
   }
 
   // A picture's mask made tidy: lone pixels made like their neighbours (a 3 x 3 majority), and the object's edge
@@ -496,27 +496,85 @@
   // not known (a shadow, or the object's lower part, whose line of sight meets the paper under it, which no picture
   // sees: taken for a shadow, a grey box's lower half was carved away); the space above a shadow is carved by the
   // pictures that see past it. Then each picture's mask made tidy.
+  // A shadow lies on the paper, so it is the same spot of the paper, just as dark, from every side; an object in front
+  // of the paper isn't (the user, 2026-12-05, a camera board under a lamp: "Why did my model come out like a blob
+  // again?": its shadow, not known, was kept, a flap round its foot, 4.4 x 4.6 cm for a board 3.8 cm square). So such a
+  // pixel is the paper (its space carved) when 3 or more pictures taken well round from it (30 degrees or more, one
+  // of them 60 or more) see that spot of the paper as dark as it does, and at most half as many see it otherwise.
+  // Only when the object mostly isn't as grey as a shadow itself: a plain grey object looks the same from every side
+  // too, so where its line of sight meets the paper under it, every picture sees the same grey (an unlit grey box was
+  // carved away whole); its shadows stay not known, as before.
   function shadowsToo(views, cam) {
     const H = views.map((v) => planeToPicture(v, cam)), Hinv = H.map(invert3);
+    const inner = (INNER[1] - INNER[0]) / 2000;
+    let dark = 0, grey = 0; // (what stands on the object's square: dark or colourful, 1; as grey as a shadow, 4)
+    for (const [a, v] of views.entries()) {
+      if (!v.raw) continue;
+      const { w, h } = v.img, inv = Hinv[a], raw = v.raw;
+      for (let y = 0; y < h; y += 2) {
+        for (let x = 0; x < w; x += 2) {
+          const r = raw[y * w + x];
+          if (r !== 1 && r !== 4) continue;
+          const pz = inv[6] * x + inv[7] * y + inv[8];
+          if (!(pz > 0) || Math.abs((inv[0] * x + inv[1] * y + inv[2]) / pz) > inner || Math.abs((inv[3] * x + inv[4] * y + inv[5]) / pz) > inner) continue;
+          if (r === 1) dark++;
+          else grey++;
+        }
+      }
+    }
+    const byPlane = dark >= grey;
+    const dir = views.map((v) => [v.R[6], v.R[7], v.R[8]]);
+    const cos = (a, b) => dir[a][0] * dir[b][0] + dir[a][1] * dir[b][1] + dir[a][2] * dir[b][2];
+    // a pixel's brightness as a share of the paper's there (its light falling off across the picture)
+    const shade = (v, i) => {
+      const { w, data } = v.img, x = i % w, y = (i - x) / w, L = v.light;
+      return (data[4 * i] + data[4 * i + 1] + data[4 * i + 2]) / Math.max(30, L[0] * x + L[1] * y + L[2]);
+    };
     for (const [a, v] of views.entries()) {
       const { w, h } = v.img, raw = v.raw;
       if (!raw) continue;
       const step = Math.max(1, Math.floor(views.length / 12)), others = [];
       for (let b = (a + 1) % views.length, n = 0; n < views.length - 1; b = (b + 1) % views.length, n++) if (n % step === 0 && b !== a && views[b].raw) others.push(b);
+      const round = views.map((_, b) => b).filter((b) => b !== a && views[b].raw && views[b].light && cos(a, b) <= Math.cos(Math.PI / 6));
+      const pace = Math.max(1, Math.floor(round.length / 16)), apart = round.filter((_, n) => n % pace === 0);
       const inv = Hinv[a], out = raw.slice();
       for (let i = 0; i < w * h; i++) {
         if (raw[i] !== 4) continue;
         const x = i % w, y = (i - x) / w, pz = inv[6] * x + inv[7] * y + inv[8];
         if (!(pz > 0)) continue;
         const X = (inv[0] * x + inv[1] * y + inv[2]) / pz, Y = (inv[3] * x + inv[4] * y + inv[5]) / pz;
+        const spot = (b) => {
+          const Hb = H[b], qz = Hb[6] * X + Hb[7] * Y + Hb[8];
+          if (!(qz > 0)) return -1;
+          const o = views[b].img, u = Math.round((Hb[0] * X + Hb[1] * Y + Hb[2]) / qz), vv = Math.round((Hb[3] * X + Hb[4] * Y + Hb[5]) / qz);
+          return u >= 0 && vv >= 0 && u < o.w && vv < o.h ? vv * o.w + u : -1;
+        };
         let bright = 0;
         for (const b of others) {
-          const Hb = H[b], qz = Hb[6] * X + Hb[7] * Y + Hb[8];
-          if (!(qz > 0)) continue;
-          const o = views[b].img, u = Math.round((Hb[0] * X + Hb[1] * Y + Hb[2]) / qz), vv = Math.round((Hb[3] * X + Hb[4] * Y + Hb[5]) / qz);
-          if (u >= 0 && vv >= 0 && u < o.w && vv < o.h && views[b].raw[vv * o.w + u] === 0 && ++bright >= 2) break;
+          const j = spot(b);
+          if (j >= 0 && views[b].raw[j] === 0 && ++bright >= 2) break;
         }
-        out[i] = bright >= 2 ? 1 : 255;
+        if (bright >= 2) {
+          out[i] = 1;
+          continue;
+        }
+        let same = 0, otherwise = 0, wide = false;
+        if (byPlane && v.light) {
+          const s = shade(v, i), tol = Math.max(0.06, 0.12 * s);
+          for (const b of apart) {
+            const j = spot(b);
+            if (j < 0) continue;
+            const rb = views[b].raw[j];
+            if (rb === 0) otherwise++;
+            else if (rb === 4) {
+              if (Math.abs(shade(views[b], j) - s) <= tol) {
+                same++;
+                if (cos(a, b) <= 0.5) wide = true;
+              } else otherwise++;
+            }
+          }
+        }
+        out[i] = same >= 3 && wide && otherwise * 2 <= same ? 0 : 255;
       }
       v.mask = tidy(out, w, h);
     }
@@ -668,7 +726,7 @@
     for (const [k, v] of cam.views.entries()) {
       const img = await decode(v.shot.blob, WORK_WIDEST);
       const m = maskOf(img, v, cam);
-      views.push({ ...v, img, mask: m.mask, raw: m.raw, white: m.white });
+      views.push({ ...v, img, mask: m.mask, raw: m.raw, white: m.white, light: m.light });
       onProgress({ stage: "masks", progress: 0.3 + 0.2 * ((k + 1) / cam.views.length), message: `Finding the object in each picture: ${k + 1} of ${cam.views.length}` });
       await new Promise((r) => setTimeout(r, 0));
       halt();

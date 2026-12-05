@@ -9503,6 +9503,101 @@ async function checkModelsIn(js) {
     })()`);
     check("...a shiny black camera board (3.8 x 3.8 cm, a lens 1.5 cm across on it: 2.7 cm high) on something white, filmed from 45 to 75 degrees: its shine, which mirrors the white round it, not taken for the paper: 3.8 cm wide and deep (within 5 mm), 2.7 high (within 6 mm), its lens whole all round (each eighth of it, 2 cm up, 7 to 12 mm from the middle: no bite out of it, not a blob)",
       mg.views >= 55 && near(mg.size[0], 0.038, 5) && near(mg.size[2], 0.038, 5) && near(mg.size[1], 0.027, 6) && mg.ring.every((x) => x >= 7 && x <= 12), JSON.stringify(mg));
+    // ...and under a desk lamp in a dim room (the user, 2026-12-05, 98 pictures of the board: "Why did my model come out
+    // like a blob again?", 4.4 x 3.0 x 4.6 cm): the shadows on the paper, dark and soft, can't be told from the object's
+    // lower part in one picture, and were kept, a flap round its foot (here, before: 5.3 x 4.1 cm); now a shadow is
+    // known by being the same spot of the paper, as dark, from every side. Filmed as the mat's sheet says (from about
+    // 45 degrees, then lower and higher), 98 pictures, the board as a real one is (silkscreen and pads on it, a knurled
+    // ring on the lens, small parts); strict: the board and the lens each within 2 mm.
+    const ml = await mjs(`(async () => {
+      const T = THREE, L = ModelMat.layout(), dict = new AR.Dictionary("ARUCO_MIP_36h12"), PX = 10, W = 960, H = 1280;
+      let seed = 5; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+      const mc = document.createElement("canvas"); mc.width = mc.height = L.mat * PX;
+      const g = mc.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, mc.width, mc.height);
+      for (const m of L.markers) {
+        const c = (L.marker / 8) * PX, code = dict.codeList[m.id];
+        g.fillStyle = "#000"; g.fillRect(m.x * PX, m.y * PX, L.marker * PX, L.marker * PX);
+        g.fillStyle = "#fff";
+        for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) if (code[y * 6 + x] === "1") g.fillRect(m.x * PX + (x + 1) * c, m.y * PX + (y + 1) * c, c, c);
+      }
+      g.strokeStyle = "#bfbfbf"; g.lineWidth = 0.4 * PX; g.strokeRect(L.inner[0] * PX, L.inner[0] * PX, (L.inner[1] - L.inner[0]) * PX, (L.inner[1] - L.inner[0]) * PX);
+      const scene = new T.Scene(); scene.background = new T.Color(0x8a9099);
+      const M = (o) => new T.MeshStandardMaterial(Object.assign({ roughness: 0.6, metalness: 0 }, o));
+      const flat = (geo, m, y) => { const o = new T.Mesh(geo, m); o.rotation.x = -Math.PI / 2; o.position.y = y; o.receiveShadow = true; scene.add(o); return o; };
+      flat(new T.PlaneGeometry(0.21, 0.297), M({ color: 0xffffff, roughness: 0.9 }), 0.0001).position.z = 0.297 / 2 - L.at[1] / 1000 - L.mat / 2000;
+      const wc = document.createElement("canvas"); wc.width = wc.height = 512; const wg = wc.getContext("2d");
+      for (let y = 0; y < 512; y++) { wg.fillStyle = "hsl(28, 45%, " + (30 + 8 * Math.sin(y * 0.15 + Math.sin(y * 0.02) * 4)) + "%)"; wg.fillRect(0, y, 512, 1); }
+      const wt = new T.CanvasTexture(wc); wt.encoding = T.sRGBEncoding; wt.wrapS = wt.wrapT = T.RepeatWrapping; wt.repeat.set(4, 4);
+      flat(new T.PlaneGeometry(2, 2), M({ map: wt }), 0);
+      for (let k = 0; k < 24; k++) {
+        const a = (k / 24) * Math.PI * 2, r = 0.6 + rnd() * 0.3;
+        const b = new T.Mesh(new T.BoxGeometry(0.1 + rnd() * 0.2, 0.1 + rnd() * 0.5, 0.1), M({ color: new T.Color().setHSL(rnd(), 0.5, 0.25 + rnd() * 0.5) }));
+        b.position.set(r * Math.sin(a), 0.1, r * Math.cos(a)); b.lookAt(0, 0.1, 0); scene.add(b);
+      }
+      const tex = new T.CanvasTexture(mc); tex.anisotropy = 16; tex.encoding = T.sRGBEncoding;
+      flat(new T.PlaneGeometry(L.mat / 1000, L.mat / 1000), M({ map: tex, roughness: 0.9 }), 0.0002);
+      const add = (geo, m, x, y, z) => { const o = new T.Mesh(geo, m); o.position.set(x, y, z); o.castShadow = o.receiveShadow = true; scene.add(o); };
+      const sc = document.createElement("canvas"); sc.width = sc.height = 380; const q = sc.getContext("2d");
+      q.fillStyle = "#101418"; q.fillRect(0, 0, 380, 380);
+      q.strokeStyle = "#e8e8e8"; q.lineWidth = 3; q.strokeRect(12, 12, 356, 356);
+      q.fillStyle = "#e8e8e8"; q.font = "bold 26px sans-serif"; q.fillText("IR-CUT CAM", 40, 340); q.fillText("V2.1", 290, 60);
+      q.fillStyle = "#c9a24a"; for (let k = 0; k < 15; k++) q.fillRect(30 + k * 22, 20, 10, 16);
+      for (const [x, y] of [[40, 80], [320, 80], [40, 290], [320, 290]]) { q.beginPath(); q.arc(x, y, 14, 0, Math.PI * 2); q.fill(); }
+      q.lineWidth = 2; q.strokeRect(60, 120, 50, 30); q.strokeRect(270, 120, 50, 30);
+      const st = new T.CanvasTexture(sc); st.encoding = T.sRGBEncoding;
+      const dark = M({ color: 0x101418, roughness: 0.25 }), lensSide = M({ color: 0x151515, roughness: 0.2 });
+      add(new T.BoxGeometry(0.038, 0.0016, 0.038), [dark, dark, M({ map: st, roughness: 0.25 }), dark, dark, dark], 0, 0.004, 0);
+      for (const [x, z] of [[-0.016, -0.016], [0.016, -0.016], [-0.016, 0.016], [0.016, 0.016]]) add(new T.CylinderGeometry(0.0015, 0.0015, 0.004, 12), M({ color: 0xb08d57, metalness: 0.6, roughness: 0.3 }), x, 0.002, z);
+      add(new T.BoxGeometry(0.016, 0.01, 0.016), M({ color: 0x0a0a0a, roughness: 0.5 }), 0, 0.0098, 0);
+      add(new T.CylinderGeometry(0.0075, 0.0075, 0.012, 48), [lensSide, M({ color: 0x2a1840, roughness: 0.05, metalness: 0.4 }), lensSide], 0, 0.0208, 0);
+      add(new T.CylinderGeometry(0.0077, 0.0077, 0.0015, 48), M({ color: 0x3a3a3a, roughness: 0.4 }), 0, 0.0245, 0);
+      for (let k = 0; k < 6; k++) add(new T.BoxGeometry(0.002, 0.0006, 0.0012), M({ color: k % 2 ? 0xc8b48c : 0x202020, roughness: 0.4 }), -0.012 + k * 0.005, 0.0051, -0.013);
+      add(new T.BoxGeometry(0.005, 0.001, 0.005), M({ color: 0x1a1a1a, roughness: 0.5 }), 0.012, 0.0053, -0.004);
+      for (const x of [-0.013, 0.013]) add(new T.CylinderGeometry(0.0025, 0.0025, 0.005, 16), M({ color: 0x7a1a1a, roughness: 0.2 }), x, 0.0073, 0.012);
+      // a desk lamp low to one side (a long, dark shadow), dim light from the room all round (soft shadows round the foot)
+      const light = (l, size, radius) => {
+        l.castShadow = true; l.shadow.mapSize.set(size, size); l.shadow.bias = -0.0004; l.shadow.radius = radius;
+        Object.assign(l.shadow.camera, { left: -0.16, right: 0.16, top: 0.16, bottom: -0.16, near: 0.05, far: 4 }); scene.add(l, l.target);
+      };
+      scene.add(new T.HemisphereLight(0xfff4e6, 0x6a5a4a, 0.1));
+      const lamp = new T.DirectionalLight(0xfff0dd, 0.85); lamp.position.set(-0.55, 0.45, 0.35); light(lamp, 2048, 4);
+      for (let k = 0; k < 12; k++) {
+        const a = (k / 12) * Math.PI * 2, el = (50 * Math.PI) / 180, l = new T.DirectionalLight(0xffffff, 0.035);
+        l.position.set(Math.cos(el) * Math.sin(a), Math.sin(el), Math.cos(el) * Math.cos(a)); light(l, 1024, 8);
+      }
+      const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); renderer.setPixelRatio(1); renderer.outputEncoding = T.sRGBEncoding;
+      renderer.shadowMap.enabled = true; renderer.shadowMap.type = T.PCFSoftShadowMap; renderer.toneMapping = T.LinearToneMapping; renderer.setSize(W, H);
+      const camera = new T.PerspectiveCamera(63, W / H, 0.01, 10), shots = [];
+      for (let k = 0; k < 98; k++) {
+        const az = (k / 98) * Math.PI * 2 + 0.3 * rnd(), el = ([45, 30, 20, 45, 60][k % 5] * Math.PI) / 180, d = 0.3 * (0.9 + 0.2 * rnd());
+        camera.position.set(d * Math.cos(el) * Math.sin(az), d * Math.sin(el), d * Math.cos(el) * Math.cos(az));
+        camera.lookAt((rnd() - 0.5) * 0.02, 0, (rnd() - 0.5) * 0.02); camera.rotateZ((rnd() - 0.5) * 0.3);
+        renderer.toneMappingExposure = 1 + (rnd() - 0.5) * 0.16;
+        renderer.render(scene, camera);
+        shots.push({ blob: await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.88)), width: W, height: H });
+      }
+      renderer.dispose();
+      const r = await ModelMat.build(shots);
+      const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new T.Vector3()).toArray();
+      // the lens, 20 to 24 mm up: each eighth round the middle, its farthest point (mm), and its width and depth
+      const ring = new Array(8).fill(0), v = new T.Vector3(), lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
+      o.updateMatrixWorld(true);
+      o.traverse((m) => {
+        const pos = m.isMesh && m.geometry.getAttribute("position");
+        if (!pos) return;
+        for (let i = 0; i < pos.count; i++) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+          if (v.y < 0.02 || v.y > 0.024) continue;
+          const rr = Math.hypot(v.x, v.z) * 1000, a = Math.floor(((Math.atan2(v.z, v.x) + Math.PI) / (2 * Math.PI)) * 8) % 8;
+          if (rr < 20) ring[a] = Math.max(ring[a], +rr.toFixed(1));
+          lo[0] = Math.min(lo[0], v.x); hi[0] = Math.max(hi[0], v.x); lo[1] = Math.min(lo[1], v.z); hi[1] = Math.max(hi[1], v.z);
+        }
+      });
+      ModelView.release(o);
+      return { views: r.views, size, ring, lens: [hi[0] - lo[0], hi[1] - lo[1]] };
+    })()`);
+    check("...a camera board under a desk lamp in a dim room (dark, soft shadows on the paper), filmed as the mat's sheet says (from 45 degrees, then lower and higher): no flap round its foot (the shadow known from the object): the board 3.8 cm wide and deep and the lens 1.5 cm across (each within 2 mm; the lens, 2 cm up, each eighth of it 6.5 to 8.5 mm from the middle), 2.7 cm high (within 4 mm)",
+      ml.views >= 93 && near(ml.size[0], 0.038, 2) && near(ml.size[2], 0.038, 2) && ml.lens.every((x) => near(x, 0.015, 2)) && ml.ring.every((x) => x >= 6.5 && x <= 8.5) && near(ml.size[1], 0.0268, 4), JSON.stringify(ml));
 
     // Built in the browser (model-mvs.js: COLMAP compiled for the browser, then each picture's depth on the graphics
     // card): a blotchy 12.7 x 10 x 13.2 cm stone on a speckled board, filmed from 28 places round it (640 x 480) ->
