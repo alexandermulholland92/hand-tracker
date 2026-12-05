@@ -8,6 +8,8 @@ iPhone: BeeWare's Python for iOS), until the member switch is turned off.
                             Tailscale address, the Pis the app knows, its state folder), then the service
   stop()                    ends it (from another thread): the modules note what they want, then its server stops
   running() -> bool
+  check(code_dir, name, work, env_json) -> JSON   one of phonecheck.py's checks of this phone's own tools ("animals" or
+                            "downloads"), as the iPhone build's check runs them (Android: MemberPlugin.selfTest)
 """
 
 import json
@@ -51,3 +53,16 @@ def stop():
 
 def running():
     return _state["server"] is not None
+
+
+def check(code_dir, name, work, env_json):
+    env = json.loads(env_json or "{}")
+    for key, value in env.items():
+        os.environ.setdefault(str(key), str(value))  # (the service's own, where it's run already)
+    if code_dir not in sys.path:
+        sys.path.insert(0, code_dir)
+    import phonecheck
+
+    if name not in ("animals", "downloads"):
+        raise ValueError("no such check: %s" % name)
+    return json.dumps(getattr(phonecheck, name)(work))

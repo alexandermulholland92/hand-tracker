@@ -72,7 +72,11 @@ final class AppUpdates {
             {"com.handtracker.converter", "Recording Converter", "RecordingConverter"},
             {"com.handtracker.models", "3D Models", "3DModels"}, // (2026-12-02: 3D Models' own app)
             {"com.handtracker.clustercall", "Cluster Call", "ClusterCall"}, // (2026-11-27: offered to phones without it too)
-            {"com.handtracker.cluster", "Cluster", "Cluster", "PiCluster"},
+            // (on a phone or tablet that runs only 32-bit apps, Cluster's own build for it, 2026-12-05: Cluster32-*.apk;
+            // "Cluster-" isn't the start of its name, so 64-bit phones never take it)
+            android.os.Build.SUPPORTED_64_BIT_ABIS.length == 0
+                    ? new String[] {"com.handtracker.cluster", "Cluster", "Cluster32"}
+                    : new String[] {"com.handtracker.cluster", "Cluster", "Cluster", "PiCluster"},
     };
     // (the apps that record: they say whether they're recording, AppStateProvider.java)
     static final String[] RECORDERS = {"com.handtracker.app", "com.handtracker.remote"};

@@ -11,7 +11,7 @@
   const $ = (id) => document.getElementById(id);
   const RELEASE = "https://github.com/alexandermulholland92/hand-tracker/releases";
   // name, its files' name, its Linux package's name, whether it has the hand mouse, whether it uses the camera, and
-  // whether its Android app is for 64-bit phones only
+  // the name of its Android app's own build for 32-bit phones and tablets, where its usual one is for 64-bit ones only
   const APPS = [
     { name: "Hand Tracker", file: "HandTracker", deb: "hand-tracker", mouse: true, camera: true },
     { name: "Hand Mouse", file: "HandMouse", deb: "hand-mouse", mouse: true, camera: true },
@@ -19,11 +19,12 @@
     { name: "Recording Converter", file: "RecordingConverter", deb: "recording-converter", mouse: false, camera: false },
     // (3D Models' own app, 2026-12-02: it films objects with the camera to build their models)
     { name: "3D Models", file: "3DModels", deb: "3d-models", mouse: false, camera: true },
-    // (Cluster on Android: 64-bit phones only, its Python and the rest being built for those)
-    { name: "Cluster", file: "Cluster", deb: "hand-tracker-cluster", mouse: false, camera: false, arm64Only: true },
+    // (Cluster on Android: built for 64-bit phones, its Python and the rest being built for those, and for 32-bit ones
+    // on its own, 2026-12-05: Cluster32-*.apk)
+    { name: "Cluster", file: "Cluster", deb: "hand-tracker-cluster", mouse: false, camera: false, android32: "Cluster32" },
     { name: "Cluster Call", file: "ClusterCall", deb: "cluster-call", mouse: false, camera: true },
   ];
-  // Each device: its label in the menu, the file's name, and how to install it.
+  // Each device: its label in the menu, the file's name, and how to install it (and the apps it's for, where not all).
   const DEVICES = [
     { id: "windows", label: "Windows", file: (a, v) => `${a.file}-${v}-portable.exe` },
     { id: "mac-arm64", label: "Mac (Apple chip)", file: (a, v) => `${a.file}-${v}-mac-arm64.dmg` },
@@ -31,6 +32,7 @@
     { id: "linux", label: "Linux", file: (a, v) => `${a.deb}_${v}_amd64.deb` },
     { id: "pi", label: "Raspberry Pi", file: (a, v) => `${a.deb}_${v}_arm64.deb` },
     { id: "android", label: "Android", file: (a, v) => `${a.file}-${v}.apk` },
+    { id: "android32", label: "Android (32-bit)", file: (a, v) => `${a.android32}-${v}.apk`, only: (a) => !!a.android32 },
     { id: "iphone", label: "iPhone", file: (a, v) => `${a.file}-${v}-ios-unsigned.ipa` },
   ];
   const EXTENSION = { name: "Hand Tracker Chrome extension", label: "Chrome, Edge", id: "chrome" };
@@ -62,7 +64,10 @@
       case "pi":
         return [`${a.name} for Raspberry Pi`, "For a Raspberry Pi 4 or 5 with 64-bit Raspberry Pi OS, or another 64-bit ARM Linux board.", debSteps(a, file)];
       case "android":
-        return [`${a.name} for Android`, a.arm64Only ? "For a 64-bit Android phone or tablet (most from 2017 on), Android 7.0 or newer." : "For Android 7.0 or newer.", [
+      case "android32":
+        return [`${a.name} for Android${device === "android32" ? " (32-bit)" : ""}`, device === "android32"
+          ? "For an Android phone or tablet that runs only 32-bit apps (some older or low-cost ones), Android 7.0 or newer. Most phones take the other one."
+          : a.android32 ? "For a 64-bit Android phone or tablet (most from 2017 on), Android 7.0 or newer. If it won't install, take Android (32-bit)." : "For Android 7.0 or newer.", [
           `Open the downloaded ${code(file)} (from the download's notification, or Downloads in the Files app).`,
           "If Android asks, allow your browser (or file manager) to <b>install unknown apps</b>, then tap <b>Install</b>. A newer one installs over the old one.",
           a.mouse
@@ -107,7 +112,7 @@
       return `<a href="${url}" title="${file}">${label}</a>`;
     };
     list.innerHTML = (v
-      ? APPS.map((a) => `<div class="dl-app">${a.name}</div><div class="dl-files">${DEVICES.map((d) => link(d.id, a, d.label, d.file(a, v))).join("")}</div>`).join("") +
+      ? APPS.map((a) => `<div class="dl-app">${a.name}</div><div class="dl-files">${DEVICES.filter((d) => !d.only || d.only(a)).map((d) => link(d.id, a, d.label, d.file(a, v))).join("")}</div>`).join("") +
         `<div class="dl-app">Chrome extension</div><div class="dl-files">${link(EXTENSION.id, EXTENSION, EXTENSION.label, `HandTracker-${v}-chrome-extension.zip`)}</div>`
       : "") +
       `<div class="note"><a class="header-link" href="${RELEASE}/tag/latest-build" target="_blank" rel="noopener">All files on GitHub ↗</a></div>`;

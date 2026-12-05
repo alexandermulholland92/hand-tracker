@@ -2,8 +2,9 @@
  * build-transmission-android.js — this phone's own Transmission for the Cluster app (the user, 2026-11-25: phones
  * download for the cluster too): Transmission's library (libtransmission 4.1.4) with curl 8.23.0 and mbedTLS 3.6.8,
  * built for 64-bit ARM phones with the Android NDK, as one library the app loads
- * (android/app/src/cluster/jniLibs/arm64-v8a/libtransmission_jni.so; android/app/src/cluster/cpp has its JNI part).
- *   node scripts/build-transmission-android.js [--force]
+ * (android/app/src/cluster/jniLibs/arm64-v8a/libtransmission_jni.so; android/app/src/cluster/cpp has its JNI part), or
+ * with --abi armeabi-v7a for 32-bit ARM ones (the 32-bit Cluster app, 2026-12-05: jniLibs/armeabi-v7a).
+ *   node scripts/build-transmission-android.js [--abi armeabi-v7a] [--force]
  * The sources are downloaded once (their SHA-256 checked) into a cache folder (HT_TR_ANDROID_CACHE, else
  * %LOCALAPPDATA%/Android/transmission-build or ~/.cache/hand-tracker-transmission-android). Needs the NDK
  * (ANDROID_NDK_HOME, else the SDK's ndk/27.3.13750724) and CMake 3.18+ with Ninja (the SDK's cmake/3.22.1, else on
@@ -18,7 +19,10 @@ const os = require("os");
 const path = require("path");
 
 const ROOT = path.join(__dirname, "..");
-const OUT = path.join(ROOT, "android", "app", "src", "cluster", "jniLibs", "arm64-v8a", "libtransmission_jni.so");
+// (which phones: 64-bit ARM, or 32-bit ARM with --abi armeabi-v7a)
+const ABI = process.argv.includes("--abi") ? process.argv[process.argv.indexOf("--abi") + 1] : "arm64-v8a";
+if (!["arm64-v8a", "armeabi-v7a"].includes(ABI)) throw new Error(`--abi: arm64-v8a or armeabi-v7a, not ${ABI}`);
+const OUT = path.join(ROOT, "android", "app", "src", "cluster", "jniLibs", ABI, "libtransmission_jni.so");
 const JNI = path.join(ROOT, "android", "app", "src", "cluster", "cpp");
 const isWin = process.platform === "win32";
 const SOURCES = [
@@ -101,9 +105,10 @@ async function main() {
     fs.writeFileSync(file, text.replace(before, after));
     console.log(`Changed for Android: ${rel}`);
   }
-  const prefix = path.join(cache, "prefix-arm64");
-  const build = path.join(cache, "build-arm64");
-  const common = ["-G", "Ninja", `-DCMAKE_MAKE_PROGRAM=${ninja}`, `-DCMAKE_TOOLCHAIN_FILE=${toolchain}`, "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-24",
+  const tag = ABI === "arm64-v8a" ? "arm64" : ABI; // (the 64-bit build's folders keep their names)
+  const prefix = path.join(cache, `prefix-${tag}`);
+  const build = path.join(cache, `build-${tag}`);
+  const common = ["-G", "Ninja", `-DCMAKE_MAKE_PROGRAM=${ninja}`, `-DCMAKE_TOOLCHAIN_FILE=${toolchain}`, `-DANDROID_ABI=${ABI}`, "-DANDROID_PLATFORM=android-24",
     "-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release", `-DCMAKE_INSTALL_PREFIX=${prefix}`, `-DCMAKE_PREFIX_PATH=${prefix}`, `-DCMAKE_FIND_ROOT_PATH=${prefix}`,
     "-DCMAKE_POSITION_INDEPENDENT_CODE=ON"];
   const lib = (n) => path.join(prefix, "lib", n);

@@ -536,14 +536,17 @@ jobs:
           java-version: 21
           cache: gradle
 
-      # The Cluster app's Python (Chaquopy) is made with the same Python on the build machine: python3.13.
+      # The Cluster app's Python (Chaquopy) is made with the same Python on the build machine: python3.13, and
+      # python3.11 for its 32-bit build (Cluster32-*.apk: the newest Python Chaquopy has for 32-bit ARM).
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: |
+            3.11
+            3.13
 
       # The Cluster app's own Transmission (scripts/build-transmission-android.js: its library with curl and
       # mbedTLS, built with the runner's NDK) and libtorrent (scripts/build-libtorrent-android.js: a big download's
-      # pieces), kept from the last build while their sources and scripts are the same.
+      # pieces), for 64-bit and 32-bit ARM, kept from the last build while their sources and scripts are the same.
       - id: transmission-cache
         uses: actions/cache@v4
         with:
@@ -632,4 +635,4 @@ jobs:
         run: |
           gh release delete latest-build --yes --cleanup-tag || true
           gh release create latest-build dist/* --target "$GITHUB_SHA" --prerelease --title "Latest build" \
-            --notes "Built from $(echo "$GITHUB_SHA" | cut -c1-7) on main. Windows: HandTracker-*-portable.exe (no install). Mac: HandTracker-*-mac-arm64.dmg (Apple silicon) or HandTracker-*-mac-x64.dmg (Intel); the first time, open it from System Settings → Privacy & Security → Open Anyway. Linux: hand-tracker_*_amd64.deb (sudo apt install ./hand-tracker_*_amd64.deb). Raspberry Pi 4/5 and other 64-bit ARM Linux: hand-tracker_*_arm64.deb. Android: HandTracker-*.apk. iPhone and iPad: HandTracker-*-ios-unsigned.ipa, installed with Sideloadly or AltStore and your Apple ID (re-install every 7 days with a free Apple ID). Chrome (the hand mouse for web pages): HandTracker-*-chrome-extension.zip, unzipped and loaded in chrome://extensions with Developer mode on (Load unpacked). Apps of their own, for each of these the same way: Hand Mouse (the hand mouse alone): HandMouse-*; Remote Recording (controlling camera rigs, or being one): RemoteRecording-*; Recording Converter (opening and converting recordings and videos): RecordingConverter-*; 3D Models (building 3D models of small objects from pictures, looking around them, saving them in other formats): 3DModels-*; Cluster (your Raspberry Pis in one place: health, camera rigs, updates; each Pi joins with cluster/setup.sh): Cluster-* (Windows, Mac, Linux, Android, iPhone; PiCluster-*.apk and .ipa are the same, for phones whose Cluster app is from before its rename); on Linux hand-mouse_*.deb, remote-recording_*.deb, recording-converter_*.deb, 3d-models_*.deb and hand-tracker-cluster_*.deb."
+            --notes "Built from $(echo "$GITHUB_SHA" | cut -c1-7) on main. Windows: HandTracker-*-portable.exe (no install). Mac: HandTracker-*-mac-arm64.dmg (Apple silicon) or HandTracker-*-mac-x64.dmg (Intel); the first time, open it from System Settings → Privacy & Security → Open Anyway. Linux: hand-tracker_*_amd64.deb (sudo apt install ./hand-tracker_*_amd64.deb). Raspberry Pi 4/5 and other 64-bit ARM Linux: hand-tracker_*_arm64.deb. Android: HandTracker-*.apk. iPhone and iPad: HandTracker-*-ios-unsigned.ipa, installed with Sideloadly or AltStore and your Apple ID (re-install every 7 days with a free Apple ID). Chrome (the hand mouse for web pages): HandTracker-*-chrome-extension.zip, unzipped and loaded in chrome://extensions with Developer mode on (Load unpacked). Apps of their own, for each of these the same way: Hand Mouse (the hand mouse alone): HandMouse-*; Remote Recording (controlling camera rigs, or being one): RemoteRecording-*; Recording Converter (opening and converting recordings and videos): RecordingConverter-*; 3D Models (building 3D models of small objects from pictures, looking around them, saving them in other formats): 3DModels-*; Cluster (your Raspberry Pis in one place: health, camera rigs, updates; each Pi joins with cluster/setup.sh): Cluster-* (Windows, Mac, Linux, Android, iPhone; PiCluster-*.apk and .ipa are the same, for phones whose Cluster app is from before its rename; Cluster32-*.apk for Android phones and tablets that run only 32-bit apps); on Linux hand-mouse_*.deb, remote-recording_*.deb, recording-converter_*.deb, 3d-models_*.deb and hand-tracker-cluster_*.deb."

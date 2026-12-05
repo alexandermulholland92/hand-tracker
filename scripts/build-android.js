@@ -17,11 +17,13 @@
  *    assembleConverterDebug) with Android Studio's bundled JDK and your Android SDK, then the Cluster app on its
  *    own (assembleClusterDebug: only it has Python, for its member service, android/app/build.gradle), with
  *    Cluster's service's code in its assets (cluster/node: assets/cluster-node, with a STAMP of its contents, by
- *    which the phone knows to copy it again, and its VERSION: the commit a GitHub build is made from, else "dev")
+ *    which the phone knows to copy it again, and its VERSION: the commit a GitHub build is made from, else "dev"),
+ *    then the Cluster app again for 32-bit ARM phones and tablets (-Pcluster32, 2026-12-05)
  * 5. copies the results to dist/HandTracker-<version>.apk, dist/HandMouse-<version>.apk,
- *    dist/RemoteRecording-<version>.apk, dist/RecordingConverter-<version>.apk and
+ *    dist/RemoteRecording-<version>.apk, dist/RecordingConverter-<version>.apk,
  *    dist/Cluster-<version>.apk (Cluster: the "cluster" flavor, only its own few files with
- *    cluster.html as index.html, build-web.js --cluster, made as Hand Mouse is)
+ *    cluster.html as index.html, build-web.js --cluster, made as Hand Mouse is) and
+ *    dist/Cluster32-<version>.apk (Cluster for 32-bit Android)
  *
  * Needs Android Studio (or JAVA_HOME + ANDROID_HOME pointing at a JDK 17+ and an Android SDK).
  */
@@ -109,9 +111,20 @@ run(`${gradlew} assembleClusterDebug`, ANDROID);
 
 const version = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
 fs.mkdirSync(path.join(ROOT, "dist"), { recursive: true });
-for (const [flavor, name] of [["full", "HandTracker"], ["mouse", "HandMouse"], ["remote", "RemoteRecording"], ["converter", "RecordingConverter"], ["models", "3DModels"], ["clustercall", "ClusterCall"], ["cluster", "Cluster"]]) {
+const copyApk = (flavor, name) => {
   const apk = path.join(ANDROID, "app", "build", "outputs", "apk", flavor, "debug", `app-${flavor}-debug.apk`);
   const out = path.join(ROOT, "dist", `${name}-${version}.apk`);
   fs.copyFileSync(apk, out);
   console.log(`APK ready: ${path.relative(ROOT, out)} (${(fs.statSync(out).size / 1024 / 1024).toFixed(1)} MB)`);
+};
+// (Cluster's copied before its 32-bit build, which Gradle puts in the same place)
+copyApk("cluster", "Cluster");
+// Cluster for 32-bit Android phones and tablets (the user, 2026-12-05: a tablet on 32-bit Android): the same app for
+// 32-bit ARM (-Pcluster32: its own Python, ffmpeg-kit, Transmission and libtorrent, android/app/build.gradle).
+run("node scripts/build-transmission-android.js --abi armeabi-v7a");
+run("node scripts/build-libtorrent-android.js --abi armeabi-v7a");
+run(`${gradlew} assembleClusterDebug -Pcluster32`, ANDROID);
+copyApk("cluster", "Cluster32");
+for (const [flavor, name] of [["full", "HandTracker"], ["mouse", "HandMouse"], ["remote", "RemoteRecording"], ["converter", "RecordingConverter"], ["models", "3DModels"], ["clustercall", "ClusterCall"]]) {
+  copyApk(flavor, name);
 }

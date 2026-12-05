@@ -3,8 +3,9 @@
  * pieces of a big download and send them to the device chosen to keep it): libtorrent 2.0.16 with Boost 1.92's headers
  * (no OpenSSL: its own crypto; no HTTPS trackers), built for 64-bit ARM phones with the Android NDK, as one library the
  * app loads (android/app/src/cluster/jniLibs/arm64-v8a/libpieces_jni.so; android/app/src/cluster/cpp-pieces has its
- * JNI part, cluster/pieces-native the part-runner both phone apps share).
- *   node scripts/build-libtorrent-android.js [--force]
+ * JNI part, cluster/pieces-native the part-runner both phone apps share), or with --abi armeabi-v7a for 32-bit ARM ones
+ * (the 32-bit Cluster app, 2026-12-05: jniLibs/armeabi-v7a).
+ *   node scripts/build-libtorrent-android.js [--abi armeabi-v7a] [--force]
  * The sources are downloaded once (their SHA-256 checked: GitHub's own) into a cache folder (HT_LT_ANDROID_CACHE, else
  * %LOCALAPPDATA%/Android/libtorrent-build or ~/.cache/hand-tracker-libtorrent-android). Needs the NDK and CMake with
  * Ninja, as build-transmission-android.js. Licences: libtorrent BSD-3-Clause, Boost BSL-1.0: fine in the app (AGPL-3.0).
@@ -17,7 +18,10 @@ const os = require("os");
 const path = require("path");
 
 const ROOT = path.join(__dirname, "..");
-const OUT = path.join(ROOT, "android", "app", "src", "cluster", "jniLibs", "arm64-v8a", "libpieces_jni.so");
+// (which phones: 64-bit ARM, or 32-bit ARM with --abi armeabi-v7a)
+const ABI = process.argv.includes("--abi") ? process.argv[process.argv.indexOf("--abi") + 1] : "arm64-v8a";
+if (!["arm64-v8a", "armeabi-v7a"].includes(ABI)) throw new Error(`--abi: arm64-v8a or armeabi-v7a, not ${ABI}`);
+const OUT = path.join(ROOT, "android", "app", "src", "cluster", "jniLibs", ABI, "libpieces_jni.so");
 const JNI = path.join(ROOT, "android", "app", "src", "cluster", "cpp-pieces");
 const isWin = process.platform === "win32";
 const LT = { dir: "libtorrent-rasterbar-2.0.16", file: "libtorrent-rasterbar-2.0.16.tar.gz",
@@ -74,8 +78,8 @@ async function main() {
   if (!fs.existsSync(path.join(src, LT.dir, "CMakeLists.txt"))) run("tar", ["-xzf", LT.file], { cwd: src });
   // (Boost: only its headers, all libtorrent needs since Boost 1.69)
   if (!fs.existsSync(path.join(src, BOOST.dir, "boost", "version.hpp"))) run("tar", ["-xJf", BOOST.file, `${BOOST.dir}/boost`], { cwd: src });
-  const b = path.join(cache, "build-arm64");
-  run(cmake, ["-S", JNI, "-B", b, "-G", "Ninja", `-DCMAKE_MAKE_PROGRAM=${ninja}`, `-DCMAKE_TOOLCHAIN_FILE=${toolchain}`, "-DANDROID_ABI=arm64-v8a",
+  const b = path.join(cache, ABI === "arm64-v8a" ? "build-arm64" : `build-${ABI}`); // (the 64-bit build's folder keeps its name)
+  run(cmake, ["-S", JNI, "-B", b, "-G", "Ninja", `-DCMAKE_MAKE_PROGRAM=${ninja}`, `-DCMAKE_TOOLCHAIN_FILE=${toolchain}`, `-DANDROID_ABI=${ABI}`,
     "-DANDROID_PLATFORM=android-24", "-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
     `-DLT_SRC=${path.join(src, LT.dir)}`, `-DBOOST_INCLUDE=${path.join(src, BOOST.dir)}`,
     "-Dbuild_tests=OFF", "-Dbuild_examples=OFF", "-Dbuild_tools=OFF", "-Dpython-bindings=OFF", "-Dgnutls=OFF",

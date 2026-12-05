@@ -133,7 +133,7 @@ public class MemberService extends Service {
     // The service itself, until it's stopped (htmember.run blocks while it runs).
     private void serve() {
         try {
-            File code = copyCode();
+            File code = copyCode(this);
             if (!Python.isStarted()) Python.start(new AndroidPlatform(getApplicationContext()));
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             tailscaleIp = findTailscale();
@@ -221,9 +221,10 @@ public class MemberService extends Service {
     }
 
     // The service's code (assets/cluster-node), copied to the app's files when its STAMP (of its contents) isn't the one there.
-    private File copyCode() throws IOException {
-        File dir = new File(getFilesDir(), "cluster-node");
-        AssetManager am = getAssets();
+    // (also for MemberPlugin's selfTest)
+    static synchronized File copyCode(Context ctx) throws IOException {
+        File dir = new File(ctx.getFilesDir(), "cluster-node");
+        AssetManager am = ctx.getAssets();
         String version = read(am.open("cluster-node/STAMP"));
         File mark = new File(dir, "STAMP");
         if (mark.exists() && version.equals(read(new java.io.FileInputStream(mark)))) return dir;
@@ -261,7 +262,7 @@ public class MemberService extends Service {
         for (String n : names) copyDir(am, from + "/" + n, new File(to, n));
     }
 
-    private static void deleteAll(File f) {
+    static void deleteAll(File f) {
         File[] kids = f.listFiles();
         if (kids != null) for (File k : kids) deleteAll(k);
         //noinspection ResultOfMethodCallIgnored

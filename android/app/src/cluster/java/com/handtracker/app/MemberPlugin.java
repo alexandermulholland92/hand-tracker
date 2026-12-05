@@ -10,7 +10,12 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
 
+import org.json.JSONObject;
+
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -23,6 +28,12 @@ import java.util.regex.Pattern;
  *   status() -> { on, running, name, address (this phone's Tailscale address, "" without), port, error, takes (its
  *       Hand Tracker takes can be shared: All files access on) }
  *   allowTakes() -> status   Android's All files access page for this app (the user turns it on there)
+ *   selfTest({ check: "animals" | "downloads" }) -> its answer   a check of this phone's own tools, as the iPhone
+ *       build's check runs them (cluster/node/phonecheck.py, in the app's Python: NumPy, Pillow, HTTPS, ONNX Runtime,
+ *       ffmpeg and the animal model's script; Transmission, libtorrent and the network's counters), for trying a build
+ *       on a real phone (2026-12-05: the 32-bit build on a tablet): only once adb has allowed it, with a file
+ *       "selftest" in the app's files (adb shell run-as com.handtracker.cluster touch files/selftest: run-as works only
+ *       for an app built for debugging, as the APKs made here and on GitHub are; no other app can make it there)
  * Only the Cluster app has it (the "cluster" flavor; MainActivity registers it by name).
  */
 @CapacitorPlugin(name = "Member")
@@ -86,6 +97,36 @@ public class MemberPlugin extends Plugin {
             getContext().startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         }
         call.resolve(status());
+    }
+
+    @PluginMethod
+    public void selfTest(PluginCall call) {
+        Context ctx = getContext().getApplicationContext();
+        String check = call.getString("check", "");
+        if (!new File(ctx.getFilesDir(), "selftest").isFile()) {
+            call.reject("Only once adb has allowed it.");
+            return;
+        }
+        if (!"animals".equals(check) && !"downloads".equals(check)) {
+            call.reject("No such check.");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                File code = MemberService.copyCode(ctx);
+                if (!Python.isStarted()) Python.start(new AndroidPlatform(ctx));
+                if (PhoneNative.app == null) PhoneNative.app = ctx;
+                File work = new File(ctx.getCacheDir(), "selftest-" + check);
+                MemberService.deleteAll(work);
+                //noinspection ResultOfMethodCallIgnored
+                work.mkdirs();
+                JSONObject env = new JSONObject().put("HT_CLUSTER_PLATFORM", "android").put("HOME", ctx.getFilesDir().getAbsolutePath());
+                String answer = Python.getInstance().getModule("htmember").callAttr("check", code.getAbsolutePath(), check, work.getAbsolutePath(), env.toString()).toString();
+                call.resolve(new JSObject(answer));
+            } catch (Throwable e) {
+                call.reject("The check couldn't run: " + e);
+            }
+        }, "cluster-selftest").start();
     }
 
     private JSObject status() {

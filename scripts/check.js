@@ -2611,8 +2611,8 @@ async function checkWebLink() {
 // The website's Download menu (download-menu.js): not in the app; on the website, each app's file
 // for each device on the "Latest build" release (named with the website's version), and picking one
 // shows how to install it on that device (the link itself downloads it; Recording Converter's
-// steps don't ask for the camera, which it doesn't use). A copy run from the source folder has no
-// version: just the release's page.
+// steps don't ask for the camera, which it doesn't use; Cluster has its 32-bit Android build too,
+// 2026-12-05). A copy run from the source folder has no version: just the release's page.
 async function checkWebsiteDownloads(js) {
   const out = { inApp: await js("document.getElementById('downloadMenu').hidden") };
   let win = null;
@@ -2643,7 +2643,8 @@ async function checkWebsiteDownloads(js) {
         return shown;
       };
       return { unversioned, apps, files, android: await pick("Hand Tracker", "Android"), pi: await pick("Remote Recording", "Raspberry Pi"), iphone: await pick("Hand Mouse", "iPhone"),
-        converter: await pick("Recording Converter", "Android"), models: await pick("3D Models", "Linux"), chrome: await pick("Chrome extension", "Chrome, Edge") };
+        converter: await pick("Recording Converter", "Android"), models: await pick("3D Models", "Linux"), chrome: await pick("Chrome extension", "Chrome, Edge"),
+        cluster32: await pick("Cluster", "Android (32-bit)") };
     })()`, true), "the website's Download menu");
   } catch (err) {
     out.error = String((err && err.stack) || err);
@@ -2652,8 +2653,11 @@ async function checkWebsiteDownloads(js) {
   }
   const s = out.site || {};
   const each = (file, deb) => [`Windows=${file}-1.2.3-portable.exe`, `Mac (Apple chip)=${file}-1.2.3-mac-arm64.dmg`, `Mac (Intel)=${file}-1.2.3-mac-x64.dmg`, `Linux=${deb}_1.2.3_amd64.deb`, `Raspberry Pi=${deb}_1.2.3_arm64.deb`, `Android=${file}-1.2.3.apk`, `iPhone=${file}-1.2.3-ios-unsigned.ipa`];
+  // (Cluster: its 32-bit Android build after its usual one)
+  const cluster = each("Cluster", "hand-tracker-cluster");
+  cluster.splice(cluster.indexOf("Android=Cluster-1.2.3.apk") + 1, 0, "Android (32-bit)=Cluster32-1.2.3.apk");
   const files = [...each("HandTracker", "hand-tracker"), ...each("HandMouse", "hand-mouse"), ...each("RemoteRecording", "remote-recording"), ...each("RecordingConverter", "recording-converter"),
-    ...each("3DModels", "3d-models"), ...each("Cluster", "hand-tracker-cluster"), ...each("ClusterCall", "cluster-call"), "Chrome, Edge=HandTracker-1.2.3-chrome-extension.zip"];
+    ...each("3DModels", "3d-models"), ...cluster, ...each("ClusterCall", "cluster-call"), "Chrome, Edge=HandTracker-1.2.3-chrome-extension.zip"];
   const shown = (p, title, again, words) => p && p.open && p.menuClosed && p.dialog && p.closed && p.title === title && p.again === again && words.every((w) => p.steps.includes(w));
   check("The website's Download menu (not in the app): each app's file for each device on the Latest build release, named with the website's version (just the release's page without one); picking one shows how to install it on that device",
     !out.error && out.inApp === true && (s.unversioned || []).join() === "https://github.com/alexandermulholland92/hand-tracker/releases/tag/latest-build" &&
@@ -2663,7 +2667,8 @@ async function checkWebsiteDownloads(js) {
       shown(s.iphone, "Hand Mouse for iPhone and iPad", "HandMouse-1.2.3-ios-unsigned.ipa", ["Sideloadly", "VPN & Device Management", "7 days"]) &&
       shown(s.converter, "Recording Converter for Android", "RecordingConverter-1.2.3.apk", ["RecordingConverter-1.2.3.apk", "install unknown apps"]) && !/camera/i.test(s.converter.steps) &&
       shown(s.models, "3D Models for Linux", "3d-models_1.2.3_amd64.deb", ["sudo apt install ./3d-models_1.2.3_amd64.deb", "Open 3D Models from the app menu"]) &&
-      shown(s.chrome, "Hand Tracker Chrome extension", "HandTracker-1.2.3-chrome-extension.zip", ["Load unpacked", "Developer mode"]),
+      shown(s.chrome, "Hand Tracker Chrome extension", "HandTracker-1.2.3-chrome-extension.zip", ["Load unpacked", "Developer mode"]) &&
+      shown(s.cluster32, "Cluster for Android (32-bit)", "Cluster32-1.2.3.apk", ["Cluster32-1.2.3.apk", "install unknown apps"]),
     JSON.stringify(out));
 }
 

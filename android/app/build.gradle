@@ -9,6 +9,26 @@ def clusterBuild = project.hasProperty("clusterPython") || gradle.startParameter
 if (clusterBuild) {
     apply plugin: 'com.chaquo.python'
 }
+// Cluster for 32-bit Android phones and tablets (-Pcluster32; the user, 2026-12-05: "Can you make my tablet compatible
+// with the cluster app?", a Galaxy Tab A running 32-bit Android): the same app, member included, for 32-bit ARM
+// (armeabi-v7a) on the newest Python Chaquopy has for it (3.11), with an ffmpeg-kit made for it too
+// (com.antonkarpenko's: the maintained one the 64-bit app has makes none for 32-bit ARM; the same classes, under
+// com.antonkarpenko.ffmpegkit). scripts/build-android.js builds it after the 64-bit one, as Cluster32-<version>.apk.
+def cluster32 = project.hasProperty("cluster32")
+def clusterAbi = cluster32 ? "armeabi-v7a" : "arm64-v8a"
+// PhoneNative.java (src/cluster/phone-native) names the 64-bit build's ffmpeg-kit classes (com.arthenica.ffmpegkit); the
+// 32-bit build compiles a copy with only that package changed, written here (only when it differs, so it's compiled
+// again only then).
+def phoneNativeJava = file("src/cluster/phone-native/java")
+if (cluster32) {
+    def from = new File(phoneNativeJava, "com/handtracker/app/PhoneNative.java")
+    phoneNativeJava = new File(buildDir, "generated/cluster32-phone-native/java")
+    def to = new File(phoneNativeJava, "com/handtracker/app/PhoneNative.java")
+    def text = from.getText("UTF-8").replace("com.arthenica.ffmpegkit.", "com.antonkarpenko.ffmpegkit.")
+    if (!text.contains("com.antonkarpenko.ffmpegkit.FFmpegKit;")) throw new GradleException("PhoneNative.java's ffmpeg-kit imports aren't as expected: the 32-bit Cluster can't be built.")
+    to.parentFile.mkdirs()
+    if (!to.exists() || to.getText("UTF-8") != text) to.setText(text, "UTF-8")
+}
 
 android {
     namespace = "com.handtracker.app"
@@ -22,7 +42,7 @@ android {
         // (a Cluster build: Chaquopy wants every variant's chip types said, though only the Cluster app is built then)
         if (clusterBuild) {
             ndk {
-                abiFilters "arm64-v8a"
+                abiFilters clusterAbi
             }
         }
         // The commit a GitHub build is made from (empty for one made here), in each app's manifest:
@@ -70,12 +90,13 @@ android {
             applicationId "com.handtracker.clustercall"
         }
         // Cluster (cluster: cluster.html first): the Raspberry Pis running Cluster's service; the phone a member
-        // too (its own switch): only for 64-bit ARM phones (its Python, ffmpeg and ONNX Runtime are built for those).
+        // too (its own switch): built for 64-bit ARM phones, or with -Pcluster32 for 32-bit ARM ones (its Python,
+        // ffmpeg, ONNX Runtime, Transmission and libtorrent are built for one or the other).
         cluster {
             dimension "app"
             applicationId "com.handtracker.cluster"
             ndk {
-                abiFilters "arm64-v8a"
+                abiFilters clusterAbi
             }
         }
         // Hand Tracker for Google Play (play: built as its bundle, scripts/build-play.js; the user, 2026-11-30): Hand
@@ -100,6 +121,7 @@ android {
         play.java.srcDirs += ["src/ar/java"]
         models.java.srcDirs += ["src/ar/java"]
         cluster.java.srcDirs += ["src/calls/java"]
+        cluster.java.srcDirs += [phoneNativeJava]
         clustercall.java.srcDirs += ["src/calls/java"]
         play.java.srcDirs += ["src/calls/java"]
         play.res.srcDirs += ["src/full/res"]
@@ -139,8 +161,12 @@ dependencies {
     implementation project(':capacitor-android')
     // The Cluster app's member service: ffmpeg for its conversions (FFmpegKit, community-maintained, its GPL build: the
     // conversions' libx264 and zscale; the app is AGPL-3.0), ONNX Runtime for the animal model, Apache Commons Net for
-    // the FTP link to pi's folders.
-    clusterImplementation "dev.ffmpegkit-maintained:ffmpeg-kit-full-gpl:8.1.9"
+    // the FTP link to pi's folders. (The 32-bit build's ffmpeg-kit: com.antonkarpenko's, FFmpeg 8.1.3, its GPL build too.)
+    if (cluster32) {
+        clusterImplementation "com.antonkarpenko:ffmpeg-kit-full-gpl:2.3.0"
+    } else {
+        clusterImplementation "dev.ffmpegkit-maintained:ffmpeg-kit-full-gpl:8.1.9"
+    }
     clusterImplementation "com.microsoft.onnxruntime:onnxruntime-android:1.27.0"
     clusterImplementation "commons-net:commons-net:3.13.0"
     // Hand Tracker's 3D Models: Google's ARCore (src/ar), optional on the phone (ARCore's own app from the Play Store)
@@ -207,15 +233,19 @@ if (clusterBuild) {
         }
     }
     tasks.matching { it.name ==~ /install.*PythonRequirements/ }.configureEach { dependsOn "pyftpdlibWheel" }
+    // (the 32-bit build: Python 3.11, built with this computer's py -3.11, the newest Chaquopy makes for 32-bit ARM,
+    // with the same NumPy and Pillow; asyncore and asynchat still Python's own there)
     chaquopy {
         defaultConfig {
-            version = "3.13"
+            version = cluster32 ? "3.11" : "3.13"
             pip {
                 install "numpy==1.26.2"
                 install "pillow==11.0.0"
                 install ftpWheel.path
-                install "pyasyncore==1.0.4"
-                install "pyasynchat==1.0.4"
+                if (!cluster32) {
+                    install "pyasyncore==1.0.4"
+                    install "pyasynchat==1.0.4"
+                }
             }
         }
     }
