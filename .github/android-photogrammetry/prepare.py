@@ -37,6 +37,9 @@ def colmap(src):
     # (PoissonRecon's timer: Windows' header only on Windows)
     change(src / "src" / "thirdparty" / "PoissonRecon" / "MyTime.h", "#include <sys/timeb.h>\n",
            "#ifdef _WIN32\n#include <sys/timeb.h>\n#endif\n")
+    # (assert() used without its header: the NDK's other headers don't bring it in)
+    change(src / "src" / "colmap" / "sfm" / "observation_manager.cc", '#include "colmap/util/misc.h"\n',
+           '#include "colmap/util/misc.h"\n\n#include <cassert>\n')
 
 
 def openmvs(src):
@@ -57,6 +60,17 @@ endforeach()
 target_link_libraries(openmvs PRIVATE MVS)
 """
         cmake.write_text(text, encoding="utf-8")
+    # The compiler's version is read from its --version text: the NDK's starts "Android (13691557, ...) clang version
+    # 19.0.1", and an unescaped "." took 13691557 for a version and stopped CMake; with the dots escaped, 19.0.1 is found.
+    utils = src / "build" / "Utils.cmake"
+    # (CMake's "\\." is the regular expression's \.)
+    change(utils, 'string(REGEX MATCH "[0-9]+.[0-9]+.[0-9]+" CMAKE_GCC_REGEX_VERSION',
+           r'string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" CMAKE_GCC_REGEX_VERSION')
+    change(utils, 'string(REGEX MATCH "[0-9]+.[0-9]+" CMAKE_GCC_REGEX_VERSION',
+           r'string(REGEX MATCH "[0-9]+\\.[0-9]+" CMAKE_GCC_REGEX_VERSION')
+    # JPEG XL (libjxl) is required through pkg-config; a model is built from JPEGs and PNGs, so it's left out
+    change(src / "libs" / "IO" / "CMakeLists.txt", "pkg_check_modules_fullpath_libs(JPEGXL libjxl)\n",
+           "# (Hand Tracker's phones: no JPEG XL)\n")
 
 
 if __name__ == "__main__":
