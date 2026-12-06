@@ -9,8 +9,15 @@ const { Photogrammetry } = require(path.join(__dirname, "..", "electron", "photo
 (async () => {
   const dir = process.argv[2];
   const pg = new Photogrammetry({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), "pg-")), threads: os.cpus().length });
-  const tools = pg.tools();
+  let tools = pg.tools();
   console.log("tools:", JSON.stringify(tools));
+  if (process.env.GET_TOOLS) {
+    // (as the app does when This computer is chosen: OpenMVS downloaded, its checksum checked, unpacked)
+    if (!tools.canGet) throw new Error(`The app wouldn't download it: ${tools.why}`);
+    const t = Date.now();
+    tools = await pg.getTools((p) => p.stage !== "download" && console.log(`${p.stage}: ${p.message}`));
+    console.log(`downloaded in ${Math.round((Date.now() - t) / 1000)} s:`, JSON.stringify(tools));
+  }
   if (!tools.ready) throw new Error(`COLMAP and OpenMVS aren't both ready: ${tools.why}`);
   const id = pg.start();
   const photos = fs.readdirSync(dir).filter((f) => /\.jpe?g$/i.test(f)).sort();

@@ -111,6 +111,14 @@ jobs:
           git clone --depth 1 https://github.com/openMVG/ImageDataset_SceauxCastle.git castle
           git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" app
           node app/.github/openmvs-arm-check.js castle/images
+      - name: The app downloads the published one itself (checksum, unpacked without unzip, by Python's) and builds with it
+        env:
+          GET_TOOLS: "1"
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-minimal
+          DEBIAN_FRONTEND=noninteractive apt-get remove -y unzip
+          node app/.github/openmvs-arm-check.js castle/images
 
   publish:
     needs: check
@@ -128,4 +136,9 @@ jobs:
           gh release view photogrammetry-tools-1 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create photogrammetry-tools-1 -R "$GITHUB_REPOSITORY" --prerelease --title "Photogrammetry tools" \
               --notes "OpenMVS 2.4.0 for 64-bit ARM Linux (Raspberry Pi 4 and 5), with the libraries it needs beside it: 3D Models' This computer (COLMAP + OpenMVS) there. COLMAP comes from apt (sudo apt install colmap). Built by .github/workflows/openmvs-arm.yml."
-          gh release upload photogrammetry-tools-1 openmvs-2.4.0-linux-arm64.zip -R "$GITHUB_REPOSITORY" --clobber
+          # (once only: a build made again isn't the same bytes, and the app checks the published one's checksum)
+          if gh release view photogrammetry-tools-1 -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -qx openmvs-2.4.0-linux-arm64.zip; then
+            echo "Already published: kept as it is."
+          else
+            gh release upload photogrammetry-tools-1 openmvs-2.4.0-linux-arm64.zip -R "$GITHUB_REPOSITORY"
+          fi

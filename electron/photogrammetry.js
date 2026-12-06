@@ -46,6 +46,11 @@ const TOOLS = {
   linux: [
     { name: "openmvs-2.4.0", url: "https://github.com/cdcseacave/openMVS/releases/download/v2.4.0/OpenMVS_Ubuntu_x64.zip",
       sha256: "7104ae1ddd6ca38fbca9e0e4a70b20af59e21e0b497eb7181c864fbf38ca8d00", size: 165398013, arch: "x64" },
+    // (a Raspberry Pi's, 64-bit ARM: OpenMVS has none of its own, so GitHub's build makes it, Debian 12's libraries
+    // beside it (.github/workflows/openmvs-arm.yml); checked with Debian 12's and 13's COLMAP (the user, 2026-12-05, the
+    // Pi named Cloud: "it didn't let me pick the option: this computer (COLMAP + OpenMVS)"))
+    { name: "openmvs-2.4.0", url: "https://github.com/alexandermulholland92/hand-tracker/releases/download/photogrammetry-tools-1/openmvs-2.4.0-linux-arm64.zip",
+      sha256: "60265d4dd85905a98f5617348207c30848fdc3c50a83fb2c68584d4b019550a8", size: 69853736, arch: "arm64" },
   ],
 };
 const EXE = process.platform === "win32" ? ".exe" : "";
@@ -121,7 +126,13 @@ function unzip(file, dir) {
   if (process.platform === "win32") {
     execFileSync(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"), ["-xf", file, "-C", dir], { stdio: "ignore" });
   } else {
-    execFileSync("unzip", ["-q", "-o", file, "-d", dir], { stdio: "ignore" });
+    try {
+      execFileSync("unzip", ["-q", "-o", file, "-d", dir], { stdio: "ignore" });
+    } catch (e) {
+      // (no unzip: Python's, which every Raspberry Pi OS has; the programs' run permission is set after)
+      if (e.code !== "ENOENT") throw e;
+      execFileSync("python3", ["-m", "zipfile", "-e", file, dir], { stdio: "ignore" });
+    }
   }
 }
 
@@ -167,7 +178,8 @@ class Photogrammetry {
     const can = (TOOLS[process.platform] || []).filter((t) => !t.arch || t.arch === process.arch);
     const why = ready ? "" : !can.length ? "COLMAP and OpenMVS have no ready-made builds for this computer"
       : process.platform === "linux" && !colmap ? "COLMAP isn't installed (sudo apt install colmap)" : "COLMAP and OpenMVS aren't on this computer yet";
-    return { colmap, openmvs, ready, why, canGet: can.length > 0 && !(process.platform === "linux" && !colmap && openmvs), apple: this.appleReady() };
+    // (on Linux COLMAP comes from apt, which needs its owner's password: until it's there, nothing's downloaded)
+    return { colmap, openmvs, ready, why, canGet: can.length > 0 && !(process.platform === "linux" && !colmap), apple: this.appleReady() };
   }
 
   // Whether this Mac can run Apple's Object Capture (its helper asked once).
@@ -358,7 +370,7 @@ class Photogrammetry {
   }
 
   // One program, its output kept in the build's log; resolves when it ends well.
-  run(j, exe, args, cwd, onLine) {
+  run(j, exe, args, cwd, onLine, again = true) {
     return new Promise((resolve, reject) => {
       if (j.canceled) return reject(new Error("Stopped."));
       const env = { ...process.env };
@@ -386,11 +398,14 @@ class Photogrammetry {
         log.end();
         reject(e);
       });
-      child.on("close", (code) => {
+      child.on("close", (code, signal) => {
         j.child = null;
         log.end();
         if (j.canceled) return reject(new Error("Stopped."));
         if (code === 0) return resolve(tail);
+        // (a program that crashed (on Windows an access violation, 0xC0000005; elsewhere a signal) tried once more: the
+        // same pictures built through Cluster crashed OpenMVS's TextureMesh once and went the next time, 2026-12-05)
+        if (again && (signal || code >= 0xc0000000)) return resolve(this.run(j, exe, args, cwd, onLine, false));
         const last = tail.split(/\r?\n/).filter((l) => l.trim()).slice(-3).join(" / ");
         reject(new Error(`${path.basename(exe)} stopped (code ${code}): ${last.slice(0, 300)}`));
       });
