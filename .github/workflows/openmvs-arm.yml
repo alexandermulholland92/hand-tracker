@@ -1,0 +1,116 @@
+# OpenMVS 2.4.0 for 64-bit ARM Linux (a Raspberry Pi 4 or 5), for 3D Models' "This computer (COLMAP + OpenMVS)" there
+# (the user, 2026-12-05, on the Pi named Cloud, where it was greyed out: "Both": building on the Pi itself, and through
+# Cluster on another computer). OpenMVS has no ready-made ARM Linux build and isn't in Debian; COLMAP is (apt).
+# Built on Debian 12 (bookworm) with every library it needs beside it but the system's C and C++ ones (patchelf: its
+# programs look in ./lib first), so it runs on Raspberry Pi OS 12 and 13 with nothing more installed for it. Checked on
+# Debian 13 (trixie) with only apt's COLMAP added: the app's own builder (electron/photogrammetry.js) makes a model of
+# a dozen photos of a castle with it. Then published as openmvs-2.4.0-linux-arm64.zip on the photogrammetry-tools-1
+# release, where the app downloads it from (electron/photogrammetry.js TOOLS, checked against its checksum).
+name: OpenMVS for ARM Linux
+
+on:
+  push:
+    branches: [openmvs-arm64]
+    paths: [".github/workflows/openmvs-arm.yml", ".github/openmvs-arm-check.js"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    container: debian:bookworm
+    timeout-minutes: 150
+    steps:
+      - name: Tools and libraries
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential cmake git ca-certificates zip patchelf file \
+            libeigen3-dev libboost-iostreams-dev libboost-program-options-dev libboost-system-dev libboost-serialization-dev \
+            libopencv-dev libcgal-dev libgmp-dev libmpfr-dev libpng-dev libjpeg-dev libtiff-dev zlib1g-dev
+      - name: OpenMVS 2.4.0
+        run: |
+          git clone --depth 1 https://github.com/cdcseacave/VCG.git vcglib
+          git clone --depth 1 --branch v2.4.0 https://github.com/cdcseacave/openMVS.git openMVS
+          cmake -S openMVS -B build -DCMAKE_BUILD_TYPE=Release -DVCG_ROOT="$PWD/vcglib" -DOpenMVS_USE_CUDA=OFF \
+            -DOpenMVS_USE_SSE=OFF -DOpenMVS_USE_PYTHON=OFF -DOpenMVS_USE_BREAKPAD=OFF -DCMAKE_INSTALL_PREFIX=/opt/openmvs
+          cmake --build build -j"$(nproc)"
+          cmake --install build
+          find /opt/openmvs -type f -perm -u+x | head -40
+      - name: Its libraries beside it
+        run: |
+          set -e
+          out=openmvs-2.4.0
+          mkdir -p "$out/lib"
+          bin=$(dirname "$(find /opt/openmvs -type f -name InterfaceCOLMAP | head -1)")
+          exes="InterfaceCOLMAP DensifyPointCloud ReconstructMesh RefineMesh TextureMesh"
+          for exe in $exes; do cp "$bin/$exe" "$out/"; done
+          # (every library they load but the C library's and the C++ library's own: every Linux has those, as new or newer)
+          skip='^(linux-vdso|ld-linux|libc\.so|libm\.so|libpthread|libdl\.so|librt\.so|libresolv|libutil|libstdc\+\+|libgcc_s)'
+          for exe in $exes; do
+            ldd "$out/$exe" | awk '/=> \//{print $1" "$3}' | while read -r name lib; do
+              echo "$name" | grep -Eq "$skip" && continue
+              [ -e "$out/lib/$name" ] || cp -L "$lib" "$out/lib/$name"
+            done
+          done
+          for exe in $exes; do patchelf --force-rpath --set-rpath '$ORIGIN/lib' "$out/$exe"; done
+          for f in "$out"/lib/*; do patchelf --force-rpath --set-rpath '$ORIGIN' "$f"; done
+          ls -la "$out"; ls "$out/lib" | wc -l; du -sh "$out"
+          zip -qr9 openmvs-2.4.0-linux-arm64.zip "$out"
+          sha256sum openmvs-2.4.0-linux-arm64.zip
+          stat -c %s openmvs-2.4.0-linux-arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openmvs-arm64
+          path: openmvs-2.4.0-linux-arm64.zip
+          retention-days: 14
+
+  check:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie
+    timeout-minutes: 120
+    steps:
+      - name: Only apt's COLMAP added (as on a Raspberry Pi), and Node to run the app's builder
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends colmap nodejs unzip git ca-certificates
+          colmap help | head -2 || true
+      - uses: actions/download-artifact@v4
+        with:
+          name: openmvs-arm64
+      - name: Every library found
+        run: |
+          mkdir -p tools && unzip -q openmvs-2.4.0-linux-arm64.zip -d tools
+          for exe in tools/openmvs-2.4.0/*; do
+            [ -f "$exe" ] || continue
+            if ldd "$exe" | grep -q "not found"; then echo "missing for $exe:"; ldd "$exe" | grep "not found"; exit 1; fi
+          done
+          tools/openmvs-2.4.0/DensifyPointCloud --help | head -5 || true
+      - name: The app's builder makes a model of a dozen photos with it
+        env:
+          HAND_TRACKER_PHOTOGRAMMETRY: ${{ github.workspace }}/tools
+          QT_QPA_PLATFORM: offscreen # (apt's COLMAP is built with its windows; none here)
+        run: |
+          git clone --depth 1 https://github.com/openMVG/ImageDataset_SceauxCastle.git castle
+          git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" app
+          node app/.github/openmvs-arm-check.js castle/images
+
+  publish:
+    needs: check
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: openmvs-arm64
+      - name: On the photogrammetry-tools-1 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum openmvs-2.4.0-linux-arm64.zip
+          stat -c %s openmvs-2.4.0-linux-arm64.zip
+          gh release view photogrammetry-tools-1 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create photogrammetry-tools-1 -R "$GITHUB_REPOSITORY" --title "Photogrammetry tools" \
+              --notes "OpenMVS 2.4.0 for 64-bit ARM Linux (Raspberry Pi 4 and 5), with the libraries it needs beside it: 3D Models' This computer (COLMAP + OpenMVS) there. COLMAP comes from apt (sudo apt install colmap). Built by .github/workflows/openmvs-arm.yml."
+          gh release upload photogrammetry-tools-1 openmvs-2.4.0-linux-arm64.zip -R "$GITHUB_REPOSITORY" --clobber
