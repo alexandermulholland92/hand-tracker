@@ -116,7 +116,7 @@ jobs:
           GET_TOOLS: "1"
           QT_QPA_PLATFORM: offscreen
         run: |
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-minimal
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3
           DEBIAN_FRONTEND=noninteractive apt-get remove -y unzip
           node app/.github/openmvs-arm-check.js castle/images
 
