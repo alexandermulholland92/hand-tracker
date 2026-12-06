@@ -9873,6 +9873,31 @@ async function checkModelsIn(js) {
         cr.skipped ? true : cr.ready.ok && cr.ready.builders.join() === "builder" && cr.way && cr.way.ready && /Through Cluster, on builder/.test(cr.way.label) && cr.mpu === 0.01 &&
           /Built on builder, through Cluster/.test(cr.note) && JSON.stringify([...cr.size].sort((a, b) => a - b)) === JSON.stringify([4, 6, 7]) && ["send", "build", "fetch"].every((s) => cr.stages.includes(s)) && jobsLeft === 0,
         JSON.stringify({ cr, jobsLeft }));
+      // On a phone (the app's Cluster plugin), which knows only the device it was set up with: the computer that builds
+      // found through that one's list of Cluster's devices (the user, 2026-12-05: "my computer isn't showing up as an
+      // option, it's cluster choice is greyed out": the phone asked only the Pis it knew)
+      const onPhone = pyCmd ? await (async () => {
+        const store = { clusterPis: JSON.stringify({ keeper: { target: `127.0.0.1:${kPort}` } }) };
+        const request = ({ target, method, path: where, body }) => new Promise((resolve, reject) => {
+          const data = body ? Buffer.from(body) : null;
+          const req = require("http").request({ host: target.split(":")[0], port: Number(target.split(":")[1]), path: where, method, agent: false, headers: { "X-HT-Cluster": "1", ...(data ? { "Content-Type": "application/json", "Content-Length": data.length } : {}) } }, (res) => {
+            let b = "";
+            res.on("data", (c) => (b += c));
+            res.on("end", () => resolve({ status: res.statusCode, type: String(res.headers["content-type"] || ""), body: b }));
+          });
+          req.on("error", reject);
+          if (data) req.write(data);
+          req.end();
+        });
+        const win = { Capacitor: { isNativePlatform: () => true, Plugins: { Cluster: { request } } }, localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => (store[k] = String(v)) },
+          setTimeout, clearTimeout, btoa: (s) => Buffer.from(s, "binary").toString("base64"), atob: (s) => Buffer.from(s, "base64").toString("binary") };
+        require("vm").runInNewContext(fs.readFileSync(path.join(__dirname, "..", "model-cluster.js"), "utf8"), { window: win, ...win });
+        let ready = null;
+        for (let t = 0; t < 40 && !(ready && ready.ok); t++) { win.ModelCluster.forget(); ready = await win.ModelCluster.ready(); if (!ready.ok) await new Promise((r) => setTimeout(r, 500)); }
+        return ready;
+      })() : { skipped: "no Python 3 here" };
+      check("...and on a phone, which knows only the device it was set up with: the computer with COLMAP and OpenMVS found through that device's list of Cluster's devices, so building through Cluster is offered there too, on builder",
+        onPhone.skipped ? true : onPhone.ok && onPhone.builders.join() === "builder" && onPhone.home && onPhone.home.name === "keeper", JSON.stringify(onPhone));
     } finally {
       for (const m of members) m.kill();
       if (keepNodes[0] === undefined) delete process.env.HT_CLUSTER_NODES; else process.env.HT_CLUSTER_NODES = keepNodes[0];

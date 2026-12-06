@@ -85,6 +85,11 @@
         targets = Object.values(JSON.parse(localStorage.getItem("clusterPis") || "{}") || {}).map((k) => k && k.target).filter(Boolean);
       } catch {}
       if (!targets.length) targets = ["pi"];
+      // (and Cluster's other computers, as the devices this app knows list them: a computer that builds models was
+      // never asked from a phone, so building through Cluster stayed greyed out (the user, 2026-12-05: "my computer isn't
+      // showing up as an option, it's cluster choice is greyed out"); phones, which don't build, left out)
+      const lists = await Promise.all(targets.map((t) => ask(t, "GET", "/api/peers", { timeoutMs: 8000 })));
+      for (const l of lists) for (const p of l.peers || []) if (p && p.online && p.ip && !p.phone) targets.push(String(p.ip));
     } else {
       const v = via();
       if (!v) return [];
@@ -92,7 +97,8 @@
       targets = [v, ...((p.peers || []).filter((x) => x.online && x.ip).map((x) => String(x.ip)))];
     }
     const got = await Promise.all([...new Set(targets)].map(async (t) => [t, await ask(t, "GET", "/api/node", { timeoutMs: 6000 })]));
-    return got.filter(([, a]) => a.status === 200 && a.name && Array.isArray(a.modules)).map(([target, a]) => ({ name: a.name, target, node: a }));
+    const named = new Set(); // (one device reached two ways, by name and by its address, counted once)
+    return got.filter(([, a]) => a.status === 200 && a.name && Array.isArray(a.modules) && !named.has(a.name) && named.add(a.name)).map(([target, a]) => ({ name: a.name, target, node: a }));
   }
   const jobsOf = (node) => ((node && node.modules) || []).find((m) => m.name === "jobs") || null;
 
