@@ -37,9 +37,12 @@ jobs:
           cmake -S nanoflann -B nanoflann-build -DNANOFLANN_BUILD_EXAMPLES=OFF -DNANOFLANN_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=/usr/local
           cmake --install nanoflann-build
           git clone --depth 1 --branch v2.4.0 https://github.com/cdcseacave/openMVS.git openMVS
+          # (Debian 12's OpenCV, 4.6, has no JPEG XL: only saving a .jxl picture names its quality setting, 640 in
+          # OpenCV 4.11, and the app never saves one)
+          sed -i 's/cv::IMWRITE_JPEGXL_QUALITY/640/' openMVS/libs/Common/Types.inl
           cmake -S openMVS -B build -DCMAKE_BUILD_TYPE=Release -DVCG_ROOT="$PWD/vcglib" -DOpenMVS_USE_CUDA=OFF \
             -DOpenMVS_USE_SSE=OFF -DOpenMVS_USE_PYTHON=OFF -DOpenMVS_USE_BREAKPAD=OFF -DOpenMVS_BUILD_VIEWER=OFF \n            -DOpenMVS_ENABLE_TESTS=OFF -DOpenMVS_ENABLE_IPO=OFF -DCMAKE_INSTALL_PREFIX=/opt/openmvs
-          cmake --build build -j"$(nproc)"
+          cmake --build build -j"$(nproc)" -- -k
           cmake --install build
           find /opt/openmvs -type f -perm -u+x | head -40
       - name: Its libraries beside it
