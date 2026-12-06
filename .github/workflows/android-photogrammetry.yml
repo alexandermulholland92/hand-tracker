@@ -95,6 +95,7 @@ jobs:
           done
 
       - name: COLMAP
+        id: colmap
         run: |
           cd "$RUNNER_TEMP"
           curl -sSfL "https://github.com/colmap/colmap/archive/refs/tags/$COLMAP_VERSION.tar.gz" | tar xz
@@ -108,9 +109,11 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="-static-openmp" \
             -DGUI_ENABLED=OFF -DOPENGL_ENABLED=OFF -DCUDA_ENABLED=OFF -DCGAL_ENABLED=OFF -DTESTS_ENABLED=OFF \
             -DIPO_ENABLED=OFF -DCCACHE_ENABLED=OFF -DUNINSTALL_ENABLED=OFF -DOPENMP_ENABLED=ON
-          cmake --build colmap-build --target colmap_main
+          cmake --build colmap-build --target colmap_main -- -k 0
 
+      # (tried even when COLMAP didn't build, so one run shows both's problems)
       - name: OpenMVS
+        if: ${{ !cancelled() && steps.libraries.outcome == 'success' }}
         run: |
           cd "$RUNNER_TEMP"
           curl -sSfL "https://github.com/cdcseacave/openMVS/archive/refs/tags/v$OPENMVS_VERSION.tar.gz" | tar xz
@@ -125,7 +128,7 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="-static-openmp" -DVCG_ROOT="${vcg%/vcg/complex/complex.h}" \
             -DOpenMVS_USE_CUDA=OFF -DOpenMVS_USE_PYTHON=OFF -DOpenMVS_USE_BREAKPAD=OFF -DOpenMVS_BUILD_VIEWER=OFF \
             -DOpenMVS_ENABLE_TESTS=OFF -DOpenMVS_ENABLE_IPO=OFF -DOpenMVS_USE_OPENMP=ON
-          cmake --build openmvs-build --target openmvs
+          cmake --build openmvs-build --target openmvs -- -k 0
 
       - name: Package
         run: |

@@ -31,6 +31,9 @@ def colmap(src):
     change(flann, "    NAMES\n    flann\n    PATHS", "    NAMES\n    flann\n    flann_cpp_s\n    flann_cpp\n    PATHS")
     change(flann, "target_link_libraries(\n    flann INTERFACE ${FLANN_LIBRARIES})",
            "find_library(FLANN_LZ4_LIBRARY NAMES lz4)\ntarget_link_libraries(\n    flann INTERFACE ${FLANN_LIBRARIES} ${FLANN_LZ4_LIBRARY})")
+    # Eigen 5 (vcpkg's) has no nonZeros() on a dense vector; Eigen 3.4's gave its size, kept so
+    change(src / "src" / "colmap" / "estimators" / "covariance.cc", "const int rank = D_dense.nonZeros();",
+           "const int rank = static_cast<int>(D_dense.size());")
     # (PoissonRecon's timer: Windows' header only on Windows)
     change(src / "src" / "thirdparty" / "PoissonRecon" / "MyTime.h", "#include <sys/timeb.h>\n",
            "#ifdef _WIN32\n#include <sys/timeb.h>\n#endif\n")
