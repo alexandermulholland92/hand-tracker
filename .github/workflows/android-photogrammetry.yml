@@ -163,7 +163,7 @@ jobs:
           pattern: photogrammetry-android-*
           merge-multiple: true
           path: dist
-      - name: Publish (each zip only if it isn't there yet: the apps check its SHA-256)
+      - name: "Publish (each zip only if it isn't there yet: the apps check its SHA-256)"
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
