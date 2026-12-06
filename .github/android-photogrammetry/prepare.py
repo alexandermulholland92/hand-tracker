@@ -71,6 +71,13 @@ target_link_libraries(openmvs PRIVATE MVS)
     # JPEG XL (libjxl) is required through pkg-config; a model is built from JPEGs and PNGs, so it's left out
     change(src / "libs" / "IO" / "CMakeLists.txt", "pkg_check_modules_fullpath_libs(JPEGXL libjxl)\n",
            "# (Hand Tracker's phones: no JPEG XL)\n")
+    # The console log marks itself open by stepping a FILE pointer on from NULL: Android's FILE is opaque, so it can't
+    # be stepped; stdin (or NULL) says the same
+    log = src / "libs" / "Common" / "Log.cpp"
+    change(log, "\t++m_fileIn;\n", "\tm_fileIn = stdin;\n")
+    change(log, "\t--m_fileIn;\n", "\tm_fileIn = NULL;\n")
+    # Android's <sys/types.h> has its own uint_t (unsigned int); OpenMVS's (64 bits on a 64-bit phone) named outright
+    change(src / "libs" / "Common" / "EventQueue.cpp", "\nuint_t EventQueue::GetSize() const", "\nSEACAVE::uint_t EventQueue::GetSize() const")
 
 
 if __name__ == "__main__":
