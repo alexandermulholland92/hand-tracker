@@ -26,6 +26,11 @@ def colmap(src):
            "if(OPENGL_ENABLED)\nfind_package(OpenGL ${COLMAP_FIND_TYPE})\nendif()")
     change(deps, "find_package(Glew ${COLMAP_FIND_TYPE})",
            "if(OPENGL_ENABLED)\nfind_package(Glew ${COLMAP_FIND_TYPE})\nendif()")
+    # FLANN as vcpkg builds it, static: libflann_cpp_s.a (COLMAP looks for libflann only), and the LZ4 it uses after it
+    flann = src / "cmake" / "FindFLANN.cmake"
+    change(flann, "    NAMES\n    flann\n    PATHS", "    NAMES\n    flann\n    flann_cpp_s\n    flann_cpp\n    PATHS")
+    change(flann, "target_link_libraries(\n    flann INTERFACE ${FLANN_LIBRARIES})",
+           "find_library(FLANN_LZ4_LIBRARY NAMES lz4)\ntarget_link_libraries(\n    flann INTERFACE ${FLANN_LIBRARIES} ${FLANN_LZ4_LIBRARY})")
     # (PoissonRecon's timer: Windows' header only on Windows)
     change(src / "src" / "thirdparty" / "PoissonRecon" / "MyTime.h", "#include <sys/timeb.h>\n",
            "#ifdef _WIN32\n#include <sys/timeb.h>\n#endif\n")
