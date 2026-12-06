@@ -28,7 +28,7 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential cmake git ca-certificates zip patchelf file \
             libeigen3-dev libboost-iostreams-dev libboost-program-options-dev libboost-system-dev libboost-serialization-dev \
-            libopencv-dev libcgal-dev libgmp-dev libmpfr-dev libpng-dev libjpeg-dev libtiff-dev zlib1g-dev pkg-config libjxl-dev
+            libopencv-dev libgmp-dev libmpfr-dev libpng-dev libjpeg-dev libtiff-dev zlib1g-dev pkg-config libjxl-dev curl xz-utils
       - name: OpenMVS 2.4.0
         run: |
           git clone --depth 1 https://github.com/cdcseacave/VCG.git vcglib
@@ -36,12 +36,15 @@ jobs:
           git clone --depth 1 --branch v1.7.1 https://github.com/jlblancoc/nanoflann.git nanoflann
           cmake -S nanoflann -B nanoflann-build -DNANOFLANN_BUILD_EXAMPLES=OFF -DNANOFLANN_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=/usr/local
           cmake --install nanoflann-build
+          # (CGAL as OpenMVS 2.4 wants it, 6: Debian 12's is 5.5 (no AABB_traits_3.h); only its headers are needed)
+          curl -fsSL https://github.com/CGAL/cgal/releases/download/v6.0.1/CGAL-6.0.1-library.tar.xz | tar -xJ
           git clone --depth 1 --branch v2.4.0 https://github.com/cdcseacave/openMVS.git openMVS
           # (Debian 12's OpenCV, 4.6, has no JPEG XL: only saving a .jxl picture names its quality setting, 640 in
           # OpenCV 4.11, and the app never saves one)
           sed -i 's/cv::IMWRITE_JPEGXL_QUALITY/640/' openMVS/libs/Common/Types.inl
-          cmake -S openMVS -B build -DCMAKE_BUILD_TYPE=Release -DVCG_ROOT="$PWD/vcglib" -DOpenMVS_USE_CUDA=OFF \
-            -DOpenMVS_USE_SSE=OFF -DOpenMVS_USE_PYTHON=OFF -DOpenMVS_USE_BREAKPAD=OFF -DOpenMVS_BUILD_VIEWER=OFF \n            -DOpenMVS_ENABLE_TESTS=OFF -DOpenMVS_ENABLE_IPO=OFF -DCMAKE_INSTALL_PREFIX=/opt/openmvs
+          cmake -S openMVS -B build -DCMAKE_BUILD_TYPE=Release -DVCG_ROOT="$PWD/vcglib" -DCGAL_DIR="$PWD/CGAL-6.0.1/lib/cmake/CGAL" -DOpenMVS_USE_CUDA=OFF \
+            -DOpenMVS_USE_SSE=OFF -DOpenMVS_USE_PYTHON=OFF -DOpenMVS_USE_BREAKPAD=OFF -DOpenMVS_BUILD_VIEWER=OFF \
+            -DOpenMVS_ENABLE_TESTS=OFF -DOpenMVS_ENABLE_IPO=OFF -DCMAKE_INSTALL_PREFIX=/opt/openmvs
           cmake --build build -j"$(nproc)" -- -k
           cmake --install build
           find /opt/openmvs -type f -perm -u+x | head -40
@@ -75,8 +78,13 @@ jobs:
 
   check:
     needs: build
+    # (both Raspberry Pi OS releases: Debian 12's COLMAP is 3.8, Debian 13's 3.10)
+    strategy:
+      fail-fast: false
+      matrix:
+        debian: [bookworm, trixie]
     runs-on: ubuntu-24.04-arm
-    container: debian:trixie
+    container: debian:${{ matrix.debian }}
     timeout-minutes: 120
     steps:
       - name: Only apt's COLMAP added (as on a Raspberry Pi), and Node to run the app's builder
@@ -118,6 +126,6 @@ jobs:
           sha256sum openmvs-2.4.0-linux-arm64.zip
           stat -c %s openmvs-2.4.0-linux-arm64.zip
           gh release view photogrammetry-tools-1 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create photogrammetry-tools-1 -R "$GITHUB_REPOSITORY" --title "Photogrammetry tools" \
+            gh release create photogrammetry-tools-1 -R "$GITHUB_REPOSITORY" --prerelease --title "Photogrammetry tools" \
               --notes "OpenMVS 2.4.0 for 64-bit ARM Linux (Raspberry Pi 4 and 5), with the libraries it needs beside it: 3D Models' This computer (COLMAP + OpenMVS) there. COLMAP comes from apt (sudo apt install colmap). Built by .github/workflows/openmvs-arm.yml."
           gh release upload photogrammetry-tools-1 openmvs-2.4.0-linux-arm64.zip -R "$GITHUB_REPOSITORY" --clobber
