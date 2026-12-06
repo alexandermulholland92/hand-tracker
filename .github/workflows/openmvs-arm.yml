@@ -28,13 +28,17 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential cmake git ca-certificates zip patchelf file \
             libeigen3-dev libboost-iostreams-dev libboost-program-options-dev libboost-system-dev libboost-serialization-dev \
-            libopencv-dev libcgal-dev libgmp-dev libmpfr-dev libpng-dev libjpeg-dev libtiff-dev zlib1g-dev
+            libopencv-dev libcgal-dev libgmp-dev libmpfr-dev libpng-dev libjpeg-dev libtiff-dev zlib1g-dev pkg-config libjxl-dev
       - name: OpenMVS 2.4.0
         run: |
           git clone --depth 1 https://github.com/cdcseacave/VCG.git vcglib
+          # (nanoflann as OpenMVS 2.4 wants it: Debian 12's is 1.4, Debian 13's 1.7)
+          git clone --depth 1 --branch v1.7.1 https://github.com/jlblancoc/nanoflann.git nanoflann
+          cmake -S nanoflann -B nanoflann-build -DNANOFLANN_BUILD_EXAMPLES=OFF -DNANOFLANN_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --install nanoflann-build
           git clone --depth 1 --branch v2.4.0 https://github.com/cdcseacave/openMVS.git openMVS
           cmake -S openMVS -B build -DCMAKE_BUILD_TYPE=Release -DVCG_ROOT="$PWD/vcglib" -DOpenMVS_USE_CUDA=OFF \
-            -DOpenMVS_USE_SSE=OFF -DOpenMVS_USE_PYTHON=OFF -DOpenMVS_USE_BREAKPAD=OFF -DCMAKE_INSTALL_PREFIX=/opt/openmvs
+            -DOpenMVS_USE_SSE=OFF -DOpenMVS_USE_PYTHON=OFF -DOpenMVS_USE_BREAKPAD=OFF -DOpenMVS_BUILD_VIEWER=OFF \n            -DOpenMVS_ENABLE_TESTS=OFF -DOpenMVS_ENABLE_IPO=OFF -DCMAKE_INSTALL_PREFIX=/opt/openmvs
           cmake --build build -j"$(nproc)"
           cmake --install build
           find /opt/openmvs -type f -perm -u+x | head -40
