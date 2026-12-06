@@ -1,0 +1,177 @@
+# COLMAP 3.11.1 and OpenMVS 2.4.0 for Android phones and tablets (the user, 2026-12-05: "build it for the phone builds
+# too", all of: a phone building a 3D model itself, phones as Cluster's builders, 64- and 32-bit ARM). Built with the
+# NDK and vcpkg's libraries (.github/android-photogrammetry: its list of them, Android 9 on, all static), one zip per
+# processor kept as this run's artifact; published on the photogrammetry-tools-android-1 pre-release only when asked
+# (Run workflow, publish), once tried on real phones; scripts/build-android.js puts them in the phone apps then, their
+# SHA-256 checked. In each zip: libcolmap.so (COLMAP) and libopenmvs.so (OpenMVS's InterfaceCOLMAP, DensifyPointCloud,
+# ReconstructMesh and TextureMesh as one program: openmvs <tool> <its arguments>), named as Android's own libraries
+# so the apps can carry and run them, and the licences of what's in them.
+name: COLMAP + OpenMVS for Android
+
+on:
+  push:
+    branches: [android-photogrammetry]
+    paths:
+      - .github/workflows/android-photogrammetry.yml
+      - .github/android-photogrammetry/**
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the zips on the photogrammetry-tools-android-1 pre-release (never replacing one there)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-photogrammetry-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VCPKG_COMMIT: 0e54c56a29db185d784a3afeb864b8ca822c1866
+  COLMAP_VERSION: "3.11.1"
+  OPENMVS_VERSION: "2.4.0"
+  RELEASE: photogrammetry-tools-android-1
+
+jobs:
+  build:
+    name: build (${{ matrix.abi }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            triplet: arm64-android-ht
+          - abi: armeabi-v7a
+            triplet: arm-neon-android-ht
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Room and tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo apt-get update
+          sudo apt-get install -y ninja-build autoconf autoconf-archive automake libtool pkg-config bison flex zip
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+          echo "INSTALLED=$RUNNER_TEMP/installed" >> "$GITHUB_ENV"
+          echo "HERE=$GITHUB_WORKSPACE/.github/android-photogrammetry" >> "$GITHUB_ENV"
+          echo "NDK=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
+          echo "NDK: $ANDROID_NDK_HOME"; ls "$ANDROID_NDK_HOME/.."; df -h / "$RUNNER_TEMP"
+
+      - name: vcpkg
+        run: |
+          git clone -q https://github.com/microsoft/vcpkg "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" checkout -q "$VCPKG_COMMIT"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
+      # (the libraries already built, from the last run: each run saves its own, the newest restored)
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: vcpkg-${{ matrix.triplet }}-${{ env.VCPKG_COMMIT }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            vcpkg-${{ matrix.triplet }}-${{ env.VCPKG_COMMIT }}-
+
+      - name: Libraries (vcpkg)
+        id: libraries
+        run: |
+          "$VCPKG_ROOT/vcpkg" install --triplet ${{ matrix.triplet }} --x-manifest-root="$HERE" --x-install-root="$INSTALLED" \
+            --overlay-ports="$HERE/ports" --overlay-triplets="$HERE/triplets" --clean-after-build
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: vcpkg-${{ matrix.triplet }}-${{ env.VCPKG_COMMIT }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Why a library didn't build
+        if: failure() && steps.libraries.outcome == 'failure'
+        run: |
+          find "$VCPKG_ROOT/buildtrees" -name '*.log' -mmin -360 2>/dev/null | while read -r f; do
+            echo "::group::$f"; tail -n 60 "$f"; echo "::endgroup::"
+          done
+
+      - name: COLMAP
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL "https://github.com/colmap/colmap/archive/refs/tags/$COLMAP_VERSION.tar.gz" | tar xz
+          python3 "$HERE/prepare.py" colmap "colmap-$COLMAP_VERSION"
+          export PKG_CONFIG_LIBDIR="$INSTALLED/${{ matrix.triplet }}/lib/pkgconfig"
+          cmake -S "colmap-$COLMAP_VERSION" -B colmap-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DVCPKG_INSTALLED_DIR="$INSTALLED" -DVCPKG_MANIFEST_MODE=OFF \
+            -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
+            -DCMAKE_EXE_LINKER_FLAGS="-static-openmp" \
+            -DGUI_ENABLED=OFF -DOPENGL_ENABLED=OFF -DCUDA_ENABLED=OFF -DCGAL_ENABLED=OFF -DTESTS_ENABLED=OFF \
+            -DIPO_ENABLED=OFF -DCCACHE_ENABLED=OFF -DUNINSTALL_ENABLED=OFF -DOPENMP_ENABLED=ON
+          cmake --build colmap-build --target colmap_main
+
+      - name: OpenMVS
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL "https://github.com/cdcseacave/openMVS/archive/refs/tags/v$OPENMVS_VERSION.tar.gz" | tar xz
+          python3 "$HERE/prepare.py" openmvs "openMVS-$OPENMVS_VERSION"
+          export PKG_CONFIG_LIBDIR="$INSTALLED/${{ matrix.triplet }}/lib/pkgconfig"
+          vcg=$(find "$INSTALLED/${{ matrix.triplet }}/include" -path '*/vcg/complex/complex.h' | head -1)
+          cmake -S "openMVS-$OPENMVS_VERSION" -B openmvs-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DVCPKG_INSTALLED_DIR="$INSTALLED" -DVCPKG_MANIFEST_MODE=OFF \
+            -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
+            -DCMAKE_EXE_LINKER_FLAGS="-static-openmp" -DVCG_ROOT="${vcg%/vcg/complex/complex.h}" \
+            -DOpenMVS_USE_CUDA=OFF -DOpenMVS_USE_PYTHON=OFF -DOpenMVS_USE_BREAKPAD=OFF -DOpenMVS_BUILD_VIEWER=OFF \
+            -DOpenMVS_ENABLE_TESTS=OFF -DOpenMVS_ENABLE_IPO=OFF -DOpenMVS_USE_OPENMP=ON
+          cmake --build openmvs-build --target openmvs
+
+      - name: Package
+        run: |
+          bin="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          out="$RUNNER_TEMP/out"; mkdir -p "$out/licences"
+          cp "$(find "$RUNNER_TEMP/colmap-build" -type f -name colmap -perm -u+x | head -1)" "$out/libcolmap.so"
+          cp "$(find "$RUNNER_TEMP/openmvs-build" -type f -name openmvs -perm -u+x | head -1)" "$out/libopenmvs.so"
+          for f in "$out"/lib*.so; do
+            "$bin/llvm-strip" --strip-unneeded "$f"
+            echo "== $(basename "$f"): $(stat -c %s "$f") bytes"; file "$f"
+            "$bin/llvm-readelf" -d "$f" | grep -E 'NEEDED|RUNPATH|RPATH' || true
+          done
+          cp "$RUNNER_TEMP/colmap-$COLMAP_VERSION/COPYING.txt" "$out/licences/colmap.txt"
+          cp "$RUNNER_TEMP/openMVS-$OPENMVS_VERSION/LICENSE" "$out/licences/openmvs.txt"
+          cp "$RUNNER_TEMP/openMVS-$OPENMVS_VERSION/COPYRIGHT.md" "$out/licences/openmvs-copyright.md"
+          for d in "$INSTALLED/${{ matrix.triplet }}/share"/*/; do
+            [ -f "$d/copyright" ] && cp "$d/copyright" "$out/licences/$(basename "$d").txt"
+          done
+          echo "COLMAP $COLMAP_VERSION, OpenMVS $OPENMVS_VERSION, Android ${{ matrix.abi }} (API 28 on), vcpkg $VCPKG_COMMIT" > "$out/VERSION.txt"
+          (cd "$out" && zip -qr "$GITHUB_WORKSPACE/photogrammetry-android-${{ matrix.abi }}.zip" .)
+          sha256sum "$GITHUB_WORKSPACE/photogrammetry-android-${{ matrix.abi }}.zip"; ls -la "$GITHUB_WORKSPACE"/*.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: photogrammetry-android-${{ matrix.abi }}
+          path: photogrammetry-android-${{ matrix.abi }}.zip
+
+  publish:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: photogrammetry-android-*
+          merge-multiple: true
+          path: dist
+      - name: Publish (each zip only if it isn't there yet: the apps check its SHA-256)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$RELEASE" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$RELEASE" -R "$GITHUB_REPOSITORY" \
+            --prerelease --title "COLMAP + OpenMVS for Android phones" \
+            --notes "COLMAP $COLMAP_VERSION and OpenMVS $OPENMVS_VERSION built for Android phones and tablets (64- and 32-bit ARM, Android 9 on): .github/workflows/android-photogrammetry.yml. The phone apps carry them; their SHA-256 is checked as they're built."
+          have=$(gh release view "$RELEASE" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
+          for f in dist/*.zip; do
+            if echo "$have" | grep -qx "$(basename "$f")"; then echo "already there, kept: $(basename "$f")"; else gh release upload "$RELEASE" "$f" -R "$GITHUB_REPOSITORY"; fi
+            sha256sum "$f"
+          done

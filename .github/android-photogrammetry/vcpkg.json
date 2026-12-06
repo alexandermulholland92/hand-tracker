@@ -1,0 +1,39 @@
+{
+  "name": "hand-tracker-android-photogrammetry",
+  "version-string": "1",
+  "description": "The libraries COLMAP 3.11.1 and OpenMVS 2.4.0 need, built for Android phones (.github/workflows/android-photogrammetry.yml)",
+  "dependencies": [
+    "boost-algorithm",
+    "boost-graph",
+    "boost-heap",
+    "boost-iostreams",
+    "boost-math",
+    "boost-program-options",
+    "boost-property-map",
+    "boost-property-tree",
+    "boost-serialization",
+    "boost-system",
+    "boost-throw-exception",
+    { "name": "ceres", "default-features": false },
+    { "name": "cgal", "default-features": false },
+    "eigen3",
+    "flann",
+    "freeimage",
+    "gflags",
+    "glog",
+    "libjpeg-turbo",
+    "libpng",
+    "lz4",
+    "metis",
+    "nanoflann",
+    {
+      "name": "opencv4",
+      "default-features": false,
+      "features": ["calib3d", "eigen", "jpeg", "png", "tiff"]
+    },
+    "sqlite3",
+    { "name": "tiff", "default-features": false },
+    "vcglib",
+    "zlib"
+  ]
+}
