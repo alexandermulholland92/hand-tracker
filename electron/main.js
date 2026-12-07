@@ -226,9 +226,6 @@ async function serveMedia(request, id) {
 }
 
 function serveAppFiles() {
-  protocol.handle(SCHEME, async (request) => {
-    const url = new URL(request.url);
-    if (url.host !== HOST) return new Response("Not found", { status: 404 });
   // (A part of an address as written; null when it can't be read: a bad % in it.)
   const plain = (text) => {
     try {
@@ -237,6 +234,9 @@ function serveAppFiles() {
       return null;
     }
   };
+  protocol.handle(SCHEME, async (request) => {
+    const url = new URL(request.url);
+    if (url.host !== HOST) return new Response("Not found", { status: 404 });
     if (url.pathname.startsWith("/__media/")) return serveMedia(request, url.pathname.slice("/__media/".length));
     if (url.pathname.startsWith("/__ops/") && ops) return ops.serve(request, url.pathname.slice("/__ops/".length));
     if (url.pathname.startsWith("/__fleet/") && fleet) {
