@@ -1172,7 +1172,8 @@ def watch(node):
 
 def launch(node, cmd, high, cwd=None, env=None, stdin_text=None):
     """A job's program: in a process group of its own (to pause it whole), at low priority on two
-    cores, or (high) on all of them, ahead of everything (the root helper renices it)."""
+    cores, or (high) on all of them, ahead of everything (the root helper renices it). On a Windows
+    PC: at its chosen priority on five eighths of its threads (winsys.job_cores)."""
     if PHONE:
         import phonetools  # (beside ht_cluster.py)
 
@@ -1186,14 +1187,19 @@ def launch(node, cmd, high, cwd=None, env=None, stdin_text=None):
             prefix += ["taskset", "-c", "2,3"]
     e = dict(os.environ, HT_CLUSTER_JOB="1", **(env or {}))
     kw = {"start_new_session": True} if os.name == "posix" else {}
-    if WINDOWS and os.name == "nt":  # (a Windows PC: no window of its own, at the PC's chosen priority, whatever the job says)
+    # (a Windows PC: no window of its own, at the PC's chosen priority, whatever the job says, and on the first five eighths
+    # of its threads, so the rest stay free: started suspended, held to them, then let go)
+    held = WINDOWS and os.name == "nt"
+    if held:
         _run["priority"] = node.setting("jobs", "priority")
-        kw = {"creationflags": winsys().creationflags(_run["priority"])}
+        kw = {"creationflags": winsys().creationflags(_run["priority"], held=True)}
     stdin = subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL
     if isinstance(cmd, str):  # (a command line as it is: Windows's cmd, for the checks)
         p = subprocess.Popen(cmd, shell=True, cwd=cwd, env=e, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
     else:
         p = subprocess.Popen(prefix + cmd, cwd=cwd, env=e, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, **kw)
+        if held:
+            winsys().start_held(p)
     if stdin_text is not None:
         try:
             p.stdin.write(stdin_text)
@@ -1892,6 +1898,60 @@ def real_size(run, colmap, model_dir, depth_dir, work):
     return best, len(kept), 1.4826 * mad / best
 
 
+def openmvs_priority(node):
+    """OpenMVS's --process-priority: it sets its own priority from it, so on a Windows PC the one chosen for its jobs
+    (0, Normal, raised a "Below normal" PC's OpenMVS above its other jobs: the user, 2026-12-06, "OpenMVS kept at the
+    job priority you chose"); elsewhere 0 as before (under nice it can't lower its niceness)."""
+    if WINDOWS and os.name == "nt":
+        return str({"low": -3, "belowNormal": -1, "normal": 0, "aboveNormal": 1, "high": 2}.get(node.setting("jobs", "priority"), -1))
+    return "0"
+
+
+def paper_python(node):
+    """A Python with NumPy and Pillow for jobs_paper.py: the jobs' own (the animal model's tools), else the one Cluster
+    runs in when it has them (this PC's does), else None (the mesh is made without the paper's points, as before)."""
+    if PHONE:
+        return "python3"  # (this Python: phonetools.py runs the script in it)
+    py = tools_python(node)
+    if py:
+        return py
+    if "paperPython" not in _tools:
+        base = sys.executable
+        if os.path.basename(base).lower() == "pythonw.exe":
+            base = os.path.join(os.path.dirname(base), "python.exe")
+        try:
+            code, out, _ = node.run([base, "-c", "import numpy, PIL; print('ok')"], 60)
+            _tools["paperPython"] = base if code == 0 and "ok" in (out or "") else None
+        except Exception:
+            _tools["paperPython"] = None
+    return _tools["paperPython"]
+
+
+def paper_points(node, item, dense, log, threads):
+    """Bare paper round the object added to OpenMVS's dense points (jobs_paper.py): plain white paper gives OpenMVS no
+    points, so nothing told the mesh that the space above it was empty and it closed over the object, a blob. Returns
+    {"file", "paperPoints"} for ReconstructMesh's -p, or None (the mesh from OpenMVS's own points, as before)."""
+    src, out = os.path.join(dense, "scene_dense.ply"), os.path.join(dense, "scene_paper.ply")
+    py = paper_python(node) if os.path.isfile(src) else None
+    if not py:
+        log.write("(no bare paper's points: %s)\n" % ("no NumPy and Pillow here" if os.path.isfile(src) else "no dense points file"))
+        return None
+    found = {}
+
+    def line(l):
+        log.write(l + "\n")
+        if l.startswith(("done ", "skip ")):
+            found.update(json.loads(l[5:]), what=l[:4])
+    one = {k: str(threads) for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")}
+    log.write("\n$ %s jobs_paper.py\n" % py)
+    code, _ = run_logged(launch(node, [py, os.path.join(HERE, "jobs_paper.py"), dense, src, out], high_for(node, item), cwd=dense, env=one), line)
+    if _run["stop"]:
+        raise RuntimeError("stopped")
+    if code != 0 or found.get("what") != "done" or not os.path.isfile(out):
+        return None
+    return {"file": out, "paperPoints": int(found.get("paperPoints") or 0)}
+
+
 def do_model(node, item, src, out_dir, work):
     import json as _json
     import zipfile
@@ -1933,7 +1993,7 @@ def do_model(node, item, src, out_dir, work):
     colmap, mvs_dir = tools
     exe = ".exe" if os.name == "nt" else ""
     mvs = lambda name: os.path.join(mvs_dir, name + exe)
-    threads = str(max(1, (os.cpu_count() or 2) // 2))
+    threads = str(max(1, min((os.cpu_count() or 2) // 2, winsys().job_cores() if WINDOWS and os.name == "nt" else 1 << 16)))
     env = {"QT_QPA_PLATFORM": os.environ.get("QT_QPA_PLATFORM") or "offscreen"}
     if os.name == "nt":  # (COLMAP's own folder for its libraries and Qt plugins, as its COLMAP.bat sets them)
         env["PATH"] = os.path.dirname(colmap) + os.pathsep + os.environ.get("PATH", "")
@@ -1942,7 +2002,7 @@ def do_model(node, item, src, out_dir, work):
             env["QT_PLUGIN_PATH"] = plugins
     log = open(os.path.join(work, "build.log"), "a", encoding="utf-8", errors="replace")
 
-    def run(cmd, cwd, on_line, what):
+    def run(cmd, cwd, on_line, what, again=True):
         if _run["stop"]:
             raise RuntimeError("stopped")
         log.write("\n$ %s\n" % " ".join(cmd))
@@ -1955,6 +2015,10 @@ def do_model(node, item, src, out_dir, work):
         code, tail = run_logged(proc, line)
         if _run["stop"]:
             raise RuntimeError("stopped")
+        # (a program that crashed (on Windows an access violation, 0xC0000005; elsewhere a signal) tried once more: the
+        # same pictures built from a phone crashed OpenMVS's TextureMesh on this PC once and went the next time, 2026-12-05)
+        if again and code is not None and (code < 0 or code >= 0xC0000000):
+            return run(cmd, cwd, on_line, what, again=False)
         if code != 0:
             raise RuntimeError("%s stopped (code %s): %s" % (what, code, " / ".join(t for t in tail[-3:] if t.strip())[:300]))
         return "\n".join(tail)
@@ -2024,7 +2088,7 @@ def do_model(node, item, src, out_dir, work):
             real = None
         run([colmap, "image_undistorter", "--image_path", images, "--input_path", use, "--output_path", dense, "--output_type", "COLMAP",
              "--max_image_size", str(MODEL_SIZE)], d, None, "COLMAP's undistorter")
-        P = ["--process-priority", "0", "--max-threads", threads, "-w", dense]
+        P = ["--process-priority", openmvs_priority(node), "--max-threads", threads, "-w", dense]
         _run["progress"] = 0.5
         run([mvs("InterfaceCOLMAP"), "-i", dense, "-o", os.path.join(dense, "scene.mvs"), "--image-folder", os.path.join(dense, "images")] + P, dense, None, "OpenMVS's scene")
 
@@ -2034,9 +2098,22 @@ def do_model(node, item, src, out_dir, work):
         run([mvs("DensifyPointCloud"), "-i", "scene.mvs", "-o", "scene_dense.mvs", "--resolution-level", "1", "--number-views", "4", "--iters", "2", "--geometric-iters", "1"] + P,
             dense, maps, "OpenMVS's dense points")
         _run["progress"] = 0.75
-        run([mvs("ReconstructMesh"), "-i", "scene_dense.mvs", "-o", "scene_mesh.ply", "--target-face-num", str(MODEL_FACES)] + P, dense, None, "OpenMVS's mesh")
+        paper = paper_points(node, item, dense, log, threads)
+        mesh = [mvs("ReconstructMesh"), "-i", "scene_dense.mvs", "-o", "scene_mesh.ply", "--target-face-num", str(MODEL_FACES)] + P
+        try:
+            run(mesh[:3] + (["-p", paper["file"]] if paper else []) + mesh[3:], dense, None, "OpenMVS's mesh")
+        except RuntimeError:
+            if _run["stop"] or not paper:
+                raise
+            log.write("(the mesh again, from OpenMVS's own points only)\n")
+            paper = None
+            run(mesh, dense, None, "OpenMVS's mesh")
         _run["progress"] = 0.88
-        run([mvs("TextureMesh"), "-i", "scene_dense.mvs", "-m", "scene_mesh.ply", "-o", "model.obj", "--export-type", "obj", "--max-texture-size", "4096"] + P,
+        # (both of OpenMVS's seam levelings off: each one by itself painted the inside of every patch black in OpenMVS
+        # 2.4.0 on this PC, a made-up stone's and the user's own models alike, leaving the pictures' colours only in the
+        # patches' edges; without them each patch keeps the colours of the picture it came from, 2026-12-06)
+        run([mvs("TextureMesh"), "-i", "scene_dense.mvs", "-m", "scene_mesh.ply", "-o", "model.obj", "--export-type", "obj", "--max-texture-size", "4096",
+             "--global-seam-leveling", "0", "--local-seam-leveling", "0"] + P,
             dense, None, "OpenMVS's texture")
         made = [n for n in os.listdir(dense) if re.match(r"model[^/\\]*\.(obj|mtl|png|jpe?g)$", n, re.I)]
         if not any(n.lower().endswith(".obj") for n in made):
@@ -2044,7 +2121,8 @@ def do_model(node, item, src, out_dir, work):
         for n in made:
             shutil.copyfile(os.path.join(dense, n), os.path.join(out_dir, n))
         meta = {"images": count, "registered": model[1], "seconds": int(time.time() - started), "upright": upright,
-                "metresPerUnit": real[0] if real else None, "realPoints": real[1] if real else 0, "realSpread": real[2] if real else None}
+                "metresPerUnit": real[0] if real else None, "realPoints": real[1] if real else 0, "realSpread": real[2] if real else None,
+                "paperPoints": paper["paperPoints"] if paper else 0}
         with open(os.path.join(out_dir, "model.json"), "w", encoding="utf-8") as fh:
             _json.dump(meta, fh)
         return {"text": "%d of %d pictures placed%s" % (model[1], count, ", its real size measured" if real else "")}
@@ -2064,7 +2142,8 @@ def do_animals(node, item, src, out_dir, home, work):
     names = os.path.join(work, "names.json")
     with open(names, "w", encoding="utf-8") as f:
         json.dump({"names": p.get("names") or [], "animals": p.get("animals") or []}, f)
-    threads = (os.cpu_count() or 4) if high_for(node, item) or WINDOWS else 2  # (a Windows PC: all, at its chosen priority)
+    # (a Windows PC: its jobs' share of its threads, at its chosen priority)
+    threads = winsys().job_cores() if WINDOWS and os.name == "nt" else (os.cpu_count() or 4) if high_for(node, item) or WINDOWS else 2
     base = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.splitext(item["name"])[0])
     cmd = [py, os.path.join(HERE, "jobs_animals.py"), "--video", src, "--model", model, "--names", names, "--out", out_dir,
            "--base", base, "--every", str(float(p.get("every") or 1)), "--score", str(float(p.get("score") or 0.25)),

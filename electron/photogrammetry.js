@@ -10,7 +10,8 @@
  * COLMAP 4.2.1 and OpenMVS 2.4.0, a Mac (Apple silicon) both, Linux (x64) OpenMVS (COLMAP is the system's: apt).
  *
  * Each build in a folder of its own (the pictures, COLMAP's database and models, OpenMVS's scene), deleted after; its
- * programs at normal priority on half the processor's threads, so the computer stays usable.
+ * programs at the app's own priority (normal) on half the processor's threads, so the computer stays usable (on a
+ * Windows PC held to the first five eighths of them too: holdToCores).
  *
  *   const pg = new Photogrammetry({ dataDir })
  *   pg.tools()                        -> { colmap, openmvs, ready, why }
@@ -23,7 +24,7 @@
  *   pg.cancel(id)
  */
 
-const { spawn, execFileSync } = require("child_process");
+const { spawn, execFile, execFileSync } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const https = require("https");
@@ -46,12 +47,46 @@ const TOOLS = {
   linux: [
     { name: "openmvs-2.4.0", url: "https://github.com/cdcseacave/openMVS/releases/download/v2.4.0/OpenMVS_Ubuntu_x64.zip",
       sha256: "7104ae1ddd6ca38fbca9e0e4a70b20af59e21e0b497eb7181c864fbf38ca8d00", size: 165398013, arch: "x64" },
+    // (a Raspberry Pi's, 64-bit ARM: OpenMVS has none of its own, so GitHub's build makes it, Debian 12's libraries
+    // beside it (.github/workflows/openmvs-arm.yml); checked with Debian 12's and 13's COLMAP (the user, 2026-12-05, the
+    // Pi named Cloud: "it didn't let me pick the option: this computer (COLMAP + OpenMVS)"))
+    { name: "openmvs-2.4.0", url: "https://github.com/alexandermulholland92/hand-tracker/releases/download/photogrammetry-tools-1/openmvs-2.4.0-linux-arm64.zip",
+      sha256: "60265d4dd85905a98f5617348207c30848fdc3c50a83fb2c68584d4b019550a8", size: 69853736, arch: "arm64" },
   ],
 };
 const EXE = process.platform === "win32" ? ".exe" : "";
 // Apple's Object Capture on a Mac (scripts/build-mac-helper.js builds it; outside app.asar, as programs must be)
 const APPLE_HELPER = path.join(__dirname, "objectcapture-helper-mac").replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
 const MAX_SIZE = 1600; // (pictures used up to this big: enough for a small object, and quick)
+
+// On a Windows PC each of a build's programs is held to the first five eighths of the processor's threads (0 to 4 of 8,
+// the same as its owner's own long jobs and Cluster's), so the rest stay free for the computer's other work (the user,
+// 2026-12-06: "Same 5 threads" for Cluster's jobs, "Yes, the same" for this app's builds: this PC crashed when its
+// processor was kept at its whole). COLMAP and OpenMVS are one program each, so holding them just after they start
+// holds all their threads.
+function jobCores(n = os.cpus().length) {
+  return Math.max(1, Math.floor((n * 5) / 8));
+}
+
+function holdToCores(pid) {
+  const n = os.cpus().length, k = jobCores(n);
+  if (process.platform !== "win32" || !pid || k >= n) return;
+  const ps = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  execFile(ps, ["-NoProfile", "-NonInteractive", "-Command", `try { (Get-Process -Id ${pid} -ErrorAction Stop).ProcessorAffinity = [IntPtr]${2 ** k - 1} } catch {}`],
+    { windowsHide: true, timeout: 30000 }, () => {});
+}
+
+// OpenMVS sets its own priority from --process-priority (its own default, below normal, a busy computer starves): the
+// app's own, never above it (Windows' classes as Node gives them: 19 low, 10 below normal, 0 normal, -7 above normal).
+function openmvsPriority() {
+  let p = 0;
+  try {
+    p = os.getPriority();
+  } catch (e) {
+    p = 0;
+  }
+  return String(p >= 19 ? -3 : p >= 10 ? -1 : p >= 0 ? 0 : p >= -7 ? 1 : 2);
+}
 
 // A file named so under dir (a few folders deep), or null.
 function find(dir, name, depth = 5) {
@@ -121,7 +156,13 @@ function unzip(file, dir) {
   if (process.platform === "win32") {
     execFileSync(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"), ["-xf", file, "-C", dir], { stdio: "ignore" });
   } else {
-    execFileSync("unzip", ["-q", "-o", file, "-d", dir], { stdio: "ignore" });
+    try {
+      execFileSync("unzip", ["-q", "-o", file, "-d", dir], { stdio: "ignore" });
+    } catch (e) {
+      // (no unzip: Python's, which every Raspberry Pi OS has; the programs' run permission is set after)
+      if (e.code !== "ENOENT") throw e;
+      execFileSync("python3", ["-m", "zipfile", "-e", file, dir], { stdio: "ignore" });
+    }
   }
 }
 
@@ -167,7 +208,8 @@ class Photogrammetry {
     const can = (TOOLS[process.platform] || []).filter((t) => !t.arch || t.arch === process.arch);
     const why = ready ? "" : !can.length ? "COLMAP and OpenMVS have no ready-made builds for this computer"
       : process.platform === "linux" && !colmap ? "COLMAP isn't installed (sudo apt install colmap)" : "COLMAP and OpenMVS aren't on this computer yet";
-    return { colmap, openmvs, ready, why, canGet: can.length > 0 && !(process.platform === "linux" && !colmap && openmvs), apple: this.appleReady() };
+    // (on Linux COLMAP comes from apt, which needs its owner's password: until it's there, nothing's downloaded)
+    return { colmap, openmvs, ready, why, canGet: can.length > 0 && !(process.platform === "linux" && !colmap), apple: this.appleReady() };
   }
 
   // Whether this Mac can run Apple's Object Capture (its helper asked once).
@@ -278,6 +320,34 @@ class Photogrammetry {
     return j.depths;
   }
 
+  // Bare paper round the object added to OpenMVS's dense points (model-paper.js), the pictures read with Electron's own
+  // image decoder. -> { file, paperPoints } for ReconstructMesh's -p, or null (the mesh from OpenMVS's own points, as
+  // before: no plane under the object, too little paper, anything odd).
+  async paperPoints(j, dense) {
+    const src = path.join(dense, "scene_dense.ply"), out = path.join(dense, "scene_paper.ply");
+    let nativeImage = null;
+    try {
+      ({ nativeImage } = require("electron"));
+    } catch (e) {
+      nativeImage = null;
+    }
+    if (!nativeImage || !fs.existsSync(src)) return null;
+    const decode = (file) => {
+      const im = nativeImage.createFromPath(file);
+      if (im.isEmpty()) return null;
+      const { width, height } = im.getSize();
+      return { width, height, data: im.toBitmap(), bgra: true };
+    };
+    try {
+      const r = await require("./model-paper").run(dense, src, out, { decode });
+      fs.appendFileSync(path.join(j.dir, "build.log"), `\n(bare paper's points: ${JSON.stringify(r)})\n`);
+      return r.what === "done" && !j.canceled ? { file: out, paperPoints: r.paperPoints } : null;
+    } catch (e) {
+      fs.appendFileSync(path.join(j.dir, "build.log"), `\n(bare paper's points: ${e.message || e})\n`);
+      return null;
+    }
+  }
+
   // The model's real size from the depth measured with its pictures (the user, 2026-12-01: an OAK's depth for a built
   // model's real size): for each of COLMAP's points seen in a picture that has depth, how far the camera measured it
   // against how far it is in the model; the middle of those (the far-off ones left out) is how many metres one of the
@@ -358,7 +428,7 @@ class Photogrammetry {
   }
 
   // One program, its output kept in the build's log; resolves when it ends well.
-  run(j, exe, args, cwd, onLine) {
+  run(j, exe, args, cwd, onLine, again = true) {
     return new Promise((resolve, reject) => {
       if (j.canceled) return reject(new Error("Stopped."));
       const env = { ...process.env };
@@ -372,6 +442,7 @@ class Photogrammetry {
       const log = fs.createWriteStream(path.join(j.dir, "build.log"), { flags: "a" });
       log.write(`\n$ ${path.basename(exe)} ${args.join(" ")}\n`);
       const child = spawn(exe, args, { cwd, env, windowsHide: true });
+      holdToCores(child.pid);
       j.child = child;
       let tail = "";
       const take = (d) => {
@@ -386,11 +457,14 @@ class Photogrammetry {
         log.end();
         reject(e);
       });
-      child.on("close", (code) => {
+      child.on("close", (code, signal) => {
         j.child = null;
         log.end();
         if (j.canceled) return reject(new Error("Stopped."));
         if (code === 0) return resolve(tail);
+        // (a program that crashed (on Windows an access violation, 0xC0000005; elsewhere a signal) tried once more: the
+        // same pictures built through Cluster crashed OpenMVS's TextureMesh once and went the next time, 2026-12-05)
+        if (again && (signal || code >= 0xc0000000)) return resolve(this.run(j, exe, args, cwd, onLine, false));
         const last = tail.split(/\r?\n/).filter((l) => l.trim()).slice(-3).join(" / ");
         reject(new Error(`${path.basename(exe)} stopped (code ${code}): ${last.slice(0, 300)}`));
       });
@@ -474,10 +548,11 @@ class Photogrammetry {
     if (real) say("mapping", 0.47, `Its real size measured from the camera's depth (${real.points} points).`);
     // 4. The pictures straightened (no lens distortion) for OpenMVS
     await this.run(j, colmap, ["image_undistorter", "--image_path", images, "--input_path", upright ? aligned : model.dir, "--output_path", dense, "--output_type", "COLMAP", "--max_image_size", String(MAX_SIZE)], dir);
-    // 5. OpenMVS: its scene, dense points, a mesh, the mesh's texture. At normal priority (its own default is below
-    // normal, which a busy computer starves), its depth maps at half the pictures' size, from 4 neighbours each, with
-    // one round of the geometric check (of its 2): a small object's, in a fraction of the time.
-    const P = ["--process-priority", "0", "--max-threads", T, "-w", dense];
+    // 5. OpenMVS: its scene, dense points, a mesh, the mesh's texture. At the app's own priority (normal, as it usually
+    // is: OpenMVS's own default is below normal, which a busy computer starves), its depth maps at half the pictures'
+    // size, from 4 neighbours each, with one round of the geometric check (of its 2): a small object's, in a fraction of
+    // the time.
+    const P = ["--process-priority", openmvsPriority(), "--max-threads", T, "-w", dense];
     say("dense", 0.5, "Making dense points…");
     await this.run(j, mvs("InterfaceCOLMAP"), ["-i", dense, "-o", path.join(dense, "scene.mvs"), "--image-folder", path.join(dense, "images"), ...P], dense);
     const depthMaps = () => (fs.existsSync(dense) ? fs.readdirSync(dense).filter((n) => /^depth\d+\.dmap$/i.test(n)).length : 0);
@@ -491,9 +566,22 @@ class Photogrammetry {
     // (the mesh made at most MAX_FACES triangles: a small object's detail, light enough to look round live with hands in
     // it, and painted in a fraction of the time; its texture at most 4096 across)
     say("mesh", 0.75, "Making a mesh…");
-    await this.run(j, mvs("ReconstructMesh"), ["-i", "scene_dense.mvs", "-o", "scene_mesh.ply", "--target-face-num", String(MAX_FACES), ...P], dense);
+    // (bare paper round the object added to the dense points first: OpenMVS finds none on plain paper, and then nothing
+    // told the mesh that the space round the object was empty, so it closed over it: a blob. model-paper.js)
+    const paper = await this.paperPoints(j, dense);
+    const mesh = ["-o", "scene_mesh.ply", "--target-face-num", String(MAX_FACES), ...P];
+    try {
+      await this.run(j, mvs("ReconstructMesh"), ["-i", "scene_dense.mvs", ...(paper ? ["-p", paper.file] : []), ...mesh], dense);
+    } catch (e) {
+      if (j.canceled || !paper) throw e;
+      await this.run(j, mvs("ReconstructMesh"), ["-i", "scene_dense.mvs", ...mesh], dense);
+    }
     say("texture", 0.88, "Painting the mesh from the pictures…");
-    await this.run(j, mvs("TextureMesh"), ["-i", "scene_dense.mvs", "-m", "scene_mesh.ply", "-o", "model.obj", "--export-type", "obj", "--max-texture-size", "4096", ...P], dense);
+    // (both of OpenMVS's seam levelings off: each one by itself painted the inside of every patch black in OpenMVS 2.4.0
+    // on this PC, a made-up stone's and the user's own models alike, leaving the pictures' colours only in the patches'
+    // edges; without them each patch keeps the colours of the picture it came from, 2026-12-06)
+    await this.run(j, mvs("TextureMesh"), ["-i", "scene_dense.mvs", "-m", "scene_mesh.ply", "-o", "model.obj", "--export-type", "obj", "--max-texture-size", "4096",
+      "--global-seam-leveling", "0", "--local-seam-leveling", "0", ...P], dense);
     const objFile = ["model.obj"].map((n) => path.join(dense, n)).find((f) => fs.existsSync(f));
     if (!objFile) throw new Error("OpenMVS didn't write the model (see the build's log).");
     // (OpenMVS's OBJ, its MTL and texture pictures: the page makes them one GLB)

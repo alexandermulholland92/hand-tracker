@@ -112,6 +112,10 @@
     if (mtl) {
       const materials = new T.MTLLoader(manager).parse(text(mtl.bytes), "");
       materials.preload();
+      // (a wholly see-through material made solid: OpenMVS, as MeshLab, writes "Tr 1.000000" for a solid one (its Tr is
+      // how solid, the MTL format's how see-through), which three.js reads as nothing to draw, so every COLMAP + OpenMVS
+      // model came out as nothing (the user, 2026-12-05, the Wing, built through Cluster: "the 3d image on wing was blank"))
+      for (const m of Object.values(materials.materials)) if (m.transparent && !(m.opacity > 0.01)) (m.opacity = 1), (m.transparent = false);
       loader.setMaterials(materials);
     }
     const object = loader.parse(source);

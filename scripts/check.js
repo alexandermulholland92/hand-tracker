@@ -103,12 +103,12 @@ function check(name, ok, detail = "") {
 const PAGE_CALL_LIMIT_MS = 4 * 60 * 1000;
 const processEvents = [];
 app.on("child-process-gone", (_event, d) => processEvents.push(`${new Date().toLocaleTimeString()} ${d.type}${d.name ? ` (${d.name})` : ""} ${d.reason} ${d.exitCode}`));
-function withLimit(promise, what) {
+function withLimit(promise, what, limitMs = PAGE_CALL_LIMIT_MS) {
   let timer;
   return Promise.race([
     promise,
     new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`The page didn't answer for ${PAGE_CALL_LIMIT_MS / 60000} minutes (${what}). Chromium's processes: ${processEvents.join("; ") || "none ended"}`)), PAGE_CALL_LIMIT_MS);
+      timer = setTimeout(() => reject(new Error(`The page didn't answer for ${limitMs / 60000} minutes (${what}). Chromium's processes: ${processEvents.join("; ") || "none ended"}`)), limitMs);
     }),
   ]).finally(() => clearTimeout(timer));
 }
@@ -8981,19 +8981,20 @@ async function checkModelsIn(js) {
   });
   try {
     await win.loadURL("app://hand-tracker/models.html");
-    const mjs = (code) => withLimit(win.webContents.executeJavaScript(code, true), "the 3D Models page");
+    const mjs = (code, limitMs) => withLimit(win.webContents.executeJavaScript(code, true), "the 3D Models page", limitMs);
     const r = await mjs(`(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       for (const m of await ModelLibrary.list()) await ModelLibrary.remove(m.id);
       const out = {};
-      // A textured cube: OBJ + MTL + PNG (the MTL naming its picture with a Windows folder, as scanning apps do)
+      // A textured cube: OBJ + MTL + PNG (the MTL naming its picture with a Windows folder, as scanning apps do; and its
+      // material as OpenMVS writes one, "Tr 1.000000" for solid, which three.js read as wholly see-through: drawn as nothing)
       const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d");
       g.fillStyle = "#e8590c"; g.fillRect(0, 0, 64, 64); g.fillStyle = "#1c7ed6"; g.fillRect(0, 0, 32, 32); g.fillRect(32, 32, 32, 32);
       const png = await new Promise((r) => c.toBlob(r, "image/png"));
       const v = [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
       const f = [[1,4,3,2],[5,6,7,8],[1,2,6,5],[2,3,7,6],[3,4,8,7],[5,8,4,1]];
       const obj = "mtllib box.mtl\\n" + v.map((p) => "v " + p.map((x) => x * 0.05).join(" ")).join("\\n") + "\\nvt 0 0\\nvt 1 0\\nvt 1 1\\nvt 0 1\\nusemtl skin\\n" + f.map((q) => "f " + q.map((k, i) => k + "/" + (i + 1)).join(" ")).join("\\n") + "\\n";
-      await ModelsPage.importFiles([new File([obj], "box.obj"), new File(["newmtl skin\\nKd 1 1 1\\nmap_Kd textures\\\\box.png\\n"], "box.mtl"), new File([png], "box.png")]);
+      await ModelsPage.importFiles([new File([obj], "box.obj"), new File(["newmtl skin\\nKa 1.000000 1.000000 1.000000\\nKd 1.000000 1.000000 1.000000\\nKs 0.000000 0.000000 0.000000\\nTr 1.000000\\nillum 1\\nNs 1.000000\\nmap_Kd textures\\\\box.png\\n"], "box.mtl"), new File([png], "box.png")]);
       // A coloured point cloud (PLY), a tetrahedron (STL), and a zip of an OBJ with its MTL and picture in a folder
       let pts = "";
       for (let i = 0; i < 500; i++) pts += [Math.cos(i) * 0.2, Math.sin(i * 1.3) * 0.2, (i % 50) / 250, 200, 80, 40].join(" ") + "\\n";
@@ -9016,6 +9017,27 @@ async function checkModelsIn(js) {
       const d = g2.getImageData(0, 0, 64, 48).data; let drawn = 0;
       for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - 0x14) + Math.abs(d[i + 1] - 0x16) + Math.abs(d[i + 2] - 0x1b) > 30) drawn++;
       out.drawn = drawn;
+      // A model saved wholly see-through (COLMAP + OpenMVS's were, before 2026-12-05): shown, and kept solid, its
+      // picture made again
+      const drawnNow = () => { g2.clearRect(0, 0, 64, 48); g2.drawImage(ModelsPage.view.renderer.domElement, 0, 0, 64, 48); const px = g2.getImageData(0, 0, 64, 48).data; let n = 0; for (let i = 0; i < px.length; i += 4) if (Math.abs(px[i] - 0x14) + Math.abs(px[i + 1] - 0x16) + Math.abs(px[i + 2] - 0x1b) > 30) n++; return n; };
+      const solidBytes = await ModelLibrary.glb(box.id), sdv = new DataView(solidBytes), sjl = sdv.getUint32(12, true);
+      const sjs = JSON.parse(new TextDecoder().decode(new Uint8Array(solidBytes, 20, sjl)));
+      out.boxSolid = (sjs.materials || []).length > 0 && sjs.materials.every((m) => m.alphaMode !== "BLEND" && !(m.pbrMetallicRoughness && m.pbrMetallicRoughness.baseColorFactor && m.pbrMetallicRoughness.baseColorFactor[3] < 1));
+      for (const m of sjs.materials) { m.pbrMetallicRoughness = m.pbrMetallicRoughness || {}; m.pbrMetallicRoughness.baseColorFactor = [1, 1, 1, 0]; m.alphaMode = "BLEND"; }
+      const senc = new TextEncoder().encode(JSON.stringify(sjs)), spad = Math.ceil(senc.length / 4) * 4, srest = new Uint8Array(solidBytes, 20 + sjl);
+      const clear = new Uint8Array(20 + spad + srest.length), cdv = new DataView(clear.buffer);
+      cdv.setUint32(0, 0x46546c67, true); cdv.setUint32(4, 2, true); cdv.setUint32(8, clear.length, true); cdv.setUint32(12, spad, true); cdv.setUint32(16, 0x4e4f534a, true);
+      clear.fill(0x20, 20, 20 + spad); clear.set(senc, 20); clear.set(srest, 20 + spad);
+      const clearId = await ModelLibrary.add({ name: "see-through", glb: clear.buffer, source: "colmap", thumb: "", info: box.info });
+      await ModelsPage.open(clearId);
+      await sleep(600);
+      out.clearDrawn = drawnNow();
+      out.clearThumb = !!((await ModelLibrary.get(clearId)) || {}).thumb;
+      await ModelLibrary.glb(clearId);
+      out.clearKept = !ModelLibrary.mended(clearId); // (read again: nothing left to mend)
+      await ModelLibrary.remove(clearId);
+      await ModelsPage.open(box.id); // (the box shown again, for what follows)
+      await sleep(400);
       // Its real size
       document.getElementById("sizeCm").value = "12"; document.getElementById("sizeSet").click(); await sleep(300);
       out.realSize = document.getElementById("realSize").textContent;
@@ -9056,6 +9078,9 @@ async function checkModelsIn(js) {
     check("...a coloured PLY point cloud, an STL and a zipped OBJ (its folder and picture found) too", named("points").info && named("points").info.points === 500 && named("tetra").info && named("tetra").info.triangles === 4 && named("scan").info && named("scan").info.textured, JSON.stringify(r.models));
     check("...a GLB opened as it is (the same model back)", r.glbAgain && r.glbAgain.triangles === 12 && r.glbAgain.textured, JSON.stringify(r.glbAgain));
     check("...shown (drawn over the background), its real size set (12 cm)", r.drawn > 200 && /12\.0 × 12\.0 × 12\.0 cm/.test(r.realSize), `${r.drawn} px, ${r.realSize}`);
+    check("...its material solid though its MTL said Tr 1.000000 (as OpenMVS writes it); and one saved see-through before then " +
+      "shown too (drawn over the background), kept solid with its picture made again", r.boxSolid && r.clearDrawn > 200 && r.clearThumb && r.clearKept,
+      `solid ${r.boxSolid}, ${r.clearDrawn} px, picture ${r.clearThumb}, kept ${r.clearKept}`);
     check("...turned by a pinch moved across, zoomed by two pinches spread apart, not moved by an open hand", Math.abs(r.turned) > 0.5 && r.zoom < 0.7 && Math.abs(r.openHand) < 1e-6, JSON.stringify({ turned: r.turned, zoom: r.zoom, open: r.openHand }));
     check("...renamed, and deleted only at the second press", r.renamed === "Tetrahedron" && r.afterOnePress && r.deleted, JSON.stringify(r));
     check("...a mesh's formats all offered; a point cloud's without STL and USDZ", r.formats.join(",") === "glb,gltf,obj,ply,stl,usdz" && r.pointFormats.join(",") === "glb,gltf,obj,ply,stl(off),usdz(off)", `${r.formats} / ${r.pointFormats}`);
@@ -9301,6 +9326,30 @@ async function checkModelsIn(js) {
     })()`);
     check("...a built model's table left out: a box on a board, tilted 10° and 5°, comes back alone and stood level (10 x 7.6 x 6 cm, within 3 mm: the 4 mm above the table cut too), its bottom at 0",
       cb.cut && near(cb.size[0], 0.1, 3) && near(cb.size[1], 0.076, 3) && near(cb.size[2], 0.06, 3) && Math.abs(cb.bottom) < 1e-4 && near(cb.describeSize[1], cb.size[1], 0.5), JSON.stringify(cb));
+    // ...and what the table's edge reached left out too (the user's board on the marker mat on a bed, 2026-12-06: a fold
+    // of the bed 15 cm away came with it): the same box, a 38 cm long fold 5 cm high along the board's edge (more surface
+    // than the box) and a crumb by a far corner -> the box alone
+    const cs = await mjs(`(async () => {
+      const T = THREE, g = new T.Group();
+      const board = new T.Mesh(new T.PlaneGeometry(0.4, 0.4, 40, 40), new T.MeshStandardMaterial());
+      board.rotation.x = -Math.PI / 2;
+      const box = new T.Mesh(new T.BoxGeometry(0.1, 0.08, 0.06, 10, 8, 6), new T.MeshStandardMaterial());
+      box.position.y = 0.04;
+      const fold = new T.Mesh(new T.BoxGeometry(0.02, 0.05, 0.38, 2, 5, 38), new T.MeshStandardMaterial());
+      fold.position.set(0.18, 0.025, 0);
+      const crumb = new T.Mesh(new T.BoxGeometry(0.01, 0.012, 0.01), new T.MeshStandardMaterial());
+      crumb.position.set(-0.17, 0.006, -0.17);
+      g.add(board, box, fold, crumb);
+      g.rotation.set(0.17, 0, 0.09);
+      const cut = await ModelBuild.cutBase(await ModelImport.toGlb(g), 1);
+      if (!cut) return { cut: false };
+      const o = await ModelView.load(cut);
+      const b = ModelView.box(o);
+      ModelView.release(o);
+      return { cut: true, size: b.getSize(new T.Vector3()).toArray(), bottom: b.min.y };
+    })()`);
+    check("...and what the table's edge reached left out too: the box with a long fold along the board's edge (more surface than the box) and a crumb by a corner comes back as the box alone (10 x 7.6 x 6 cm, within 3 mm)",
+      cs.cut && near(cs.size[0], 0.1, 3) && near(cs.size[1], 0.076, 3) && near(cs.size[2], 0.06, 3) && Math.abs(cs.bottom) < 1e-4, JSON.stringify(cs));
 
     // Built on the printed marker mat (model-mat.js: any device, no graphics card): an 8 x 6 x 5 cm box on the mat,
     // filmed from 40 places round it (1280 x 720, 50° high: a focal length of 772 px, not told) -> its cameras from the
@@ -9628,16 +9677,80 @@ async function checkModelsIn(js) {
         shots.push({ blob: await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.92)), width: W, height: H });
       }
       renderer.dispose();
-      const r = await ModelBuild.build("web", shots, {});
+      const said = [];
+      const r = await ModelBuild.build("web", shots, { onProgress: (p) => said.push(p.message) });
       const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new T.Vector3()).toArray(), info = ModelImport.describe(o);
       ModelView.release(o);
       // (units a metre: its cameras are half a unit from what they look at, (0, 0.04, 0): 0.33 and 0.37 m)
       const k = 0.5 / ((Math.hypot(0.32, 0.08) + Math.hypot(0.32, 0.18)) / 2);
-      return { note: r.note, source: r.source, mpu: r.metresPerUnit, triangles: info.triangles, sizeCm: size.map((x) => +((x / k) * 100).toFixed(2)) };
+      const placing = said.filter((m) => /^Placing the cameras: /.test(m));
+      return { note: r.note, source: r.source, mpu: r.metresPerUnit, triangles: info.triangles, sizeCm: size.map((x) => +((x / k) * 100).toFixed(2)), placing: [...new Set(placing)] };
     })()`);
-    check("...built in the browser (COLMAP's cameras, depths on the graphics card): a stone filmed from 28 places all placed, its surface with the board left out, its proportions right (12.7 wide and 10 high, within 15%: its size only known by its cameras')",
-      mv.skipped ? true : /^28 of 28 pictures placed/.test(mv.note) && /table it stood on was left out/.test(mv.note) && mv.source === "colmap-wasm" && mv.mpu === null && mv.triangles > 20000 &&
+    check("...built in the browser (COLMAP's cameras, depths on the graphics card): a stone filmed from 28 places all placed (what it's doing said as it goes on, not only at the end), its surface with the board left out, its proportions right (12.7 wide and 10 high, within 15%: its size only known by its cameras')",
+      mv.skipped ? true : /^28 of 28 pictures placed/.test(mv.note) && mv.placing.length >= 4 && /table it stood on was left out/.test(mv.note) && mv.source === "colmap-wasm" && mv.mpu === null && mv.triangles > 20000 &&
         Math.abs(Math.max(mv.sizeCm[0], mv.sizeCm[2]) / 12.9 - 1) < 0.15 && Math.abs(mv.sizeCm[1] / 10 - 1) < 0.15, JSON.stringify(mv));
+
+    // Built in the browser, something small and dark (the user's camera board, 2026-12-06: a sheet under every surface
+    // put the table under the mat, so all the mat was kept and the board never looked at more finely; wrong depths on
+    // the black board carved its lens away): a dark 3.8 cm board, a red and a blue square on two corners, a 1.5 cm lens
+    // 2 cm high on it, on a speckled board, filmed from 36 places (960 x 720, 22 cm away, 30 to 45 degrees up)
+    const mvs = await mjs(`(async () => {
+      if (ModelMvs.ready()) return { skipped: ModelMvs.ready() };
+      const T = THREE, W = 960, H = 720, N = 36;
+      const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(1); renderer.setSize(W, H); renderer.outputEncoding = T.sRGBEncoding;
+      const scene = new T.Scene(); scene.background = new T.Color(0x9a9a9a);
+      scene.add(new T.HemisphereLight(0xffffff, 0x555555, 1.0));
+      let seed = 11; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+      const canvas = (w, draw) => { const c = document.createElement("canvas"); c.width = c.height = w; draw(c.getContext("2d"), w); const t = new T.CanvasTexture(c); t.anisotropy = 8; t.encoding = T.sRGBEncoding; return t; };
+      const speckled = canvas(1024, (g, w) => { g.fillStyle = "#c8b89a"; g.fillRect(0, 0, w, w);
+        for (let i = 0; i < 3000; i++) { g.fillStyle = "hsl(" + Math.floor(rnd() * 360) + "," + Math.floor(40 + rnd() * 50) + "%," + Math.floor(25 + rnd() * 50) + "%)"; g.beginPath(); g.arc(rnd() * w, rnd() * w, 3 + rnd() * 22, 0, Math.PI * 2); g.fill(); } });
+      // (the board's top: dark, with pads and print on it, as a board has; a red square on one corner, a blue one opposite)
+      const top = canvas(1024, (g, w) => { g.fillStyle = "#16201a"; g.fillRect(0, 0, w, w);
+        for (let i = 0; i < 900; i++) { g.fillStyle = ["#c9a84a", "#d8d8d0", "#3a4a3e", "#5a6a5e"][i % 4]; g.fillRect(rnd() * w, rnd() * w, 4 + rnd() * 18, 3 + rnd() * 10); }
+        g.fillStyle = "#d02020"; g.fillRect(0.04 * w, 0.04 * w, 0.21 * w, 0.21 * w);
+        g.fillStyle = "#2040d0"; g.fillRect(0.75 * w, 0.75 * w, 0.21 * w, 0.21 * w); });
+      const lensTex = canvas(512, (g, w) => { g.fillStyle = "#151515"; g.fillRect(0, 0, w, w);
+        for (let i = 0; i < 400; i++) { g.fillStyle = ["#4a4a4a", "#2e2e2e", "#8a8a8a"][i % 3]; g.fillRect(rnd() * w, rnd() * w, 3 + rnd() * 12, 2 + rnd() * 6); } });
+      const table = new T.Mesh(new T.PlaneGeometry(0.4, 0.4), new T.MeshStandardMaterial({ map: speckled, roughness: 1 })); table.rotation.x = -Math.PI / 2; scene.add(table);
+      const side = new T.MeshStandardMaterial({ color: 0x1a221c, roughness: 0.8 }), face = new T.MeshStandardMaterial({ map: top, roughness: 0.8 });
+      const board = new T.Mesh(new T.BoxGeometry(0.038, 0.002, 0.038), [side, side, face, side, side, side]); board.position.y = 0.001; scene.add(board);
+      const lens = new T.Mesh(new T.CylinderGeometry(0.0075, 0.0075, 0.02, 48), new T.MeshStandardMaterial({ map: lensTex, roughness: 0.7 })); lens.position.y = 0.012; scene.add(lens);
+      const sun = new T.DirectionalLight(0xffffff, 0.5); sun.position.set(0.3, 1, 0.4); scene.add(sun);
+      const camera = new T.PerspectiveCamera(50, W / H, 0.01, 10), shots = [];
+      for (let i = 0; i < N; i++) {
+        const a = (i / N) * Math.PI * 2, up = i % 2 ? 0.16 : 0.11;
+        camera.position.set(Math.cos(a) * 0.19, up, Math.sin(a) * 0.19); camera.lookAt(0, 0.008, 0);
+        renderer.render(scene, camera);
+        shots.push({ blob: await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.92)), width: W, height: H });
+      }
+      renderer.dispose();
+      const r = await ModelBuild.build("web", shots, {});
+      const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new T.Vector3()).toArray();
+      // its corners' colours: those red and those blue (each well apart from the other two channels), where they are
+      const red = [0, 0, 0, 0], blue = [0, 0, 0, 0], v = new T.Vector3();
+      let all = 0;
+      o.updateMatrixWorld(true);
+      o.traverse((m) => {
+        const pos = m.isMesh && m.geometry.getAttribute("position"), col = pos && m.geometry.getAttribute("color");
+        if (!col) return;
+        for (let i = 0; i < pos.count; i++) {
+          all++;
+          const R = col.getX(i), G = col.getY(i), B = col.getZ(i);
+          const to = R > 0.12 && R > 3 * G && R > 3 * B ? red : B > 0.12 && B > 2 * G && B > 2 * R ? blue : null;
+          if (!to) continue;
+          v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+          to[0] += v.x, to[1] += v.y, to[2] += v.z, to[3]++;
+        }
+      });
+      ModelView.release(o);
+      const at = (c) => (c[3] ? [c[0] / c[3], c[1] / c[3], c[2] / c[3]] : null), rc = at(red), bc = at(blue);
+      return { note: r.note, sizeRatio: [+(size[2] / size[0]).toFixed(3), +(size[1] / Math.max(size[0], size[2])).toFixed(3)], red: red[3] / all, blue: blue[3] / all,
+        apart: rc && bc ? +(Math.hypot(rc[0] - bc[0], rc[2] - bc[2]) / Math.max(size[0], size[2])).toFixed(3) : 0, low: rc && bc ? +(Math.max(rc[1], bc[1]) / size[1]).toFixed(3) : 1 };
+    })()`, 15 * 60 * 1000);  // (36 pictures this size take COLMAP in the browser longer than a page call's usual 4 minutes)
+    check("...and something small and dark built in the browser: a dark 3.8 cm camera board with a 2 cm lens filmed from 36 places, all placed, looked at again more finely, the table left out: as wide as deep (within 15%), its lens 0.58 of its width high (within 20%), its red and blue corners coloured (each on 0.3% of it or more), on the board's top, across it from each other (over half its width apart)",
+      mvs.skipped ? true : /^36 of 36 pictures placed/.test(mvs.note) && /looked at again more finely/.test(mvs.note) && /table it stood on was left out/.test(mvs.note) &&
+        Math.abs(mvs.sizeRatio[0] - 1) < 0.15 && Math.abs(mvs.sizeRatio[1] / 0.58 - 1) < 0.2 && mvs.red >= 0.003 && mvs.blue >= 0.003 && mvs.apart > 0.5 && mvs.low < 0.3, JSON.stringify(mvs));
 
     // Filmed with an OAK camera (the checks' stand-in: a 10 cm box 65 cm away, turned 20°, a wall behind), one started
     // here as none is running: its depth pictures kept, the camera stopped with the filming, a depth scan offered and built

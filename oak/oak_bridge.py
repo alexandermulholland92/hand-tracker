@@ -498,6 +498,13 @@ def add_extras(dai, pipeline, cam, stereo, extras, tracker):
     on the camera (with their distance on a depth camera), the depth picture, and a small grey
     picture to measure motion on. Their streams are listed in tracker.extra_streams."""
 
+    if extras.get("depthframes") and stereo is not None:
+        # (3D Models' depth, from close up: twice the disparities searched, so an OAK-D measures from about 17 cm, not
+        # about 35 (the user, 2026-12-05, a depth scan under 30 cm from a small object on Cloud: nothing measured on it,
+        # "The camera's moves couldn't be followed"). Far depth is the same; set before the depth picture's own
+        # range is read below.)
+        stereo.setExtendedDisparity(True)
+
     def out(name, source):
         x = pipeline.create(dai.node.XLinkOut)
         x.setStreamName(name)

@@ -196,7 +196,9 @@
     status(`Opening ${entry.name}…`);
     try {
       if (!view) throw new Error(noView);
-      await view.show(glb);
+      const shown = await view.show(glb);
+      // (a model saved drawn as nothing, made solid as it was read: kept so, with a picture of it as it is now)
+      if (ModelLibrary.mended(id) && shown) ModelLibrary.update(id, { glb, thumb: ModelView.picture(shown, 192) || entry.thumb }).catch(() => {});
     } catch (e) {
       status(e.message, "error");
       return;
@@ -802,6 +804,11 @@
     $("buildProgress").hidden = false;
     $("buildProgress").value = 0;
     const t0 = Date.now();
+    // (the seconds go on every second, not only when the build says something new: a step that says nothing for
+    // minutes, as placing the cameras can, looked stalled with its time stopped, 2026-12-07)
+    let said = "";
+    const sayTime = () => said && buildNote(`${said} (${Math.round((Date.now() - t0) / 1000)} s)`);
+    const clock = setInterval(sayTime, 1000);
     try {
       const way = $("buildWith").value;
       let shots = ModelCapture.shots();
@@ -813,9 +820,11 @@
         mode: mode(),
         onProgress: (p) => {
           $("buildProgress").value = p.progress || 0;
-          buildNote(`${p.message || ""} (${Math.round((Date.now() - t0) / 1000)} s)`);
+          said = p.message || "";
+          sayTime();
         },
       });
+      clearInterval(clock);
       const object = await ModelView.load(r.glb);
       const info = ModelImport.describe(object);
       const thumb = ModelView.picture(object, 192);
@@ -830,6 +839,7 @@
     } catch (e) {
       buildNote(e.message === "Stopped." ? "Stopped." : `It couldn't be built: ${e.message || e}`, e.message === "Stopped." ? "" : "error");
     } finally {
+      clearInterval(clock);
       building = false;
       $("buildStop").hidden = true;
       $("buildProgress").hidden = true;

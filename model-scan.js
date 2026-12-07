@@ -251,8 +251,8 @@
     return { centre: [(x0 + x1) / 2, (y0 + y1) / 2, z0 - (L - s) / 2 + L / 2], L, seen: s };
   }
 
-  function volume(centre, L) {
-    const N = Math.max(48, Math.min(N_MAX, Math.ceil(L / VOXEL_MIN)));
+  function volume(centre, L, n = 0) {
+    const N = n || Math.max(48, Math.min(N_MAX, Math.ceil(L / VOXEL_MIN))); // (n: as many as asked)
     const voxel = L / N, n3 = N * N * N;
     return {
       N, voxel, trunc: TRUNC * voxel, L, centre, o: centre.map((c) => c - L / 2),
@@ -668,7 +668,8 @@
   }
 
   // Only the mesh's big pieces (bits floating apart from the object are left out: noise), its vertices renumbered.
-  function bigPieces(mesh) {
+  // (share: the least a piece keeps, as a share of the biggest's triangles; never fewer than 30)
+  function bigPieces(mesh, share = 0.1) {
     const nv = mesh.pos.length / 3, parent = new Int32Array(nv);
     for (let i = 0; i < nv; i++) parent[i] = i;
     const find = (i) => {
@@ -690,7 +691,7 @@
     const map = new Int32Array(nv).fill(-1);
     const pos = [], nor = [], col = [], out = [];
     for (let t = 0; t < idx.length; t += 3) {
-      if (tris.get(find(idx[t])) < Math.max(30, most * 0.1)) continue;
+      if (tris.get(find(idx[t])) < Math.max(30, most * share)) continue;
       for (let e = 0; e < 3; e++) {
         const v = idx[t + e];
         if (map[v] < 0) {
@@ -728,6 +729,14 @@
     return l > 0.5 ? [R[3] / l, R[4] / l, R[5] / l] : null;
   }
 
+  // How much of a picture's middle (its middle 40% each way) has a depth: little, when the camera was nearer than it
+  // measures (an OAK-D: about 17 cm), or the object was too dark or plain to measure.
+  function middleShare(F) {
+    let n = 0, got = 0;
+    for (let y = Math.floor(F.h * 0.3); y < F.h * 0.7; y++) for (let x = Math.floor(F.w * 0.3); x < F.w * 0.7; x++) n++, F.z[y * F.w + x] > 0 && got++;
+    return n ? got / n : 0;
+  }
+
   async function fuseMesh(frames, { mode = "moves", onProgress = () => {}, stopped = () => false, onFrame = null } = {}) {
     if (!frames || frames.length < 5) throw new Error("A depth scan needs an OAK camera's depth: film the object with one first.");
     const halt = () => {
@@ -760,10 +769,12 @@
     const half = (F) => ({ w: Math.ceil(F.w / 2), h: Math.ceil(F.h / 2), fx: F.fx / 2, fy: F.fy / 2, cx: F.cx / 2, cy: F.cy / 2 });
     integrate(V, first, identity(), keepFor(first));
     let last = identity(), before = null, used = 1, lost = 0;
+    const shares = [middleShare(first)];
     let maps = raycast(V, last, half(first));
     for (let k = 1; k < frames.length; k++) {
       halt();
       const F = await prepare(frames[k]);
+      shares.push(middleShare(F));
       // (from where the device says it was, against the first picture; else from where it went on at the speed it had,
       // else from where it was)
       const told = turns ? null : known(frames[0], frames[k]); // (an object turning: the device's place says nothing of it)
@@ -794,7 +805,14 @@
       onProgress({ stage: "scan", progress: 0.85 * ((k + 1) / frames.length), message: `Fusing the depth pictures: ${k + 1} of ${frames.length}${lost ? ` (${lost} lost: too far from the last)` : ""}` });
       await pause();
     }
-    if (used < Math.min(5, frames.length)) throw new Error("The camera's moves couldn't be followed from its depth: go slower, keeping the object in the middle.");
+    if (used < Math.min(5, frames.length)) {
+      // (most pictures' middles without a depth: the object wasn't measured, however slowly it was filmed (the user,
+      // 2026-12-05: "even though i did go slowly", the OAK under 30 cm away))
+      const middle = shares.slice().sort((a, b) => a - b)[Math.floor(shares.length / 2)];
+      throw new Error(middle < 0.25
+        ? `The depth camera measured too little of the object (${Math.round(100 * middle)}% of the middle of its pictures): it was nearer than it measures, or the object is too dark or plain. Film it from 20 to 50 cm away (an OAK-D measures from about 20 cm).`
+        : `The camera's moves couldn't be followed from its depth (${used} of ${frames.length} pictures followed): it moved too far between depth pictures. Go slower, keeping the object in the middle.`);
+    }
     halt();
     onProgress({ stage: "mesh", progress: 0.88, message: "Making its surface a mesh…" });
     await pause();
@@ -862,5 +880,5 @@
   }
 
   // (parts: for the checks)
-  global.ModelScan = { fuse, fuseMesh, toObject, parts: { prepare, keepOf, findTable, objectRegion, boxOf, volume, integrate, raycast, track, between, invert, compose, identity, surfaceNets, cutSupport, bigPieces } };
+  global.ModelScan = { fuse, fuseMesh, toObject, parts: { prepare, keepOf, findTable, objectRegion, boxOf, volume, integrate, raycast, track, between, invert, compose, identity, surfaceNets, cutSupport, bigPieces, smallestEigenvector } };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -498,6 +498,245 @@ except h.Failed as e:
 """
 
 
+def paper_scene(d, top_rgb=(40, 42, 50), side_rgb=(28, 30, 36), shadow=True):
+    """A made-up OpenMVS dense folder as do_model leaves it before the mesh: a box (3.8 x 3.8 x 2.5 cm; top and sides of
+    these colours) standing on a white paper square (10.8 cm; with a shadow beside the box) on a brown table, 36 pictures round it (JPEGs), each depth map's header (the camera
+    OpenMVS used), COLMAP's images.bin (in its own order, not the pictures'), and dense points on the box and the table
+    (none on the plain paper, as OpenMVS finds none there), each with the pictures that see it."""
+    import struct
+    import numpy as np
+    from PIL import Image
+    W, H, F = 320, 240, 280.0
+    lo, hi = np.array([-0.019, -0.019, 0.0]), np.array([0.019, 0.019, 0.025])
+    os.makedirs(os.path.join(d, "images"))
+    os.makedirs(os.path.join(d, "sparse"))
+    rng = np.random.default_rng(3)
+
+    def hit_box(o, v):  # (rays o + t v: where each first meets the box, t, else inf)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t1, t2 = (lo - o) / v, (hi - o) / v
+        tn = np.nanmax(np.minimum(t1, t2), axis=-1)
+        tf = np.nanmin(np.maximum(t1, t2), axis=-1)
+        return np.where((tn <= tf) & (tf > 1e-9), np.maximum(tn, 0), np.inf)
+
+    cams = []
+    for k in range(36):
+        a, e = np.radians(k * 10), np.radians(30 if k % 2 else 45)
+        C = 0.22 * np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
+        f = np.array([0, 0, 0.01]) - C
+        f /= np.linalg.norm(f)
+        r = np.cross(f, [0, 0, 1])
+        r /= np.linalg.norm(r)
+        R = np.stack([r, np.cross(f, r), f])  # (rows: right, down, forward)
+        cams.append((C, R))
+        u, v = np.meshgrid(np.arange(W) + 0.5, np.arange(H) + 0.5)
+        dirs = np.stack([(u - W / 2) / F, (v - H / 2) / F, np.ones_like(u)], -1) @ R
+        tb = hit_box(np.broadcast_to(C, dirs.shape), dirs)
+        tp = -C[2] / dirs[..., 2]
+        p = C + tp[..., None] * dirs
+        paper = (np.abs(p[..., 0]) <= 0.054) & (np.abs(p[..., 1]) <= 0.054)
+        wood = np.array([140.0, 100, 70]) * (0.85 + 0.3 * ((np.floor(p[..., 0] / 0.006) + np.floor(p[..., 1] / 0.006)) % 2))[..., None]
+        img = np.where(paper[..., None], np.array([236.0, 234, 229]), wood)
+        if shadow:  # (lying on the paper: the same spot of it, just as dark, from every side)
+            dark = (p[..., 0] >= 0.023) & (p[..., 0] <= 0.05) & (np.abs(p[..., 1]) <= 0.03)
+            img = np.where(dark[..., None], np.array([130.0, 129, 126]), img)
+        q = C + np.where(np.isfinite(tb), tb, 0)[..., None] * dirs
+        top = np.isfinite(tb) & (q[..., 2] > 0.0249)
+        side = np.isfinite(tb) & ~top
+        img = np.where(top[..., None], np.array(top_rgb, float), np.where(side[..., None], np.array(side_rgb, float), img))
+        img = np.clip(img + rng.normal(0, 2, img.shape), 0, 255).astype(np.uint8)
+        Image.fromarray(img).save(os.path.join(d, "images", "%04d.jpg" % (k + 1)), quality=92)
+        with Image.open(os.path.join(d, "images", "%04d.jpg" % (k + 1))) as im:  # (as decoded, 4 bytes a pixel: the app's copy's)
+            px = np.asarray(im.convert("RGBA"))
+        with open(os.path.join(d, "images", "%04d.rgba" % (k + 1)), "wb") as fh:
+            fh.write(struct.pack("<II", W, H) + px.tobytes())
+    order = list(range(35, -1, -1))  # (COLMAP's order: the scene's numbering of the pictures)
+    with open(os.path.join(d, "sparse", "images.bin"), "wb") as fh:
+        fh.write(struct.pack("<Q", 36))
+        for k in order:
+            fh.write(struct.pack("<I7dI", k + 1, 1, 0, 0, 0, 0, 0, 0, 1) + b"%04d.jpg\x00" % (k + 1) + struct.pack("<Q", 0))
+    K = [F, 0, W / 2, 0, F, H / 2, 0, 0, 1]
+    for k, (C, R) in enumerate(cams):
+        name = b"images/%04d.jpg" % (k + 1)
+        head = struct.pack("<2sBBIIIIff", b"DR", 1, 0, W, H, W, H, 0.1, 0.4) + struct.pack("<H", len(name)) + name
+        head += struct.pack("<II", 1, k + 1) + struct.pack("<9d", *K) + struct.pack("<9d", *R.ravel()) + struct.pack("<3d", *C)
+        with open(os.path.join(d, "depth%04d.dmap" % order.index(k)), "wb") as fh:
+            fh.write(head)
+    pts = []
+    s = np.arange(-0.019, 0.0191, 0.002)
+    for x in s:  # (the box: its top and four sides)
+        for y in s:
+            pts.append(((x, y, 0.025), (0, 0, 1)))
+    for z in np.arange(0.001, 0.025, 0.002):
+        for t in s:
+            pts += [((0.019, t, z), (1, 0, 0)), ((-0.019, t, z), (-1, 0, 0)), ((t, 0.019, z), (0, 1, 0)), ((t, -0.019, z), (0, -1, 0))]
+    for x in np.arange(-0.12, 0.1201, 0.004):  # (the table round the paper)
+        for y in np.arange(-0.12, 0.1201, 0.004):
+            if max(abs(x), abs(y)) > 0.06:
+                pts.append(((x, y, 0.0), (0, 0, 1)))
+    out, count = bytearray(), 0
+    for p, nrm in pts:
+        p, nrm = np.array(p), np.array(nrm, float)
+        views = []
+        for k, (C, R) in enumerate(cams):
+            X = R @ (p - C)
+            x, y = F * X[0] / X[2] + W / 2, F * X[1] / X[2] + H / 2
+            ray = C - p
+            if X[2] > 0 and 0 <= x < W and 0 <= y < H and nrm @ ray > 0 and not np.isfinite(hit_box(p + 1e-4 * ray, ray)):
+                views.append(order.index(k))
+        views = views[:8]
+        if len(views) >= 2:
+            out += struct.pack("<3f3f3B", *p, *nrm, 120, 110, 100) + bytes([len(views)]) + struct.pack("<%dI" % len(views), *views)
+            out += bytes([len(views)]) + struct.pack("<%df" % len(views), *([0.5] * len(views)))
+            count += 1
+    head =("ply\nformat binary_little_endian 1.0\nelement vertex %d\nproperty float x\nproperty float y\nproperty float z\n"
+            "property float nx\nproperty float ny\nproperty float nz\nproperty uchar red\nproperty uchar green\nproperty uchar blue\n"
+            "property list uchar uint view_indices\nproperty list uchar float view_weights\nend_header\n" % count)
+    with open(os.path.join(d, "scene_dense.ply"), "wb") as fh:
+        fh.write(head.encode("ascii") + bytes(out))
+    return cams, order, (lo, hi), hit_box
+
+
+def paper_check(tmp):
+    """jobs_paper.py on made-up dense folders (paper_scene): bare paper round a dark box comes back as points, the shadow
+    beside it too, each seen only by pictures that see that spot of the paper past the box; none where the box stands,
+    few off the paper. A grey box (as grey as a shadow itself): none where it stands either, none seen through it. A
+    shiny box (its sides as white as the paper): almost the same, though its sides look like paper."""
+    try:
+        import numpy as np
+        import PIL  # noqa: F401
+    except ImportError:
+        print("SKIP  bare paper's points for a model's mesh (NumPy and Pillow)")
+        return
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("jobs_paper", os.path.join(NODE, "jobs_paper.py"))
+    P = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(P)
+
+    node = shutil.which("node")
+    app_copy = os.path.join(HERE, "..", "electron", "model-paper.js")
+    js = r"""
+const fs = require("fs");
+const [copy, d] = process.argv.slice(1);
+const decode = (f) => {
+  const b = fs.readFileSync(f.replace(/\.jpg$/i, ".rgba"));
+  return { width: b.readUInt32LE(0), height: b.readUInt32LE(4), data: b.subarray(8), bgra: false };
+};
+require(copy).run(d, d + "/scene_dense.ply", d + "/scene_paper_app.ply", { decode })
+  .then((r) => console.log(JSON.stringify(r)), (e) => console.log(JSON.stringify({ what: "error", why: String((e && e.stack) || e) })));
+"""
+
+    def measure(d, out, what, info, cams, order, lo, hi):
+        ply = P.read_ply(os.path.join(d, out)) if what == "done" else None
+        before = P.read_ply(os.path.join(d, "scene_dense.ply"))
+        got = dict(info, what=what, new=0, under=0, off=0, blocked=0, views=0, inShadow=0)
+        small_lo, small_hi = lo + [0.0015, 0.0015, 0], hi - [0.0015, 0.0015, 0.0015]
+        for i in range(before["n"], ply["n"]) if ply else []:
+            p = ply["xyz"][i]
+            got["new"] += 1
+            got["under"] += bool(np.all(np.abs(p[:2]) < 0.018))
+            got["off"] += max(abs(p[0]), abs(p[1])) > 0.056
+            got["inShadow"] += bool(0.025 <= p[0] <= 0.048 and abs(p[1]) <= 0.028)
+            for s in P.views_of(ply, i):
+                C = cams[order[s]][0]
+                got["views"] += 1
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    t1, t2 = (small_lo - p) / (C - p), (small_hi - p) / (C - p)
+                tn, tf = np.nanmax(np.minimum(t1, t2)), np.nanmin(np.maximum(t1, t2))
+                got["blocked"] += bool(tn <= tf and 0 < tf and tn < 1)
+        return got
+
+    def build(name, **look):
+        d = os.path.join(tmp, name)
+        cams, order, (lo, hi), _ = paper_scene(d, **look)
+        what, info = P.main(d, os.path.join(d, "scene_dense.ply"), os.path.join(d, "scene_paper.ply"))
+        got = measure(d, "scene_paper.ply", what, info, cams, order, lo, hi)
+        app = None
+        if node:  # (the desktop app's own copy, on the same pictures as decoded)
+            r = subprocess.run([node, "-e", js, app_copy, d], capture_output=True, text=True, timeout=900)
+            try:
+                res = json.loads((r.stdout.strip().splitlines() or ["{}"])[-1])
+            except ValueError:
+                res = {"what": "error", "why": (r.stdout + r.stderr)[-400:]}
+            app = measure(d, "scene_paper_app.ply", res.pop("what", "error"), res, cams, order, lo, hi)
+        # (in spots of the grid: D/600 apart, D the cameras' distance from where they look)
+        spot = (float(np.median([np.linalg.norm(C - [0, 0, 0.01]) for C, _ in cams])) / 600) ** 2
+        return got, app, (0.108 ** 2 - 0.038 ** 2) / spot, 0.023 * 0.056 / spot
+
+    def same(a, g):  # (the app's copy finds what this one does, near enough)
+        return a is not None and a["what"] == g["what"] and abs(a["new"] - g["new"]) <= 0.02 * g["new"] and \
+            abs(a["inShadow"] - g["inShadow"]) <= 0.05 * max(g["inShadow"], 20) and a["under"] == g["under"] and \
+            a["blocked"] == g["blocked"] and a.get("shadowsToo") == g.get("shadowsToo")
+
+    g, a, ring, shade = build("paper-dark")
+    check("A model's mesh: bare paper round a dark box on the mat, and its shadow, come back as points (jobs_paper.py), each seen only past the box",
+          g["what"] == "done" and g["new"] > 0.5 * ring and g["inShadow"] > 0.5 * shade and g["under"] == 0 and g["off"] < 0.02 * g["new"] and
+          g["blocked"] == 0 and g["views"] >= 3 * g["new"], dict(g, ring=int(ring), shadow=int(shade)))
+    if node:
+        check("... the desktop app's copy (electron/model-paper.js) finds the same points", same(a, g), a)
+    g, a, ring, _ = build("paper-grey", top_rgb=(150, 150, 147), side_rgb=(122, 122, 120), shadow=False)
+    check("... a box as grey as a shadow: its paper round it, none where it stands, none seen through it",
+          g["what"] == "done" and g["new"] > 0.5 * ring and g["under"] == 0 and g["blocked"] == 0 and not g.get("shadowsToo"), dict(g, ring=int(ring)))
+    if node:
+        check("... the desktop app's copy too", same(a, g), a)
+    # (a shiny box: its sides mirror the white paper round it, so pictures see paper's white where their line of sight to
+    # the paper behind it cuts through it: the user's IR camera board, 2026-12-06, its lens holder carved down to fins)
+    g, a, ring, _ = build("paper-shiny", side_rgb=(236, 234, 229), shadow=False)
+    # (almost none: lines of sight through its sides' lowest 3 mm aren't caught, as there OpenMVS's points round any
+    # object's foot are mostly blur; before, 11% of the points stood under it and 18% of their views went through it)
+    check("... a shiny box, its sides as white as the paper: its paper round it, almost none where it stands or seen through it",
+          g["what"] == "done" and g["new"] > 0.5 * ring and g["under"] < 0.02 * g["new"] and g["blocked"] < 0.01 * g["views"] and
+          g.get("hiddenSpots", 0) > 0, dict(g, ring=int(ring)))
+    if node:
+        check("... the desktop app's copy too", same(a, g) and a.get("hiddenSpots", 0) > 0, a)
+    else:
+        print("SKIP  the desktop app's copy of it (Node)")
+
+
+def cores_check(tmp):
+    """On a Windows PC (this one): a job's program (jobs.py launch) runs at the PC's chosen priority on the first five
+    eighths of its threads, and so does a program it starts; OpenMVS is told the same priority, not Normal."""
+    if os.name != "nt":
+        print("SKIP  a Windows PC's jobs on their share of its threads (not Windows)")
+        return
+    import importlib.util
+    was = os.environ.get("HT_CLUSTER_PLATFORM")
+    os.environ["HT_CLUSTER_PLATFORM"] = "windows"
+    try:
+        spec = importlib.util.spec_from_file_location("jobs_windows", os.path.join(NODE, "modules", "jobs.py"))
+        J = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(J)
+    finally:
+        if was is None:
+            os.environ.pop("HT_CLUSTER_PLATFORM", None)
+        else:
+            os.environ["HT_CLUSTER_PLATFORM"] = was
+
+    class Node:
+        name, simulate, state_dir = "pc", False, tmp
+
+        def setting(self, module, key):
+            return "belowNormal" if (module, key) == ("jobs", "priority") else None
+    script = os.path.join(tmp, "held.py")
+    with open(script, "w", encoding="utf-8") as f:
+        f.write("import ctypes, subprocess, sys\n"
+                "k = ctypes.windll.kernel32\n"
+                "k.GetCurrentProcess.restype = ctypes.c_void_p\n"
+                "me, a, b = ctypes.c_void_p(k.GetCurrentProcess()), ctypes.c_size_t(), ctypes.c_size_t()\n"
+                "k.GetProcessAffinityMask(me, ctypes.byref(a), ctypes.byref(b))\n"
+                "print('held', 'started' if len(sys.argv) > 1 else 'program', a.value, k.GetPriorityClass(me), flush=True)\n"
+                "if len(sys.argv) < 2:\n"
+                "    subprocess.run([sys.executable, __file__, 'started'])\n")
+    p = J.launch(Node(), [sys.executable, script], False)
+    out = p.stdout.read()
+    p.wait(timeout=60)
+    got = {w[1]: (int(w[2]), int(w[3])) for w in (l.split() for l in out.splitlines()) if len(w) == 4 and w[0] == "held"}
+    n = os.cpu_count() or 1
+    want = ((1 << max(1, n * 5 // 8)) - 1, 0x4000)
+    check("A Windows PC's job runs at its chosen priority (below normal) on the first five eighths of its threads (%d of %d), and so do the programs it starts; OpenMVS is told that priority (-1), not Normal" % (max(1, n * 5 // 8), n),
+          got.get("program") == want and got.get("started") == want and J.openmvs_priority(Node()) == "-1", dict(got=got, want=want, openmvs=J.openmvs_priority(Node()), out=out[-300:]))
+
+
 def main():
     ff = find_ffmpeg()
     if not ff:
@@ -505,6 +744,8 @@ def main():
         return 1
     tmp = tempfile.mkdtemp(prefix="ht-jobs-test-")
     unit_checks(tmp)
+    paper_check(tmp)
+    cores_check(tmp)
     pie_rec = os.path.join(tmp, "pie-recordings")
     pi_folder = os.path.join(tmp, "pi-folder")
     for d in (pie_rec, pi_folder):

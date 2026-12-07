@@ -150,7 +150,9 @@
   // model above it, reaching past it (so never a flat object's own side or top) — the model stood on it (its up made
   // the table's: COLMAP's upright, from the pictures' tilt, can be several degrees off) and it cut away with what's
   // below it and a little above it (4 mm at its real size, else 1% of the model's size), the rest stood with its
-  // bottom's middle at the origin. -> a GLB, or null when there's no such surface.
+  // bottom's middle at the origin. Of what's left, only the object's own piece and those near it: the table's edge can
+  // reach other things (the user's board filmed on the marker mat on a bed, 2026-12-06: a fold of the bed 15 cm away
+  // came out with it, as big as the board). -> a GLB, or null when there's no such surface.
   // A geometry (not indexed) cut along a plane: each corner's height above it given (h); the triangles above it kept,
   // those crossing it cut along it (their corners there: the other values, normals, texture places, colours, taken
   // between their ends'), each part keeping its material (its group). -> a new geometry.
@@ -197,7 +199,7 @@
     return g;
   }
 
-  async function cutBase(glb, metresPerUnit) {
+  async function cutBase(glb, metresPerUnit, known = null) {
     const T = global.THREE;
     const object = await global.ModelView.load(glb);
     try {
@@ -227,14 +229,27 @@
       if (tris < 50 || all.isEmpty()) return null;
       const size = all.getSize(new T.Vector3()).length();
       const tol = Math.max(size * 0.004, metresPerUnit ? 0.002 / metresPerUnit : 0);
+      const onPlane = (i, pl) => Math.abs(pl.n[0] * mid[3 * i] + pl.n[1] * mid[3 * i + 1] + pl.n[2] * mid[3 * i + 2] + pl.d) < tol && pl.n[0] * nor[3 * i] + pl.n[1] * nor[3 * i + 1] + pl.n[2] * nor[3 * i + 2] > 0.85;
+      // The table: known (the browser's builder finds it before it makes the mesh: { n, d } in the GLB's frame), or
+      // found here
+      const m = [0, 0, 0];
+      let W = 0, best = null, plane = null;
+      if (known) {
+        best = plane = { n: known.n.slice(), d: known.d };
+        for (let i = 0; i < tris; i++) {
+          if (!onPlane(i, plane)) continue;
+          for (let k = 0; k < 3; k++) m[k] += mid[3 * i + k] * area[i];
+          W += area[i];
+        }
+        for (let k = 0; k < 3; k++) m[k] = W > 0 ? m[k] / W : -plane.d * plane.n[k]; // (none of it in the mesh: under the origin)
+      }
       // RANSAC: planes through 3 triangles' middles, facing within 40° of up, scored by the area of the triangles on
       // them facing the same way; on a sample of the triangles
       const step = Math.max(1, Math.floor(tris / 6000));
       let seed = 3;
       const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
       const P = (i) => [mid[3 * i], mid[3 * i + 1], mid[3 * i + 2]];
-      let best = null;
-      for (let t = 0; t < 400; t++) {
+      for (let t = 0; !known && t < 400; t++) {
         const [p, q, r] = [0, 1, 2].map(() => P(Math.floor(rnd() * tris)));
         const u = [q[0] - p[0], q[1] - p[1], q[2] - p[2]], v = [r[0] - p[0], r[1] - p[1], r[2] - p[2]];
         let nx = u[1] * v[2] - u[2] * v[1], ny = u[2] * v[0] - u[0] * v[2], nz = u[0] * v[1] - u[1] * v[0];
@@ -250,50 +265,51 @@
         }
         if (!best || on > best.on) best = { on, n: [nx, ny, nz], d };
       }
-      if (!best || !best.on) return null;
+      if (!best || (!known && !best.on)) return null;
       // fitted to its triangles (area-weighted: their middle, and the direction they spread least in)
-      const onPlane = (i, pl) => Math.abs(pl.n[0] * mid[3 * i] + pl.n[1] * mid[3 * i + 1] + pl.n[2] * mid[3 * i + 2] + pl.d) < tol && pl.n[0] * nor[3 * i] + pl.n[1] * nor[3 * i + 1] + pl.n[2] * nor[3 * i + 2] > 0.85;
-      const m = [0, 0, 0];
-      let W = 0;
-      for (let i = 0; i < tris; i++) {
+      for (let i = 0; !known && i < tris; i++) {
         if (!onPlane(i, best)) continue;
         for (let k = 0; k < 3; k++) m[k] += mid[3 * i + k] * area[i];
         W += area[i];
       }
-      if (!(W > 0)) return null;
-      for (let k = 0; k < 3; k++) m[k] /= W;
-      const C = new T.Matrix3(), cov = [0, 0, 0, 0, 0, 0, 0, 0, 0];
-      for (let i = 0; i < tris; i++) {
-        if (!onPlane(i, best)) continue;
-        const q = [mid[3 * i] - m[0], mid[3 * i + 1] - m[1], mid[3 * i + 2] - m[2]];
-        for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) cov[3 * r + k] += area[i] * q[r] * q[k];
+      if (!(W > 0) && !known) return null;
+      for (let k = 0; !known && k < 3; k++) m[k] /= W;
+      if (!known) {
+        const C = new T.Matrix3(), cov = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+        for (let i = 0; i < tris; i++) {
+          if (!onPlane(i, best)) continue;
+          const q = [mid[3 * i] - m[0], mid[3 * i + 1] - m[1], mid[3 * i + 2] - m[2]];
+          for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) cov[3 * r + k] += area[i] * q[r] * q[k];
+        }
+        C.set(...cov);
+        // (the smallest eigenvector, by power iteration on (trace - C))
+        const tr = cov[0] + cov[4] + cov[8];
+        let u = new T.Vector3(...best.n);
+        for (let it = 0; it < 60; it++) {
+          const x = u.clone().applyMatrix3(C);
+          u = new T.Vector3(tr * u.x - x.x, tr * u.y - x.y, tr * u.z - x.z).normalize();
+        }
+        if (u.y < 0) u.negate();
+        plane = { n: u.toArray(), d: -(u.x * m[0] + u.y * m[1] + u.z * m[2]) };
       }
-      C.set(...cov);
-      // (the smallest eigenvector, by power iteration on (trace - C))
-      const tr = cov[0] + cov[4] + cov[8];
-      let up = new T.Vector3(...best.n);
-      for (let it = 0; it < 60; it++) {
-        const x = up.clone().applyMatrix3(C);
-        up = new T.Vector3(tr * up.x - x.x, tr * up.y - x.y, tr * up.z - x.z).normalize();
-      }
-      if (up.y < 0) up.negate();
-      const plane = { n: up.toArray(), d: -(up.x * m[0] + up.y * m[1] + up.z * m[2]) };
+      const up = new T.Vector3(...plane.n);
       const height = (x, y, z) => plane.n[0] * x + plane.n[1] * y + plane.n[2] * z + plane.d;
-      // the rest above it (what's below: none but noise), and it reaching past the rest
+      // the rest above it (what's below: none but noise), and it reaching past the object (below: once the object's
+      // piece is known, as other things the table's edge reaches can stand all round it)
       const cut = metresPerUnit ? 0.004 / metresPerUnit : 0.01 * size;
       const t1 = new T.Vector3(1, 0, 0).projectOnPlane(up).normalize(), t2 = new T.Vector3().crossVectors(up, t1);
       let below = 0, above = 0;
-      const reach = { on: [Infinity, -Infinity, Infinity, -Infinity], up: [Infinity, -Infinity, Infinity, -Infinity] };
+      const reach = [Infinity, -Infinity, Infinity, -Infinity];
       for (let i = 0; i < tris; i++) {
         const h = height(mid[3 * i], mid[3 * i + 1], mid[3 * i + 2]);
-        const x = t1.x * mid[3 * i] + t1.y * mid[3 * i + 1] + t1.z * mid[3 * i + 2], y = t2.x * mid[3 * i] + t2.y * mid[3 * i + 1] + t2.z * mid[3 * i + 2];
-        const box = onPlane(i, plane) ? reach.on : h > cut ? reach.up : null;
         if (h > cut) above += area[i];
         else if (h < -cut) below += area[i];
-        if (box) box[0] = Math.min(box[0], x), box[1] = Math.max(box[1], x), box[2] = Math.min(box[2], y), box[3] = Math.max(box[3], y);
+        if (!onPlane(i, plane)) continue;
+        const x = t1.x * mid[3 * i] + t1.y * mid[3 * i + 1] + t1.z * mid[3 * i + 2], y = t2.x * mid[3 * i] + t2.y * mid[3 * i + 1] + t2.z * mid[3 * i + 2];
+        reach[0] = Math.min(reach[0], x), reach[1] = Math.max(reach[1], x), reach[2] = Math.min(reach[2], y), reach[3] = Math.max(reach[3], y);
       }
       const spread = (r) => (r[1] > r[0] && r[3] > r[2] ? (r[1] - r[0]) * (r[3] - r[2]) : 0);
-      if (!above || below > 0.1 * above || spread(reach.on) < 1.2 * spread(reach.up)) return null;
+      if (!above || (!known && below > 0.1 * above)) return null;
       // each mesh cut at the cut: its part above it kept, each triangle crossing it cut along it
       let kept = 0;
       for (const mesh of meshes) {
@@ -311,6 +327,84 @@
         mesh.geometry = g;
       }
       if (!kept) return null;
+      // the object's piece: of the pieces left (corners shared: joined), the biggest, weighed by how near it stands to
+      // the middle of the table seen (the pictures look at the object: the table seen spreads round it, whatever else
+      // its edge reaches) -> it, and the pieces within half its width of it, kept
+      const q = size * 1e-6, ids = new Map(), corner = [], parent = [];
+      const root = (i) => {
+        while (parent[i] !== i) i = parent[i] = parent[parent[i]];
+        return i;
+      };
+      for (const mesh of meshes) {
+        const pos = mesh.geometry.getAttribute("position");
+        for (let i = 0; i < pos.count; i++) {
+          a.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+          const key = `${Math.round(a.x / q)},${Math.round(a.y / q)},${Math.round(a.z / q)}`;
+          let id = ids.get(key);
+          if (id === undefined) ids.set(key, (id = parent.length)), parent.push(id);
+          corner.push(id);
+          if (i % 3 === 2) {
+            const r0 = root(corner[corner.length - 3]);
+            parent[root(corner[corner.length - 2])] = r0;
+            parent[root(id)] = r0;
+          }
+        }
+      }
+      const pieces = new Map(); // root -> { area, x, y (its middle on the table), box on the table }
+      let t = 0;
+      for (const mesh of meshes) {
+        const pos = mesh.geometry.getAttribute("position");
+        for (let i = 0; i + 2 < pos.count; i += 3, t++) {
+          a.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+          b.fromBufferAttribute(pos, i + 1).applyMatrix4(mesh.matrixWorld);
+          c.fromBufferAttribute(pos, i + 2).applyMatrix4(mesh.matrixWorld);
+          const ar = n.subVectors(b, a).cross(e.subVectors(c, a)).length() / 2;
+          const x = (t1.dot(a) + t1.dot(b) + t1.dot(c)) / 3, y = (t2.dot(a) + t2.dot(b) + t2.dot(c)) / 3;
+          const r = root(corner[3 * t]);
+          let p = pieces.get(r);
+          if (!p) pieces.set(r, (p = { area: 0, x: 0, y: 0, box: [Infinity, -Infinity, Infinity, -Infinity] }));
+          p.area += ar, p.x += x * ar, p.y += y * ar;
+          for (const v of [a, b, c]) {
+            const vx = t1.dot(v), vy = t2.dot(v);
+            p.box[0] = Math.min(p.box[0], vx), p.box[1] = Math.max(p.box[1], vx), p.box[2] = Math.min(p.box[2], vy), p.box[3] = Math.max(p.box[3], vy);
+          }
+        }
+      }
+      // (the table seen: its middle, and how far it spreads from it)
+      const mx = t1.x * m[0] + t1.y * m[1] + t1.z * m[2], my = t2.x * m[0] + t2.y * m[1] + t2.z * m[2];
+      let s2 = 0;
+      for (let i = 0; i < tris; i++) {
+        if (!onPlane(i, best)) continue;
+        const dx = t1.x * mid[3 * i] + t1.y * mid[3 * i + 1] + t1.z * mid[3 * i + 2] - mx, dy = t2.x * mid[3 * i] + t2.y * mid[3 * i + 1] + t2.z * mid[3 * i + 2] - my;
+        s2 += area[i] * (dx * dx + dy * dy);
+      }
+      const spread2 = W > 0 ? Math.max(s2 / W, 1e-12) : size * size;
+      let main = null;
+      for (const p of pieces.values()) {
+        p.x /= p.area || 1, p.y /= p.area || 1;
+        p.score = p.area * Math.exp(-((p.x - mx) ** 2 + (p.y - my) ** 2) / spread2);
+        if (!main || p.score > main.score) main = p;
+      }
+      const within = 0.5 * Math.hypot(main.box[1] - main.box[0], main.box[3] - main.box[2]);
+      const gap = (p) => Math.hypot(Math.max(0, p.box[0] - main.box[1], main.box[0] - p.box[1]), Math.max(0, p.box[2] - main.box[3], main.box[2] - p.box[3]));
+      const keep = new Set([...pieces].filter(([, p]) => p === main || gap(p) <= within).map(([r]) => r));
+      // (the table reaching past what's kept: else it was the object's own flat top or side)
+      const held = [Infinity, -Infinity, Infinity, -Infinity];
+      for (const [r, p] of pieces) {
+        if (keep.has(r)) held[0] = Math.min(held[0], p.box[0]), held[1] = Math.max(held[1], p.box[1]), held[2] = Math.min(held[2], p.box[2]), held[3] = Math.max(held[3], p.box[3]);
+      }
+      if (!known && spread(reach) < 1.2 * spread(held)) return null;
+      if (keep.size < pieces.size) {
+        t = 0;
+        kept = 0;
+        for (const mesh of meshes) {
+          const g0 = mesh.geometry, h = new Float64Array(g0.getAttribute("position").count);
+          for (let i = 0; i + 2 < h.length; i += 3, t++) h[i] = h[i + 1] = h[i + 2] = keep.has(root(corner[3 * t])) ? 1 : -1;
+          mesh.geometry = clipAbove(g0, h);
+          g0.dispose();
+          kept += mesh.geometry.getAttribute("position").count / 3;
+        }
+      }
       // stood on it (its normal made up): the turn, and each part's own place, put into its points (each part then
       // where the model is: the GLB's sizes exact wherever they're read); its bottom's middle at the origin
       const stand = new T.Matrix4().makeRotationFromQuaternion(new T.Quaternion().setFromUnitVectors(up, new T.Vector3(0, 1, 0)));
@@ -337,7 +431,7 @@
         const r = await global.ModelMvs.build(shots, { onProgress, stopped: () => stopScan });
         // (stood on the table it was filmed on, and that left out, as the computer builder's are)
         onProgress({ stage: "base", progress: 0.99, message: "Leaving out the table it stood on…" });
-        const cut = await cutBase(r.glb, null).catch(() => null);
+        const cut = await cutBase(r.glb, null, r.table).catch(() => null);
         return { ...r, glb: cut || r.glb, note: r.note + (cut ? " The table it stood on was left out." : "") };
       } finally {
         running = null;

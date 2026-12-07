@@ -209,7 +209,47 @@
   }
   async function glb(id) {
     const f = await inFolder();
-    return f ? arrayBuffer(await f.glb(id)) : (await within("readonly", (s) => s.glb.get(id))) || null;
+    const bytes = f ? arrayBuffer(await f.glb(id)) : (await within("readonly", (s) => s.glb.get(id))) || null;
+    const fixed = bytes && solid(bytes);
+    if (fixed) mended.add(id);
+    return fixed || bytes;
+  }
+
+  // A model saved drawn as nothing, every material in it wholly see-through (COLMAP + OpenMVS's, saved before
+  // model-import.js made OpenMVS's "Tr 1.000000" solid, 2026-12-05: "the 3d image on wing was blank") -> its GLB with
+  // them solid, or null when it's fine as it is. (mended(id): whether the GLB read last was one, once; the page that
+  // shows it keeps it so, with a picture of it as it is now)
+  const mended = new Set();
+  function solid(bytes) {
+    try {
+      const dv = new DataView(bytes);
+      if (bytes.byteLength < 20 || dv.getUint32(0, true) !== 0x46546c67 || dv.getUint32(16, true) !== 0x4e4f534a) return null;
+      const jlen = dv.getUint32(12, true);
+      const json = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 20, jlen)));
+      const mats = json.materials || [];
+      const clear = (m) => m.alphaMode === "BLEND" && Array.isArray(m.pbrMetallicRoughness && m.pbrMetallicRoughness.baseColorFactor) && !(m.pbrMetallicRoughness.baseColorFactor[3] > 0.01);
+      if (!mats.length || !mats.every(clear)) return null;
+      for (const m of mats) {
+        m.pbrMetallicRoughness.baseColorFactor[3] = 1;
+        delete m.alphaMode;
+      }
+      const enc = new TextEncoder().encode(JSON.stringify(json));
+      const pad = Math.ceil(enc.length / 4) * 4;
+      const rest = new Uint8Array(bytes, 20 + jlen); // (its other chunk, the binary one, as it was)
+      const out = new Uint8Array(20 + pad + rest.length);
+      const o = new DataView(out.buffer);
+      o.setUint32(0, 0x46546c67, true);
+      o.setUint32(4, 2, true);
+      o.setUint32(8, out.length, true);
+      o.setUint32(12, pad, true);
+      o.setUint32(16, 0x4e4f534a, true);
+      out.fill(0x20, 20, 20 + pad);
+      out.set(enc, 20);
+      out.set(rest, 20 + pad);
+      return out.buffer;
+    } catch {
+      return null;
+    }
   }
 
   async function add({ name, glb: bytes, source = "file", thumb = "", info = {}, metresPerUnit = null }) {
@@ -266,5 +306,5 @@
     return () => listeners.delete(fn);
   }
 
-  global.ModelLibrary = { list, get, glb, add, update, remove, onChange };
+  global.ModelLibrary = { list, get, glb, add, update, remove, onChange, mended: (id) => mended.delete(id) };
 })(typeof window !== "undefined" ? window : self);

@@ -2,7 +2,8 @@
 winsys.py - what Cluster's service needs from Windows itself when it runs on a Windows PC (the user,
 2026-11-22: "this PC joins as a member"), through ctypes and Windows' own commands (no packages): the
 processor's use and name, memory, power (wall or battery), uptime, the fixed drives, the Wi-Fi (netsh),
-a job's priority, and pausing or stopping a job's programs (each with the programs it started).
+a job's priority and share of the processor's threads, and pausing or stopping a job's programs (each with
+the programs it started).
 
 Only used on Windows (os.name == "nt"). The service's modules import it when they run there.
 """
@@ -20,6 +21,7 @@ PRIORITIES = [["low", "Low"], ["belowNormal", "Below normal"], ["normal", "Norma
 CLASSES = {"low": 0x40, "belowNormal": 0x4000, "normal": 0x20, "aboveNormal": 0x8000, "high": 0x80}
 DEFAULT_PRIORITY = "belowNormal"
 
+CREATE_SUSPENDED = 0x00000004
 PROCESS_SET_INFORMATION = 0x0200
 PROCESS_SUSPEND_RESUME = 0x0800
 TH32CS_SNAPPROCESS = 0x2
@@ -60,15 +62,47 @@ if _k32:
     _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     _k32.CloseHandle.argtypes = [wintypes.HANDLE]
     _k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    _k32.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
     _k32.GetTickCount64.restype = ctypes.c_ulonglong
     _k32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
     _ntdll.NtSuspendProcess.argtypes = [wintypes.HANDLE]
     _ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
 
 
-def creationflags(priority):
-    """How the service starts a job's program: no window of its own, at the PC's chosen priority."""
-    return NO_WINDOW | CLASSES.get(priority, CLASSES[DEFAULT_PRIORITY])
+def creationflags(priority, held=False):
+    """How the service starts a job's program: no window of its own, at the PC's chosen priority (held: suspended, for
+    start_held to let go)."""
+    return NO_WINDOW | CLASSES.get(priority, CLASSES[DEFAULT_PRIORITY]) | (CREATE_SUSPENDED if held else 0)
+
+
+def job_cores(n=None):
+    """How many of the processor's threads a job's programs may use: the first five eighths of them (0 to 4 of 8, the
+    same ones as the PC's owner's own long jobs), the rest kept free for the PC's own work (the user, 2026-12-06: "Same 5
+    threads", once a 3D model's build here was found to take more of the processor than it was given, next to their jobs:
+    this PC crashed when the processor was kept at its whole)."""
+    n = n or os.cpu_count() or 1
+    return max(1, n * 5 // 8)
+
+
+def start_held(p):
+    """A job's program started suspended (creationflags(..., held=True)): held to the first job_cores() threads (the
+    programs it starts get the same), then let go, so none of it runs before it's held. Never raises: a program that
+    can't be held runs as it is."""
+    own = None
+    h = getattr(p, "_handle", None)  # (Popen's own handle to it, with every right)
+    if h is None:
+        h = own = _k32.OpenProcess(PROCESS_SET_INFORMATION | PROCESS_SUSPEND_RESUME, False, p.pid)
+    try:
+        n = os.cpu_count() or 1
+        if h and job_cores(n) < n:
+            _k32.SetProcessAffinityMask(int(h), (1 << job_cores(n)) - 1)
+    except (OSError, ValueError, TypeError, ctypes.ArgumentError):
+        pass
+    finally:
+        if h:
+            _ntdll.NtResumeProcess(int(h))
+        if own:
+            _k32.CloseHandle(own)
 
 
 def cpu_times():

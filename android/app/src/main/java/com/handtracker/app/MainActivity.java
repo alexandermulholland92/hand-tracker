@@ -83,6 +83,8 @@ public class MainActivity extends BridgeActivity {
             registerPlugin(BtLinkPlugin.class);
         }
         super.onCreate(savedInstanceState);
+        // (the page's asks for the camera and the microphone, each answered once: MediaPermissionChromeClient)
+        if (getBridge() != null) getBridge().getWebView().setWebChromeClient(new MediaPermissionChromeClient(getBridge()));
         // Tracking and recording shouldn't be cut off by the screen timing out. (Cluster Call: only during a call, its own.)
         if (!call) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // A video asked for (a take's ▶, an alert's notification) plays once it has come.
