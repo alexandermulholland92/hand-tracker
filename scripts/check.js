@@ -1366,7 +1366,7 @@ async function checkSentryModels(js) {
 
 // The plant namer, a beta (plant-namer.js; the user, 2026-11-29: "put it into the app for testing purposes", "Call it beta"):
 // off until More settings' Plant namer (beta) is turned on, then its card; its model and names (sentry-models.js's
-// plants and plantNames, the plant-models-1 release's: downloaded once into the checks' cache, checked, then served
+// plants and plantNames, the plant-models-2 release's: downloaded once into the checks' cache, checked, then served
 // from here as HAND_TRACKER_SENTRY_MODELS_URL) made ready on the page; a photo it was never trained on (CC0, from
 // iNaturalist: Pacific poison oak, fixtures/poison-oak-cc0.jpg, https://www.inaturalist.org/observations/411656777, photo
 // 757334649, no rights reserved) named, its middle and a spot (mirrored); Name it over the camera's picture, a spot
@@ -1573,7 +1573,7 @@ async function checkPlantNamer(js) {
       out.notRunning.ok === false && /isn't running/.test(out.notRunning.message) && out.which.status === 400 && /Which camera/.test(out.which.body.error) &&
       p.hiddenAtFirst && p.panel && p.switched && /%|Not sure/.test(p.said || "") && p.fullStayedShut && p.closed &&
       w.website && w.toggle && w.offAtFirst && w.card && w.state && w.state.state === "ready" && (w.answer || {}).name === "Toxicodendron diversilobum" &&
-      ["/plant-models/plants1.onnx.part1", "/plant-models/plants1.onnx.part2", "/plant-models/plants1.onnx.part3", "/plant-models/plants1.onnx.part4", "/plant-models/plants1-names.json"].every((u) => (w.asked || []).includes(u)),
+      [...MODELS.plants.parts.map((n) => "/plant-models/" + n), "/plant-models/" + MODELS.plantNames.name].every((u) => (w.asked || []).includes(u)),
     JSON.stringify({ ...out, html: undefined }));
 }
 

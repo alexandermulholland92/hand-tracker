@@ -1001,7 +1001,7 @@ async function checkTrackerPages() {
 }
 
 // The plant namer (a beta: plant-namer.js) on a phone: its model and names downloaded by the app's own request (Capacitor's
-// CapacitorHttp, stood in for by fake-capacitor.js from the checks' cache, which this fills from the plant-models-1
+// CapacitorHttp, stood in for by fake-capacitor.js from the checks' cache, which this fills from the plant-models-2
 // release once, checked) and kept in the app's storage; it runs from the APK's bundle (its worker's ONNX Runtime from
 // vendor/); a photo it never trained on (CC0, iNaturalist: Pacific poison oak) named; Name it fills the screen with
 // Back camera in its bar (the fake camera isn't a back one: it says so), names the picture, and closes back to the page.
@@ -1043,8 +1043,8 @@ async function checkPlantNamerPhone(js) {
         req.onupgradeneeded = () => req.result.createObjectStore("files");
         req.onsuccess = () => {
           const tx = req.result.transaction("files", "readwrite");
-          tx.objectStore("files").delete("plants1.onnx");
-          tx.objectStore("files").delete("plants1-names.json");
+          tx.objectStore("files").delete(${JSON.stringify(MODELS.plants.name)});
+          tx.objectStore("files").delete(${JSON.stringify(MODELS.plantNames.name)});
           tx.oncomplete = tx.onerror = () => (req.result.close(), resolve());
         };
         req.onerror = () => resolve();
@@ -1084,8 +1084,8 @@ async function checkPlantNamerPhone(js) {
     out.step = await limit(js("window.__plantStep"), 5000, "the phone's page").catch(() => "(no answer)");
   }
   const a = out.answer || {};
-  check("The plant namer (a beta) on a phone: off at first; its model (in its four parts) and names downloaded by the app's own request and kept; run from the APK's bundle, it names a photo it never trained on (Pacific poison oak); Name it fills the screen with Back camera in its bar, names the picture and closes back to the page",
-    !out.error && out.offAtFirst && out.on && out.state && out.state.state === "ready" && ["plants1-names.json", "plants1.onnx.part1", "plants1.onnx.part2", "plants1.onnx.part3", "plants1.onnx.part4"].every((n) => (out.asked || []).includes(n)) &&
+  check("The plant namer (a beta) on a phone: off at first; its model (in its parts) and names downloaded by the app's own request and kept; run from the APK's bundle, it names a photo it never trained on (Pacific poison oak); Name it fills the screen with Back camera in its bar, names the picture and closes back to the page",
+    !out.error && out.offAtFirst && out.on && out.state && out.state.state === "ready" && [MODELS.plantNames.name, ...MODELS.plants.parts].every((n) => (out.asked || []).includes(n)) &&
       a.level === "species" && a.name === "Toxicodendron diversilobum" && out.full && out.fullScreen && (out.buttons || []).some((b) => /(Back|Front) camera/.test(b)) &&
       /%|Not sure/.test(out.said || "") && out.closed && out.off,
     JSON.stringify(out));

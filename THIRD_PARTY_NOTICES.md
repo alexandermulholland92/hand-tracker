@@ -68,13 +68,13 @@ licence (<https://github.com/pytorch/vision/blob/main/LICENSE>). ONNX Runtime We
 
 ## YOLO11 and iNaturalist's photos (the plant namer, a beta)
 
-The plant namer (`plants1.onnx` and its names, `plants1-names.json`, on this project's
-plant-models-1 release, downloaded with a checksum the first time it's wanted) is YOLO11 nano's
+The plant namer (`plants2.onnx` and its names, `plants2-names.json`, on this project's
+plant-models-2 release, downloaded with a checksum the first time it's wanted) is YOLO11 nano's
 classifier by Ultralytics (`yolo11n-cls.pt`, from its ImageNet weights), under the GNU Affero
 General Public License v3.0 (<https://github.com/ultralytics/ultralytics/blob/main/LICENSE>),
-trained for this app on photos of 4,537 California plants and fungi shared on iNaturalist
+trained for this app on photos of 10,250 western-US plants and fungi shared on iNaturalist
 (<https://www.inaturalist.org>) by their photographers under CC0, CC BY or CC BY-NC: each photo's
-photographer, licence and sighting are listed in `plants1-credits.csv.gz` on the same release. The
+photographer, licence and sighting are listed in `plants2-credits.csv.gz` on the same release. The
 species' scientific and common names, genera and families are iNaturalist's. Neither the photos
 nor the model are part of the apps. ONNX Runtime Web runs it (below).
 

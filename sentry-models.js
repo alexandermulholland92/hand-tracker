@@ -10,9 +10,9 @@
  *     models/kinds.js.
  *   second: the second look (second-look.js): a model of another kind (SSDLite, MobileNetV3) that
  *     finds people and animals in a black-and-white close-up (nightlook8).
- * And the plant namer's (a beta, plant-namer.js), the same way, from the plant-models-1 release, or on the
+ * And the plant namer's (a beta, plant-namer.js), the same way, from the plant-models-2 release, or on the
  * website from its own copy beside the page (site):
- *   plants: the model (plants1, YOLO11n-cls), plantNames: its names (JSON).
+ *   plants: the model (plants2, YOLO11n-cls), plantNames: its names (JSON).
  *
  *   await SentryModels.bytes("finder" | "second" | "plants" | "plantNames")   // its bytes (a Uint8Array), downloaded once
  *   SentryModels.MODELS                             // { finder, second, plants, plantNames: { name, url, size, sha256 } }
@@ -25,17 +25,17 @@
     finder: { name: "animals10.onnx", url: BASE + "animals10.onnx", size: 12932491, sha256: "9a7dcbfbf85c22166a6cac45a578ee261584b4c224f44df10d6f5b36f4f3cc0c" },
     second: { name: "nightlook8.onnx", url: BASE + "nightlook8.onnx", size: 8982877, sha256: "684c1fd20f33c5e542c85e93130b956f4e2d9a0d893d3130fc00218365b3e566" },
   };
-  // The plant namer's (a beta: plant-namer.js), from the plant-models-1 release: plant run 1 (YOLO11n-cls trained for
-  // this app on iNaturalist's open photos of 4,537 California plants and fungi, 2026-11-29) and its names (each
+  // The plant namer's (a beta: plant-namer.js), from the plant-models-2 release: plant run 2 (YOLO11n-cls trained for
+  // this app on iNaturalist's open photos of 10,250 western-US plants and fungi, from run 1's, 2026-12-08) and its names (each
   // kind's, its genus's and family's, how much Bay Area sightings count, and when it answers with each).
-  const PLANT_BASE = "https://github.com/alexandermulholland92/hand-tracker/releases/download/plant-models-1/";
+  const PLANT_BASE = "https://github.com/alexandermulholland92/hand-tracker/releases/download/plant-models-2/";
   // site: the website's own copy, beside its page (scripts/build-web.js --website puts it there). parts: the big one in
   // pieces of partBytes, beside it on the release and the website, which a phone and the website download (a phone's
   // app hands a download to the page as text: 30 MB at once crashed the page; the whole is checked once joined).
-  const PLANT_PARTS = ["plants1.onnx.part1", "plants1.onnx.part2", "plants1.onnx.part3", "plants1.onnx.part4"];
-  MODELS.plants = { name: "plants1.onnx", url: PLANT_BASE + "plants1.onnx", size: 29474090, sha256: "b2200a35ec5501daa47a460a07ce941ca068f91f5f4422adffd939a37af9c9e8", site: "plant-models/plants1.onnx", parts: PLANT_PARTS, partBytes: 8388608 };
-  MODELS.plantNames = { name: "plants1-names.json", url: PLANT_BASE + "plants1-names.json", size: 352340, sha256: "55146b5b3c13448cc8f6175598b31d62d4364659082f8a84c566c7b15b151cd9", site: "plant-models/plants1-names.json" };
-  const OLD = ["yolov8n_coco.onnx", "animals7.onnx", "nightlook5.onnx", "animals8.onnx", "nightlook6.onnx"]; // (sentry-models-1's second look, run 7's: sentry-models-2, run 8's: sentry-models-3)
+  const PLANT_PARTS = [1, 2, 3, 4, 5, 6, 7, 8].map((i) => "plants2.onnx.part" + i);
+  MODELS.plants = { name: "plants2.onnx", url: PLANT_BASE + "plants2.onnx", size: 58844883, sha256: "9ea07a69d50a2a8bf47c47df2db3f0f0199e83ab2d8fc5f77222c15e518e1105", site: "plant-models/plants2.onnx", parts: PLANT_PARTS, partBytes: 8388608 };
+  MODELS.plantNames = { name: "plants2-names.json", url: PLANT_BASE + "plants2-names.json", size: 761067, sha256: "9c3a31382d0c01550ba6ec1ae1e636b95bafe840e2e3198f10a59d3767094e3c", site: "plant-models/plants2-names.json" };
+  const OLD = ["yolov8n_coco.onnx", "animals7.onnx", "nightlook5.onnx", "animals8.onnx", "nightlook6.onnx", "plants1.onnx", "plants1-names.json"]; // (sentry-models-1's second look, run 7's: sentry-models-2, run 8's: sentry-models-3, plant run 1's: plant-models-1)
   const DB = "hand-tracker-models"; // (a phone's IndexedDB: each model, by its name)
 
   // The model whole: its size and SHA-256 as published.

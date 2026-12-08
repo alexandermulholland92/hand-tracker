@@ -23,7 +23,7 @@
 
 (function (global) {
   const LIVE_MS = 1000; // (another look this long after the last one finished)
-  const ABOUT = "A beta, still being tested (plant run 1): 4,537 California plants and fungi; it can be wrong. On photos it hadn't seen, each as common as it is in the Bay Area, its first guess was right about 3 times in 4. It never says whether anything is safe to eat.";
+  const ABOUT = "A beta, still being tested (plant run 2): 10,250 plants and fungi of the western US; it can be wrong. On photos it hadn't seen, each as common as it is in the Bay Area, its first guess was right about 7 times in 10. It never says whether anything is safe to eat.";
 
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const pct = (share) => `${Math.round(Math.max(0, Math.min(1, Number(share) || 0)) * 100)}%`;
