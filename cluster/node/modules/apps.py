@@ -615,8 +615,69 @@ def runner_tick(node):
             start_here(node, a["where"], a.get("names") or [])
         else:
             keep_caps(node)
+            unstick(node)
     elif running:
         stop_here(node, "%s asked it to stop" % home["name"])
+
+
+# Transmission stuck after the Wi-Fi drops (the user, 2026-12-09, pi: "transmission stopped downloading but is
+# still uploading"): pi's Wi-Fi dropped again and again for 15 minutes and, once back, Transmission's trackers
+# still all said "Could not connect to tracker" (all UDP ones), so its downloads found no peers, while the peers
+# already connected to its finished torrents kept taking from it; pi itself reached them fine, and a restart put
+# it right at once. So: when every downloading torrent has had no peer and none of their trackers has answered
+# for STUCK_S, and the internet is there, Transmission is started again (no more than once an hour: a restart
+# asks every tracker and peer at once, which has set pi's router off before; after GIVE_UP restarts that didn't
+# help, it leaves it until something downloads again).
+STUCK_S, CHECK_S, RESTART_GAP_S, GIVE_UP = 20 * 60, 60, 3600, 3
+if os.environ.get("HT_CLUSTER_SIM_FAST"):
+    STUCK_S, CHECK_S, RESTART_GAP_S = 6, 1, 20
+_stuck = {"since": None, "checked": 0, "restarted": None, "tries": 0}
+
+
+def internet_up():
+    for host in ("1.1.1.1", "8.8.8.8"):
+        try:
+            socket.create_connection((host, 443), 5).close()
+            return True
+        except OSError:
+            pass
+    return False
+
+
+def stuck_now(torrents):
+    """Whether these torrents (Transmission's torrent-get: status, peersConnected, rateDownload, trackerStats) look
+    cut off: some are downloading, none has a peer or gets anything, and not one of their trackers' last asks went
+    through (a torrent nobody shares still gets its trackers' answer: no peers)."""
+    down = [t for t in torrents if t.get("status") == 4]
+    if not down or any(t.get("peersConnected") or t.get("rateDownload") for t in down):
+        return False
+    asked = [s for t in down for s in t.get("trackerStats") or [] if s.get("lastAnnounceTime")]
+    return bool(asked) and not any(s.get("lastAnnounceSucceeded") for s in asked)
+
+
+def unstick(node, now=None, read=None, online=None):
+    now = time.time() if now is None else now
+    if now - _stuck["checked"] < CHECK_S or _run["starting"]:
+        return
+    _stuck["checked"] = now
+    try:
+        torrents = (read or (lambda: rpc("127.0.0.1", tr_port(node), "torrent-get", {"fields": ["status", "peersConnected", "rateDownload", "trackerStats"]}, timeout=10).get("torrents") or []))()
+    except (RuntimeError, OSError, ValueError):
+        return
+    if not stuck_now(torrents):
+        if any(t.get("rateDownload") for t in torrents):
+            _stuck["tries"] = 0  # (downloading again: a later stick gets its restarts again)
+        _stuck["since"] = None
+        return
+    if _stuck["since"] is None:
+        _stuck["since"] = now
+    if now - _stuck["since"] < STUCK_S or _stuck["restarted"] is not None and now - _stuck["restarted"] < RESTART_GAP_S or _stuck["tries"] >= GIVE_UP:
+        return
+    if not (online or internet_up)():
+        return  # (the internet itself is away: nothing a restart mends)
+    _stuck.update(restarted=now, tries=_stuck["tries"] + 1, since=None)
+    node.event("apps", "Transmission's downloads had no peers and its trackers didn't answer for %d minutes though the internet was there: started again." % (STUCK_S // 60))
+    start_here(node, _run["where"] or "local", _run["names"] or [])
 
 
 def kept(node, where, names):
