@@ -43,6 +43,13 @@ jobs:
       - name: COLMAP
         run: |
           curl -sSfL "https://github.com/colmap/colmap/archive/refs/tags/$COLMAP_VERSION.tar.gz" | tar xz
+          # (OpenGL and GLEW are looked for even without its windows: only with OpenGL on, as for the phones)
+          deps="colmap-$COLMAP_VERSION/cmake/FindDependencies.cmake"
+          sed -i 's/^\( *\)find_package(OpenGL \${COLMAP_FIND_TYPE})/\1if(OPENGL_ENABLED)\n\1find_package(OpenGL ${COLMAP_FIND_TYPE})\n\1endif()/' "$deps"
+          sed -i 's/^\( *\)find_package(Glew \${COLMAP_FIND_TYPE})/\1if(OPENGL_ENABLED)\n\1find_package(Glew ${COLMAP_FIND_TYPE})\n\1endif()/' "$deps"
+          grep -n -B1 -A1 "find_package(OpenGL\|find_package(Glew" "$deps"
+          # (assert() used without its header, as the phones' build found: brought in outright)
+          sed -i '1i #include <cassert>' "colmap-$COLMAP_VERSION/src/colmap/sfm/observation_manager.cc"
           cmake -S "colmap-$COLMAP_VERSION" -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/colmap \
             -DGUI_ENABLED=OFF -DOPENGL_ENABLED=OFF -DCUDA_ENABLED=OFF -DCGAL_ENABLED=OFF -DTESTS_ENABLED=OFF \
             -DIPO_ENABLED=OFF -DCCACHE_ENABLED=OFF -DUNINSTALL_ENABLED=OFF -DOPENMP_ENABLED=ON
