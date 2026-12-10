@@ -58,7 +58,7 @@ jobs:
       - name: Its libraries beside it
         run: |
           set -e
-          out="colmap-$COLMAP_VERSION"
+          out="colmap-$COLMAP_VERSION-linux" # (not the source's own folder name)
           rm -rf "$out" && mkdir -p "$out/lib"
           cp "$(find build -type f -name colmap -perm -u+x | head -1)" "$out/colmap"
           strip "$out/colmap"
