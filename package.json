@@ -99,6 +99,7 @@
       "3d-models.html",
       "favicon.png",
       "apple-touch-icon.png",
+      "build/icon.png",
       "*.js",
       "*.css",
       "!scripts/**",

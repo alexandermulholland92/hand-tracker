@@ -537,6 +537,11 @@ app.whenReady().then(async () => {
     const pages = [...mainSource.matchAll(/^\s+\w+: \{ name: "[^"]+", page: "([^"]+)"/gm)].map((m) => m[1]);
     check("Each computer app's page is packaged with it (Cluster Call's too)", pages.includes("cluster-call.html") && pages.every((p) => packaged.includes(p)),
       pages.filter((p) => !packaged.includes(p)));
+    // ...and the tray icon's picture (build/icon.png): it wasn't packaged, so every built app's tray icon was blank (the
+    // user, 2026-12-10: "its dashboard tray icon is blank"; here, run from the folder, the picture was always there)
+    const trayPicture = mainSource.match(/createFromPath\(path\.join\(APP_ROOT, "([^"]+)", "([^"]+)"\)\);\s*clusterCall\.tray = new Tray/);
+    check("The tray icon's picture is packaged with the apps, and it isn't blank", !!trayPicture && packaged.includes(`${trayPicture[1]}/${trayPicture[2]}`) &&
+      !require("electron").nativeImage.createFromPath(path.join(ROOT, trayPicture[1], trayPicture[2])).isEmpty(), trayPicture && trayPicture.slice(1));
 
     // Android lets the phone app send its signals at all: plain HTTP, which it refuses unless the app says so (this
     // computer's Java has no such rule, so the run below can't show it: every signal from a real phone was refused,
