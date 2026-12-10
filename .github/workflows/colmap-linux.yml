@@ -11,7 +11,7 @@ name: COLMAP for Linux
 on:
   push:
     branches: [colmap-linux]
-    paths: [".github/workflows/colmap-linux.yml", ".github/colmap-linux-check.js"]
+    paths: [".github/workflows/colmap-linux.yml", ".github/colmap-linux-check.js", "electron/photogrammetry.js"]
   workflow_dispatch:
 
 permissions:
