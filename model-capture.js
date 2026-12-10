@@ -320,7 +320,7 @@
     const recent = [];
     for (const d of frames) {
       if (depthList.length < MAX_DEPTH) {
-        depthList.push({ w: d.w, h: d.h, fx: d.fx, fy: d.fy, cx: d.cx, cy: d.cy, u: d.u, depth: d.depth, colour: d.colour, pose: d.pose || null });
+        depthList.push({ w: d.w, h: d.h, fx: d.fx, fy: d.fy, cx: d.cx, cy: d.cy, u: d.u, depth: d.depth, colour: d.colour, colourW: d.colourW || 0, colourH: d.colourH || 0, pose: d.pose || null });
         if (onDepth) onDepth(depthList.length, MAX_DEPTH);
       }
       if (!d.colour || list.length >= MAX_SHOTS) continue;
@@ -356,7 +356,7 @@
       at += head.depthBytes;
       const colour = head.colourBytes ? new Blob([b.slice(at, at + head.colourBytes)], { type: "image/jpeg" }) : null;
       at += head.colourBytes;
-      frames.push({ w: head.w, h: head.h, fx: head.fx, fy: head.fy, cx: head.cx, cy: head.cy, u: head.u, pose: head.pose || null, depth, colour });
+      frames.push({ w: head.w, h: head.h, fx: head.fx, fy: head.fy, cx: head.cx, cy: head.cy, u: head.u, pose: head.pose || null, depth, colour, colourW: head.colourW || 0, colourH: head.colourH || 0 });
     }
     return frames;
   }

@@ -26,6 +26,7 @@
   const FINE_DEPTHS = 64, FINE_VOXELS = 160; // the object looked at again: planes swept over its box's depths, voxels across it ...
   const FINE_WIDEST = 1600, FINE_AREA = 600 * 600, FINE_SIDE = 900; // ... in the pictures at their own size (at most this wide), where it shows in
   // most of them at most this many pixels (else smaller), and in none wider or higher than this
+  const NEAR_IN_TIME = 12;  // pictures placed by a device's tracking compared only with those this many before or after them
   const BEST_VIEWS = 6;     // its surface coloured from the pictures that see each point of it best: this many
 
   function ready() {
@@ -397,22 +398,26 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     return g.getImageData(0, 0, w, h).data;
   }
 
-  async function build(shots, { onProgress = () => {}, stopped = () => false } = {}) {
+  // placed: the pictures' cameras when they're known already (a phone's depth scan: its AR tracking placed each of its
+  // pictures, in metres): { camera: { focal, cx, cy } (COLMAP's), images: [{ registered, R, t }] (one per shot), points:
+  // [{ xyz }] (some of what they see: their depths' range), source, by (what placed them, for the note) }: COLMAP not
+  // run, and the model at its real size
+  async function build(shots, { onProgress = () => {}, stopped = () => false, placed = null } = {}) {
     const why = ready();
     if (why) throw new Error(`The browser builder can't run here: ${why}.`);
     if (!shots || shots.length < 8) throw new Error("A model needs pictures first: 30 or more, all round the object.");
     const halt = () => {
       if (stopped()) throw new Error("Stopped.");
     };
-    const rec = await cameras(shots, onProgress, stopped);
+    const rec = placed || (await cameras(shots, onProgress, stopped));
     halt();
-    const placed = rec.images.map((im, i) => ({ i, im })).filter((x) => x.im.registered);
-    if (placed.length < 6) throw new Error(`Only ${placed.length} of the ${shots.length} pictures could be placed: film slowly all the way round, with the object filling the middle of the picture.`);
+    const placedViews = rec.images.map((im, i) => ({ i, im })).filter((x) => x.im.registered);
+    if (placedViews.length < 6) throw new Error(`Only ${placedViews.length} of the ${shots.length} pictures could be placed: film slowly all the way round, with the object filling the middle of the picture.`);
     // Each placed picture at its working size; the scene made a standard size (its cameras about half a unit from
     // the middle they look at: model-scan.js's near and far limits suit that)
     onProgress({ stage: "decode", progress: 0.45, message: "Getting the pictures ready…" });
     const views = [];
-    for (const { i, im } of placed) {
+    for (const { i, im } of placedViews) {
       const img = await decode(shots[i].blob, WORK_WIDEST);
       views.push({ shot: i, img, grey: img.grey, R: Array.from(im.R), t: Array.from(im.t) });
     }
@@ -446,7 +451,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     for (const v of views) {
       const d = fwdOf(v);
       const near = views.map((o, j) => ({ j, ang: (Math.acos(Math.max(-1, Math.min(1, d[0] * o.R[6] + d[1] * o.R[7] + d[2] * o.R[8]))) * 180) / Math.PI }))
-        .filter((o) => o.j !== views.indexOf(v) && o.ang >= 5 && o.ang <= 40).sort((x, y) => Math.abs(x.ang - 15) - Math.abs(y.ang - 15)).map((o) => o.j);
+        // (placed by a device's tracking: only pictures taken soon before or after it, whose places it knows against
+        // each other well; over a longer while its tracking drifts)
+        .filter((o) => o.j !== views.indexOf(v) && o.ang >= 5 && o.ang <= 40 && (!placed || Math.abs(views[o.j].shot - v.shot) <= NEAR_IN_TIME)).sort((x, y) => Math.abs(x.ang - 15) - Math.abs(y.ang - 15)).map((o) => o.j);
       v.neighbours = near.slice(0, NEIGHBOURS);
       v.checkers = near.slice(0, CHECKERS); // (whose depths should agree with its own: agreeing())
       const zs = [];
@@ -632,12 +639,157 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     object.geometry.dispose();
     object.material.dispose();
     // (table: its plane, the model's y = 0, when it was found: the table's cut there, model-build.js)
-    return { glb, source: "colmap-wasm", metresPerUnit: null, upright: true, table: table ? { n: [0, 1, 0], d: 0 } : null,
-      note: `${placed.length} of ${shots.length} pictures placed, ${used} with their depth found, in this browser.${fine ? " The object was looked at again more finely." : ""}` };
+    return { glb, source: placed ? placed.source || "posed" : "colmap-wasm", metresPerUnit: placed ? 1 / k : null, upright: true, table: table ? { n: [0, 1, 0], d: 0 } : null,
+      note: `${placedViews.length} of ${shots.length} pictures placed${placed ? ` by ${placed.by || "the device"}` : ""}, ${used} with their depth found, in this browser.${fine ? " The object was looked at again more finely." : ""}` };
+  }
+
+  // ----- Pictures whose cameras are already known -----
+  // (the user, 2026-12-10: the marker mat's models "still produce blobs", carved only where the paper shows, so a hollow
+  // or a top filmed from above can't be; and the phone's depth scan "keeps coming out flat and unrecognizable", ARCore's
+  // depth, a coarse guess from the phone's moves, having a small object flat on its table. Their pictures' cameras are
+  // known already, by the mat's markers or the phone's own tracking: their pictures matched as above, only where the
+  // object is.)
+  //   placed: { camera: { focal, cx, cy } (COLMAP's: in the shots' own pixels, their centres at +0.5), images: [{ shot (its
+  //     index in shots), R, t }] (x_camera = R X + t, X in the world's units: metres) }, all of one size of picture
+  //   box: { lo, hi } (the world's axes): where the object is; each picture's depths looked for there only
+  //   grid: { o, voxel, N } (the world's): the volume fused (its voxels as model-scan.js's, x fastest); else a cube round
+  //     the box, FINE_VOXELS across
+  // -> null when too few pictures see the box, else { field: { tsdf, weight } (the volume's, as grid's), used (pictures
+  //    whose depths were found), mesh() -> { pos, nor, col, idx } in the world (coloured from the pictures), or null }
+  async function fusePosed(shots, placed, { box, grid = null, onProgress = () => {}, stopped = () => false, from = 0, to = 1 } = {}) {
+    const why = ready();
+    if (why) throw new Error(`Matching the pictures can't run here: ${why}.`);
+    const halt = () => {
+      if (stopped()) throw new Error("Stopped.");
+    };
+    const C0 = placed.camera;
+    if (!placed.images.length) return null;
+    let ow = shots[placed.images[0].shot].width, oh = shots[placed.images[0].shot].height;
+    if (!(ow > 0 && oh > 0)) {
+      const bmp = await createImageBitmap(shots[placed.images[0].shot].blob);
+      (ow = bmp.width), (oh = bmp.height);
+      if (bmp.close) bmp.close();
+    }
+    // (scaled as build's: the cameras about half a unit from the box's middle)
+    const look = [0, 1, 2].map((a) => (box.lo[a] + box.hi[a]) / 2);
+    const centreW = (im) => [0, 1, 2].map((a) => -(im.R[a] * im.t[0] + im.R[3 + a] * im.t[1] + im.R[6 + a] * im.t[2]));
+    const dist = placed.images.map((im) => Math.hypot(...centreW(im).map((x, a) => x - look[a]))).sort((x, y) => x - y);
+    const k = 0.5 / (dist[dist.length >> 1] || 1);
+    const views = placed.images.map((im) => {
+      const R = Array.from(im.R).map(Number);
+      const Rl = [0, 1, 2].map((a) => R[3 * a] * look[0] + R[3 * a + 1] * look[1] + R[3 * a + 2] * look[2]);
+      return { shot: im.shot, R, t: im.t.map((x, a) => k * (Number(x) + Rl[a])) };
+    });
+    for (const [i, v] of views.entries()) {
+      const near = views.map((o, j) => ({ j, ang: (Math.acos(Math.max(-1, Math.min(1, v.R[6] * o.R[6] + v.R[7] * o.R[7] + v.R[8] * o.R[8]))) * 180) / Math.PI }))
+        .filter((o) => o.j !== i && o.ang >= 5 && o.ang <= 40).sort((x, y) => Math.abs(x.ang - 15) - Math.abs(y.ang - 15)).map((o) => o.j);
+      v.neighbours = near.slice(0, NEIGHBOURS);
+      v.checkers = near.slice(0, CHECKERS);
+    }
+    // where the box shows in each picture (its own pixels) and its depths there, as build's finer look
+    const corners = [];
+    for (const a of [box.lo[0], box.hi[0]]) for (const b of [box.lo[1], box.hi[1]]) for (const c of [box.lo[2], box.hi[2]]) corners.push([a, b, c].map((x, i) => k * (x - look[i])));
+    const seen = views.map((v) => {
+      let zl = Infinity, zh = -Infinity, ul = Infinity, uh = -Infinity, wl = Infinity, wh = -Infinity;
+      for (const X of corners) {
+        const x = v.R[0] * X[0] + v.R[1] * X[1] + v.R[2] * X[2] + v.t[0], y = v.R[3] * X[0] + v.R[4] * X[1] + v.R[5] * X[2] + v.t[1], z = v.R[6] * X[0] + v.R[7] * X[1] + v.R[8] * X[2] + v.t[2];
+        zl = Math.min(zl, z), zh = Math.max(zh, z);
+        if (z > 0) {
+          const u = (C0.focal * x) / z + C0.cx, w = (C0.focal * y) / z + C0.cy;
+          ul = Math.min(ul, u), uh = Math.max(uh, u), wl = Math.min(wl, w), wh = Math.max(wh, w);
+        }
+      }
+      return zl > 0.05 && uh > 0 && wh > 0 && ul < ow && wl < oh ? { near: 0.97 * zl, far: 1.03 * zh, r: [Math.max(0, ul), Math.max(0, wl), Math.min(ow, uh), Math.min(oh, wh)] } : null;
+    });
+    const areas = seen.filter(Boolean).map((s) => (s.r[2] - s.r[0]) * (s.r[3] - s.r[1])).sort((a, b) => a - b);
+    let kf = Math.min(1, FINE_WIDEST / Math.max(ow, oh));
+    const a90 = areas.length ? areas[Math.floor(0.9 * (areas.length - 1))] : 0;
+    if (a90 * kf * kf > FINE_AREA) kf = Math.sqrt(FINE_AREA / a90);
+    const camF = { f: C0.focal * kf, cx: C0.cx * kf - 0.5, cy: C0.cy * kf - 0.5 };
+    const Wf = Math.round(ow * kf), Hf = Math.round(oh * kf), steps = [];
+    for (const [i, v] of views.entries()) {
+      const s = seen[i];
+      v.crop = null;
+      v.near = v.far = 0;
+      if (!s) continue;
+      let x0 = Math.floor(s.r[0] * kf) - 8, y0 = Math.floor(s.r[1] * kf) - 8, x1 = Math.ceil(s.r[2] * kf) + 9, y1 = Math.ceil(s.r[3] * kf) + 9;
+      if (x1 - x0 > FINE_SIDE) x0 = Math.round((x0 + x1 - FINE_SIDE) / 2), x1 = x0 + FINE_SIDE;
+      if (y1 - y0 > FINE_SIDE) y0 = Math.round((y0 + y1 - FINE_SIDE) / 2), y1 = y0 + FINE_SIDE;
+      x0 = Math.max(0, x0), y0 = Math.max(0, y0), x1 = Math.min(Wf, x1), y1 = Math.min(Hf, y1);
+      if (x1 - x0 < 32 || y1 - y0 < 32) continue;
+      v.crop = { ox: x0, oy: y0, w: x1 - x0, h: y1 - y0, data: null };
+      v.rect = [5, 5, v.crop.w - 5, v.crop.h - 5];
+      v.near = s.near, v.far = s.far;
+      steps.push((s.far - s.near) / FINE_DEPTHS);
+    }
+    if (views.filter((v) => v.crop).length < 6) return null;
+    const canvas = document.createElement("canvas"), g2 = canvas.getContext("2d", { willReadFrequently: true });
+    const cropOf = async (v) => {
+      const bmp = await createImageBitmap(shots[v.shot].blob);
+      canvas.width = v.crop.w;
+      canvas.height = v.crop.h;
+      g2.imageSmoothingQuality = "high";
+      g2.drawImage(bmp, v.crop.ox / kf, v.crop.oy / kf, v.crop.w / kf, v.crop.h / kf, 0, 0, v.crop.w, v.crop.h);
+      if (bmp.close) bmp.close();
+      return g2.getImageData(0, 0, v.crop.w, v.crop.h).data;
+    };
+    const span = to - from;
+    for (const [i, v] of views.entries()) {
+      if (!v.crop) continue;
+      halt();
+      const rgba = await cropOf(v), grey = new Uint8Array(v.crop.w * v.crop.h);
+      for (let j = 0; j < grey.length; j++) grey[j] = Math.round(0.299 * rgba[4 * j] + 0.587 * rgba[4 * j + 1] + 0.114 * rgba[4 * j + 2]);
+      v.crop.data = grey;
+      if (i % 10 === 9) onProgress({ stage: "decode", progress: from + 0.1 * span * ((i + 1) / views.length), message: `Getting the pictures ready to match: ${i + 1} of ${views.length}` });
+    }
+    const maps = await depthMaps(views, camF, { onProgress, stopped, step: 1, depths: FINE_DEPTHS, cropped: true, from: from + 0.1 * span, to: from + 0.85 * span, words: "Matching the pictures where the object is" });
+    halt();
+    agreeing(maps, views, camF, { step: 1, cropped: true, depths: FINE_DEPTHS });
+    onProgress({ stage: "fuse", progress: from + 0.85 * span, message: "Fusing the matched depths…" });
+    await pause();
+    const parts = global.ModelScan.parts;
+    let V;
+    if (grid) {
+      const Lw = grid.N * grid.voxel;
+      V = parts.volume(grid.o.map((x, a) => k * (x + Lw / 2 - look[a])), k * Lw, grid.N);
+    } else {
+      V = parts.volume([0, 0, 0], k * Math.max(...[0, 1, 2].map((a) => box.hi[a] - box.lo[a])), FINE_VOXELS);
+    }
+    steps.sort((a, b) => a - b);
+    V.trunc = Math.max(V.trunc, 1.5 * (steps[steps.length >> 1] || 0));
+    const poseOf = (v) => {
+      const Rt = [v.R[0], v.R[3], v.R[6], v.R[1], v.R[4], v.R[7], v.R[2], v.R[5], v.R[8]];
+      return { R: Rt, t: [0, 1, 2].map((a) => -(Rt[3 * a] * v.t[0] + Rt[3 * a + 1] * v.t[1] + Rt[3 * a + 2] * v.t[2])) };
+    };
+    let used = 0;
+    for (const [r, v] of views.entries()) {
+      const m = maps[r];
+      if (!m) continue;
+      const keep = new Uint8Array(m.w * m.h), z = new Float32Array(m.w * m.h);
+      for (let i = 0; i < z.length; i++) if (m.depth[i] > 0 && m.cost[i] < GOOD) (z[i] = m.depth[i]), (keep[i] = 1);
+      parts.integrate(V, { w: m.w, h: m.h, fx: camF.f, fy: camF.f, cx: camF.cx - v.crop.ox, cy: camF.cy - v.crop.oy, z, rgb: null }, poseOf(v), keep);
+      used++;
+      if (r % 4 === 3) await pause();
+      halt();
+    }
+    for (const v of views) if (v.crop) v.crop.data = null; // (the grey crops: not needed again)
+    const centres = views.map((v) => poseOf(v).t);
+    return {
+      field: { tsdf: V.tsdf, weight: V.weight },
+      used,
+      async mesh() {
+        const m = facingCameras(parts.bigPieces(parts.surfaceNets(V)), centres);
+        if (!m.idx.length) return null;
+        const f = { o: [0, 0, 0], e1: [1, 0, 0], n: [0, 1, 0], e2: [0, 0, 1] };
+        await colourFromViews(m, views, camF, f, V.voxel, cropOf, (done) => onProgress({ stage: "colour", progress: to, message: `Colouring it from the pictures that see it best: ${Math.round(100 * done)}%` }), halt);
+        for (let i = 0; i < m.pos.length; i += 3) for (let a = 0; a < 3; a++) m.pos[i + a] = m.pos[i + a] / k + look[a];
+        return m;
+      },
+    };
   }
 
   const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-  const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const cross3 =(a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const unit3 = (a) => {
     const l = Math.hypot(a[0], a[1], a[2]) || 1;
     return [a[0] / l, a[1] / l, a[2] / l];
@@ -919,5 +1071,5 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     return [0, 1, 2].map((r) => inv[3 * r] * b[0] + inv[3 * r + 1] * b[1] + inv[3 * r + 2] * b[2]);
   }
 
-  global.ModelMvs = { ready, slow, build };
+  global.ModelMvs = { ready, slow, build, fusePosed };
 })(window);

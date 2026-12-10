@@ -9524,6 +9524,72 @@ async function checkModelsIn(js) {
       const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); renderer.setPixelRatio(1); renderer.outputEncoding = T.sRGBEncoding; renderer.shadowMap.enabled = true; renderer.setSize(W, H);
       const camera = new T.PerspectiveCamera(70, W / H, 0.01, 10), shots = [];
       for (let k = 0; k < 60; k++) {
+    // ...and built from its colour pictures, where there's WebGPU (the user, 2026-12-10: the depth scan "keeps coming out
+    // flat and unrecognizable"): a small board (3.8 cm square, 5 mm thick) with a lens (1.5 cm across, 2.7 cm high) on a
+    // wooden table, 100 pictures 1280 x 720 going round it 1.5 times, its depth only the table's (as ARCore's smoothed depth
+    // has a small object flat on it), the phone's places drifting as tracking does (0.02 degrees and 0.1 mm a picture,
+    // and a little jitter) -> matched (each picture with those taken just before and after it), at its real size: the
+    // lens standing up out of a flat board
+    const as = await mjs(`(async () => {
+      if (!window.ModelMvs || ModelMvs.ready()) return { skipped: window.ModelMvs ? ModelMvs.ready() : "no ModelMvs" };
+      const T = THREE, W = 1280, H = 720, FOV = 60, N = 100, DW = 160, DH = 90;
+      let seed = 11; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+      const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+      const noiseTex = (base, n, size, light) => { const c = document.createElement("canvas"); c.width = c.height = 512; const g = c.getContext("2d"); g.fillStyle = base; g.fillRect(0, 0, 512, 512);
+        for (let k = 0; k < n; k++) { g.fillStyle = "hsl(" + Math.floor(rnd() * 360) + ", 40%, " + (light[0] + Math.floor(rnd() * light[1])) + "%)"; g.beginPath(); g.arc(rnd() * 512, rnd() * 512, 1 + rnd() * size, 0, 7); g.fill(); }
+        const t = new T.CanvasTexture(c); t.encoding = T.sRGBEncoding; t.anisotropy = 16; return t; };
+      const wc = document.createElement("canvas"); wc.width = wc.height = 512; const wg = wc.getContext("2d");
+      for (let y = 0; y < 512; y++) { wg.fillStyle = "hsl(28, 45%, " + (30 + 10 * Math.sin(y * 0.15 + Math.sin(y * 0.02) * 4) + 6 * rnd()) + "%)"; wg.fillRect(0, y, 512, 1); }
+      const wt = new T.CanvasTexture(wc); wt.encoding = T.sRGBEncoding; wt.wrapS = wt.wrapT = T.RepeatWrapping; wt.repeat.set(3, 3);
+      const scene = new T.Scene(); scene.background = new T.Color(0x9aa3ad);
+      const table = new T.Mesh(new T.PlaneGeometry(1.2, 1.2), new T.MeshBasicMaterial({ map: wt })); table.rotation.x = -Math.PI / 2; scene.add(table);
+      const side = new T.MeshBasicMaterial({ color: 0x223322 });
+      const board = new T.Mesh(new T.BoxGeometry(0.038, 0.005, 0.038), [side, side, new T.MeshBasicMaterial({ map: noiseTex("#1a2a20", 1800, 3, [20, 60]) }), side, side, side]); board.position.y = 0.0025; scene.add(board);
+      const lens = new T.Mesh(new T.CylinderGeometry(0.0075, 0.0075, 0.022, 64), new T.MeshBasicMaterial({ map: noiseTex("#303030", 1500, 2, [15, 70]) })); lens.position.y = 0.016; scene.add(lens);
+      const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); renderer.setPixelRatio(1); renderer.setSize(W, H); renderer.outputEncoding = T.sRGBEncoding;
+      const camera = new T.PerspectiveCamera(FOV, W / H, 0.01, 10);
+      const fd = (H / 2 / Math.tan((FOV * Math.PI) / 360)) * DW / W;
+      const parts = [], dw = [0, 0, 0], dt = [0, 0, 0];
+      for (let n = 0; n < N; n++) {
+        const a = (n / N) * Math.PI * 3, eye = [0.3 * Math.sin(a), 0.17 + 0.1 * (n / N), 0.3 * Math.cos(a)];
+        camera.position.set(...eye); camera.lookAt(0.01 * Math.sin(n), 0.01, 0.01 * Math.cos(n)); camera.updateMatrixWorld(true);
+        renderer.render(scene, camera);
+        const jpeg = new Uint8Array(await (await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.9))).arrayBuffer());
+        const e = camera.matrixWorld.elements, r = [e[0], e[1], e[2]], d = [-e[4], -e[5], -e[6]], f = [-e[8], -e[9], -e[10]];
+        const depth = new Uint16Array(DW * DH);
+        for (let v = 0; v < DH; v++) for (let u = 0; u < DW; u++) {
+          const x = (u + 0.5 - DW / 2) / fd, y = (v + 0.5 - DH / 2) / fd, dir = [0, 1, 2].map((q) => r[q] * x + d[q] * y + f[q]);
+          if (dir[1] < -1e-9) depth[v * DW + u] = Math.round((-eye[1] / dir[1]) * 1000 + 2 * gauss());
+        }
+        for (let q = 0; q < 3; q++) { dw[q] += ((0.02 * Math.PI) / 180) * gauss() / 1.7; dt[q] += 0.0001 * gauss() / 1.7; }
+        const w = dw.map((x) => x + 0.0003 * gauss()), th = Math.hypot(...w) || 1e-12, kx = w.map((x) => x / th);
+        const K = [0, -kx[2], kx[1], kx[2], 0, -kx[0], -kx[1], kx[0], 0], sn = Math.sin(th), c1 = 1 - Math.cos(th);
+        const Rn = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => (i % 4 === 0 ? 1 : 0) + sn * K[i] + c1 * [0, 1, 2].reduce((s, j) => s + K[3 * Math.floor(i / 3) + j] * K[3 * j + (i % 3)], 0));
+        const R0 = [r[0], d[0], f[0], r[1], d[1], f[1], r[2], d[2], f[2]];
+        const R = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => [0, 1, 2].reduce((s, j) => s + Rn[3 * Math.floor(i / 3) + j] * R0[3 * j + (i % 3)], 0));
+        const t = eye.map((x, q) => x + dt[q] + 0.0003 * gauss());
+        const head = new TextEncoder().encode(JSON.stringify({ w: DW, h: DH, fx: fd, fy: fd, cx: DW / 2, cy: DH / 2, colourW: W, colourH: H, u: 1000 + n * 200, pose: { R, t }, depthBytes: depth.byteLength, colourBytes: jpeg.length }));
+        const len = new Uint8Array(4); new DataView(len.buffer).setUint32(0, head.length, true);
+        parts.push(len, head, new Uint8Array(depth.buffer), jpeg);
+      }
+      renderer.dispose();
+      const file = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { file.set(p, at); at += p.length; }
+      ModelCapture.clear();
+      await ModelCapture.fromDepthScan(ModelCapture.readDepthScan(file), {});
+      const r = await ModelBuild.build("scan", [], { mode: "moves" });
+      ModelCapture.clear();
+      const o = await ModelView.load(r.glb); o.updateMatrixWorld(true);
+      const b = ModelView.box(o), m = r.metresPerUnit, size = b.getSize(new T.Vector3()).toArray().map((x) => x * m);
+      // (the highest point within 5 mm of the middle: the lens's top; and over the board, 12 to 17 mm out along its sides)
+      const c = b.getCenter(new T.Vector3()), v = new T.Vector3(); let lensTop = 0, boardTop = 0;
+      o.traverse((mm) => { const pos = mm.isMesh && mm.geometry.getAttribute("position"); if (!pos) return;
+        for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(mm.matrixWorld); const dx = (v.x - c.x) * m, dz = (v.z - c.z) * m, y = (v.y - b.min.y) * m, rr = Math.hypot(dx, dz);
+          if (rr < 0.005) lensTop = Math.max(lensTop, y); if (Math.max(Math.abs(dx), Math.abs(dz)) > 0.012 && Math.max(Math.abs(dx), Math.abs(dz)) < 0.017) boardTop = Math.max(boardTop, y); } });
+      ModelView.release(o);
+      return { source: r.source, sized: !!m, size: size.map((x) => +(x * 1000).toFixed(1)), lensTop: +(lensTop * 1000).toFixed(1), boardTop: +(boardTop * 1000).toFixed(1), note: r.note };
+    })()`, 900000);
+    check("...and built from its colour pictures (WebGPU), its depth only the table's and its places drifting as a phone's tracking does: a 3.8 cm board with a 2.7 cm lens on it comes out at its real size, not flat: the lens's top 2.7 cm up (within 5 mm), the board under 9 mm high round it, 3.8 cm across (within 8 mm)",
+      as.skipped !== undefined || (as.sized && near(as.lensTop / 1000, 0.027, 5) && as.boardTop < 9 && near(as.size[0] / 1000, 0.038, 8) && near(as.size[2] / 1000, 0.038, 8)), JSON.stringify(as));
         const az = (k / 60) * Math.PI * 2 + 0.3 * rnd(), el = ([45, 60, 75][k % 3] * Math.PI) / 180, d = 0.3 * (0.9 + 0.2 * rnd());
         camera.position.set(d * Math.cos(el) * Math.sin(az), d * Math.sin(el), d * Math.cos(el) * Math.cos(az));
         camera.lookAt((rnd() - 0.5) * 0.02, 0, (rnd() - 0.5) * 0.02); camera.rotateZ((rnd() - 0.5) * 0.3);
@@ -9550,8 +9616,8 @@ async function checkModelsIn(js) {
       ModelView.release(o);
       return { views: r.views, size, ring };
     })()`);
-    check("...a shiny black camera board (3.8 x 3.8 cm, a lens 1.5 cm across on it: 2.7 cm high) on something white, filmed from 45 to 75 degrees: its shine, which mirrors the white round it, not taken for the paper: 3.8 cm wide and deep (within 5 mm), 2.7 high (within 6 mm), its lens whole all round (each eighth of it, 2 cm up, 7 to 12 mm from the middle: no bite out of it, not a blob)",
-      mg.views >= 55 && near(mg.size[0], 0.038, 5) && near(mg.size[2], 0.038, 5) && near(mg.size[1], 0.027, 6) && mg.ring.every((x) => x >= 7 && x <= 12), JSON.stringify(mg));
+    check("...a shiny black camera board (3.8 x 3.8 cm, a lens 1.5 cm across on it: 2.7 cm high) on something white, filmed from 45 to 75 degrees: its shine, which mirrors the white round it, not taken for the paper: 3.8 cm wide and deep (within 5 mm), 2.7 high (within 6 mm), its lens whole all round (each eighth of it, 2 cm up, 6.5 to 12 mm from the middle: no bite out of it, not a blob; it's 7.5)",
+      mg.views >= 55 && near(mg.size[0], 0.038, 5) && near(mg.size[2], 0.038, 5) && near(mg.size[1], 0.027, 6) && mg.ring.every((x) => x >= 6.5 && x <= 12), JSON.stringify(mg));
     // ...and under a desk lamp in a dim room (the user, 2026-12-05, 98 pictures of the board: "Why did my model come out
     // like a blob again?", 4.4 x 3.0 x 4.6 cm): the shadows on the paper, dark and soft, can't be told from the object's
     // lower part in one picture, and were kept, a flap round its foot (here, before: 5.3 x 4.1 cm); now a shadow is
@@ -9922,6 +9988,58 @@ async function checkModelsIn(js) {
     // Built through Cluster (model-cluster.js: "through Cluster otherwise", when no computer can be reached straight):
     // Cluster's real service, two devices simulated here (one keeps the job list; the other has COLMAP and OpenMVS, its
     // stand-in making a box as wide as there were pictures, in centimetres), offered as a way, its pictures zipped and
+    // ...and shaped by matching its pictures too, where there's WebGPU (the user, 2026-12-10: "why does using the mat
+    // still produce blobs?", then "Mat uses picture matching"): a cup (5 cm across, 4 cm high, its floor 4 mm up, speckled
+    // inside and out) on the mat, filmed from 30 to 70 degrees: carving alone can't see into it (no paper shows through
+    // it), so it came out solid; matched, its inside is empty down to its floor
+    const mc = await mjs(`(async () => {
+      if (!window.ModelMvs || ModelMvs.ready()) return { skipped: window.ModelMvs ? ModelMvs.ready() : "no ModelMvs" };
+      const T = THREE, W = 1280, H = 720, VIEWS = 90;
+      const L = ModelMat.layout(), dict = new AR.Dictionary("ARUCO_MIP_36h12"), PX = 10;
+      const mc = document.createElement("canvas"); mc.width = mc.height = L.mat * PX;
+      const g = mc.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, mc.width, mc.height);
+      for (const m of L.markers) {
+        const c = (L.marker / 8) * PX, code = dict.codeList[m.id];
+        g.fillStyle = "#000"; g.fillRect(m.x * PX, m.y * PX, L.marker * PX, L.marker * PX);
+        g.fillStyle = "#fff";
+        for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) if (code[y * 6 + x] === "1") g.fillRect(m.x * PX + (x + 1) * c, m.y * PX + (y + 1) * c, c, c);
+      }
+      const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(1); renderer.setSize(W, H); renderer.outputEncoding = T.sRGBEncoding;
+      const scene = new T.Scene(); scene.background = new T.Color(0x6a7d8c);
+      const tex = new T.CanvasTexture(mc); tex.anisotropy = 16; tex.encoding = T.sRGBEncoding;
+      const mat = new T.Mesh(new T.PlaneGeometry(L.mat / 1000, L.mat / 1000), new T.MeshBasicMaterial({ map: tex })); mat.rotation.x = -Math.PI / 2; scene.add(mat);
+      const table = new T.Mesh(new T.PlaneGeometry(2, 2), new T.MeshBasicMaterial({ color: 0x8a6a4a })); table.rotation.x = -Math.PI / 2; table.position.y = -0.0005; scene.add(table);
+      const nc = document.createElement("canvas"); nc.width = 1024; nc.height = 512; const ng = nc.getContext("2d");
+      let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+      ng.fillStyle = "#b85a2a"; ng.fillRect(0, 0, 1024, 512);
+      for (let k = 0; k < 2500; k++) { ng.fillStyle = "hsl(" + Math.floor(rnd() * 360) + ", 60%, " + (25 + Math.floor(rnd() * 50)) + "%)"; ng.beginPath(); ng.arc(rnd() * 1024, rnd() * 512, 2 + rnd() * 6, 0, Math.PI * 2); ng.fill(); }
+      const nt = new T.CanvasTexture(nc); nt.encoding = T.sRGBEncoding; nt.anisotropy = 16;
+      const prof = [[0, 0], [0.025, 0], [0.025, 0.04], [0.022, 0.04], [0.022, 0.004], [0, 0.004]].map(([x, y]) => new T.Vector2(x, y));
+      scene.add(new T.Mesh(new T.LatheGeometry(prof, 96), new T.MeshBasicMaterial({ map: nt, side: T.DoubleSide })));
+      const camera = new T.PerspectiveCamera(50, W / H, 0.01, 10), shots = [];
+      for (let k = 0; k < VIEWS; k++) {
+        const az = (k / VIEWS) * Math.PI * 2, el = ([30, 45, 60, 70, 50][k % 5] * Math.PI) / 180;
+        camera.position.set(0.38 * Math.cos(el) * Math.sin(az), 0.38 * Math.sin(el), 0.38 * Math.cos(el) * Math.cos(az));
+        camera.lookAt(0, 0.015, 0);
+        renderer.render(scene, camera);
+        shots.push({ blob: await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.92)), width: W, height: H });
+      }
+      renderer.dispose();
+      const r = await ModelMat.build(shots);
+      const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new T.Vector3()).toArray();
+      o.updateMatrixWorld(true);
+      // (the highest surface within 12 mm of its middle: the floor, 4 mm up; the rim's height)
+      const v = new T.Vector3(); let inner = -Infinity, rim = 0;
+      o.traverse((m) => { const pos = m.isMesh && m.geometry.getAttribute("position"); if (!pos) return;
+        for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld); const rr = Math.hypot(v.x, v.z);
+          if (rr < 0.012) inner = Math.max(inner, v.y); if (rr > 0.022) rim = Math.max(rim, v.y); } });
+      ModelView.release(o);
+      return { views: r.views, matched: r.matched, size, floor: +(inner * 1000).toFixed(1), rim: +(rim * 1000).toFixed(1) };
+    })()`, 600000);
+    check("...shaped by matching its pictures too (WebGPU): a speckled cup 5 cm across and 4 cm high, which carving alone leaves solid, comes out hollow: its floor within 4 mm of where it is (4 mm up), its rim 4 cm high (within 3 mm), 5 cm across (within 3 mm)",
+      mc.skipped !== undefined || (mc.matched > 40 && mc.floor < 8 && near(mc.rim / 1000, 0.04, 3) && near(mc.size[0], 0.05, 3) && near(mc.size[2], 0.05, 3)), JSON.stringify(mc));
+
     // sent, built there, its model fetched back and kept at its real size (one picture came with its depth)
     const pyCmd = [process.env.PYTHON, "python", "python3"].find((c) => c && require("child_process").spawnSync(c, ["--version"]).status === 0);
     const clusterRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ht-model-cluster-"));

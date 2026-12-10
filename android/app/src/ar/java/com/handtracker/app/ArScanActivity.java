@@ -12,6 +12,8 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 
 import com.google.ar.core.Camera;
+import com.google.ar.core.CameraConfig;
+import com.google.ar.core.CameraConfigFilter;
 import com.google.ar.core.CameraIntrinsics;
 import com.google.ar.core.Config;
 import com.google.ar.core.Frame;
@@ -32,12 +34,14 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Locale;
 
 /**
  * ArScanActivity: a small object scanned with this phone's own camera and ARCore (the user, 2026-12-02: "Build on the
  * phone itself": Android phones scanning with Google's ARCore, its tracking and depth, at real size): while recording,
- * 5 times a second, ARCore's depth picture (millimetres, from the phone's moves or its depth sensor), the colour picture
+ * 5 times a second, ARCore's depth picture (millimetres, from the phone's moves or its depth sensor: its raw depth where
+ * it's sure of it, else its smoothed one), the colour picture (as large as the camera gives, up to 1920 wide)
  * taken with it, and where the phone was then, into a file (the result's "file"), which 3D Models fuses into a model
  * (model-scan.js, with these places). Each frame in the file: a 4-byte little-endian length, its JSON ({ w, h, fx, fy,
  * cx, cy: the depth picture's size and its camera's focal lengths and middle in its pixels; colourW, colourH; u: when (ms);
@@ -55,6 +59,12 @@ public class ArScanActivity extends ArBase {
     private File file;
     private Button go;
     private String lastLine = "";
+    // (the colour pictures made JPEGs and written on a thread of their own, in order: a 1920 x 1080 picture takes the
+    // drawing thread too long; at most BEHIND waiting, a picture skipped when more are)
+    private final java.util.concurrent.ExecutorService writer = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicInteger waiting = new java.util.concurrent.atomic.AtomicInteger();
+    private static final int BEHIND = 3;
+    private volatile String writeError;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -73,6 +83,25 @@ public class ArScanActivity extends ArBase {
 
     @Override
     protected Config configure(Session s) {
+        // The camera's picture as large as it comes, up to 1920 wide (ARCore's own is 640 x 480: a small object only a
+        // hundred pixels across in it), keeping depth: 3D Models matches these pictures, their cameras placed by ARCore
+        // (the user, 2026-12-10: the depth scan "keeps coming out flat and unrecognizable")
+        try {
+            List<CameraConfig> configs = s.getSupportedCameraConfigs(new CameraConfigFilter(s));
+            CameraConfig best = null;
+            for (CameraConfig cc : configs) {
+                android.util.Size z = cc.getImageSize();
+                if (z.getWidth() > 1920) continue;
+                if (best == null || z.getWidth() * z.getHeight() > best.getImageSize().getWidth() * best.getImageSize().getHeight()) best = cc;
+            }
+            if (best != null) {
+                CameraConfig before = s.getCameraConfig();
+                s.setCameraConfig(best);
+                if (!s.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) s.setCameraConfig(before);
+            }
+        } catch (RuntimeException ignored) {
+            // (ARCore's own camera setting kept)
+        }
         if (!s.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
             throw new UnsupportedOperationException("This phone doesn't measure depth with ARCore (its Depth API), so it can't scan: build the model from pictures instead.");
         }
@@ -106,23 +135,40 @@ public class ArScanActivity extends ArBase {
     }
 
     private void done() {
+        if (!recording) return;
         recording = false;
-        try {
-            if (out != null) out.close();
-        } catch (IOException ignored) {
-        }
-        out = null;
-        if (frames < 5) {
-            fail("Too few depth pictures for a model: go round the object more slowly.");
-            return;
-        }
-        setResult(RESULT_OK, new Intent().putExtra(RESULT_FILE, file.getAbsolutePath()).putExtra(RESULT_FRAMES, frames));
-        finish();
+        go.setEnabled(false);
+        tell("Saving the last pictures…");
+        new Thread(() -> {
+            writer.shutdown();
+            try {
+                writer.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+            }
+            try {
+                if (out != null) out.close();
+            } catch (IOException ignored) {
+            }
+            out = null;
+            runOnUiThread(() -> {
+                if (writeError != null) {
+                    fail("The scan couldn't be kept: " + writeError);
+                    return;
+                }
+                if (frames < 5) {
+                    fail("Too few depth pictures for a model: go round the object more slowly.");
+                    return;
+                }
+                setResult(RESULT_OK, new Intent().putExtra(RESULT_FILE, file.getAbsolutePath()).putExtra(RESULT_FRAMES, frames));
+                finish();
+            });
+        }).start();
     }
 
     @Override
     protected void closed() {
         recording = false;
+        writer.shutdownNow();
         try {
             if (out != null) out.close();
         } catch (IOException ignored) {
@@ -141,17 +187,22 @@ public class ArScanActivity extends ArBase {
             tell("Point at the object, about 30 to 50 cm away, and press Start; then go slowly all the way round it, and round again from higher up.");
             return;
         }
+        if (writeError != null) {
+            fail("The scan couldn't be kept: " + writeError);
+            return;
+        }
         long now = SystemClock.uptimeMillis();
-        if (now - lastAt < EVERY_MS) return;
+        if (now - lastAt < EVERY_MS || waiting.get() >= BEHIND) return;
         lastAt = now;
-        try (Image depth = frame.acquireDepthImage16Bits(); Image colour = frame.acquireCameraImage()) {
+        try (Image depth = frame.acquireDepthImage16Bits(); Image colour = frame.acquireCameraImage(); Image raw = rawDepth(frame); Image sure = rawConfidence(frame)) {
             // (the first picture kept only once the middle's depth is measured: ARCore's depth comes from the phone's
             // moves, so it's thin until the phone has moved a little, and the model starts from that first picture)
             if (frames == 0 && middleKnown(depth) < 0.5f) {
                 tell("Move the phone a little side to side, with the object in the middle: it's still measuring its depth.");
                 return;
             }
-            write(frame, camera, depth, colour);
+            write(frame, camera, raw != null && sure != null && raw.getWidth() == depth.getWidth() && raw.getHeight() == depth.getHeight() ? raw : depth,
+                    raw != null && sure != null && raw.getWidth() == depth.getWidth() && raw.getHeight() == depth.getHeight() ? sure : null, colour);
             frames++;
             tell(String.format(Locale.US, "Recording: %d depth pictures. Go slowly all the way round, then press Stop.", frames));
             if (frames >= MOST) runOnUiThread(this::done);
@@ -178,7 +229,27 @@ public class ArScanActivity extends ArBase {
         return all > 0 ? known / (float) all : 0f;
     }
 
-    private void write(Frame frame, Camera camera, Image depth, Image colour) throws IOException {
+    // ARCore's raw depth (not smoothed: what it measured, with how sure it is of each), or null where it has none yet
+    private static Image rawDepth(Frame frame) {
+        try {
+            return frame.acquireRawDepthImage16Bits();
+        } catch (NotYetAvailableException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static Image rawConfidence(Frame frame) {
+        try {
+            return frame.acquireRawDepthConfidenceImage();
+        } catch (NotYetAvailableException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    // (sure: the raw depth's confidence, 0-255: a depth kept where it's at least SURE; null: depth is the smoothed one)
+    private static final int SURE = 128;
+
+    private void write(Frame frame, Camera camera, Image depth, Image sure, Image colour) throws IOException {
         int dw = depth.getWidth(), dh = depth.getHeight();
         Image.Plane plane = depth.getPlanes()[0];
         ByteBuffer buf = plane.getBuffer().order(ByteOrder.LITTLE_ENDIAN);
@@ -188,7 +259,18 @@ public class ArScanActivity extends ArBase {
             buf.position(y * row);
             buf.get(d, y * dw * 2, dw * 2);
         }
-        byte[] jpeg = jpeg(colour);
+        if (sure != null) {
+            Image.Plane cp = sure.getPlanes()[0];
+            ByteBuffer cb = cp.getBuffer();
+            int crow = cp.getRowStride(), cpx = cp.getPixelStride();
+            for (int y = 0; y < dh; y++) {
+                for (int x = 0; x < dw; x++) {
+                    if ((cb.get(y * crow + x * cpx) & 0xff) < SURE) d[2 * (y * dw + x)] = d[2 * (y * dw + x) + 1] = 0;
+                }
+            }
+        }
+        final byte[] nv = nv21(colour);
+        final int cw = colour.getWidth(), ch = colour.getHeight();
         // The depth picture covers the colour picture: its camera's numbers scaled to it
         CameraIntrinsics k = camera.getImageIntrinsics();
         float[] f = k.getFocalLength(), c = k.getPrincipalPoint();
@@ -205,19 +287,31 @@ public class ArScanActivity extends ArBase {
             JSONObject head = new JSONObject()
                     .put("w", dw).put("h", dh).put("fx", f[0] * sx).put("fy", f[1] * sy).put("cx", c[0] * sx).put("cy", c[1] * sy)
                     .put("colourW", colour.getWidth()).put("colourH", colour.getHeight()).put("u", frame.getTimestamp() / 1e6)
-                    .put("pose", new JSONObject().put("R", r).put("t", t)).put("depthBytes", d.length).put("colourBytes", jpeg.length);
-            byte[] h = head.toString().getBytes(StandardCharsets.UTF_8);
-            out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(h.length).array());
-            out.write(h);
-            out.write(d);
-            out.write(jpeg);
+                    .put("pose", new JSONObject().put("R", r).put("t", t)).put("depthBytes", d.length);
+            final OutputStream to = out;
+            waiting.incrementAndGet();
+            writer.execute(() -> {
+                try {
+                    byte[] jpeg = compress(nv, cw, ch);
+                    head.put("colourBytes", jpeg.length);
+                    byte[] h = head.toString().getBytes(StandardCharsets.UTF_8);
+                    to.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(h.length).array());
+                    to.write(h);
+                    to.write(d);
+                    to.write(jpeg);
+                } catch (IOException | org.json.JSONException e) {
+                    writeError = e.getMessage();
+                } finally {
+                    waiting.decrementAndGet();
+                }
+            });
         } catch (org.json.JSONException e) {
             throw new IOException(e.getMessage());
         }
     }
 
-    // The camera's picture (YUV_420_888) as a JPEG.
-    private static byte[] jpeg(Image image) {
+    // The camera's picture (YUV_420_888) as NV21, and that as a JPEG.
+    private static byte[] nv21(Image image) {
         int w = image.getWidth(), h = image.getHeight();
         byte[] nv21 = new byte[w * h * 3 / 2];
         Image.Plane[] p = image.getPlanes();
@@ -237,8 +331,12 @@ public class ArScanActivity extends ArBase {
                 nv21[at++] = u.get(i);
             }
         }
+        return nv21;
+    }
+
+    private static byte[] compress(byte[] nv21, int w, int h) {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        new YuvImage(nv21, ImageFormat.NV21, w, h, null).compressToJpeg(new Rect(0, 0, w, h), 88, bytes);
+        new YuvImage(nv21, ImageFormat.NV21, w, h, null).compressToJpeg(new Rect(0, 0, w, h), 90, bytes);
         return bytes.toByteArray();
     }
 }

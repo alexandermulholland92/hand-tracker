@@ -821,6 +821,41 @@
     }
     if (!inside) throw new Error("Nothing was left standing on the mat: is the object inside its middle square, and not white?");
     if (!mesh || !mesh.idx.length) throw new Error("No surface came out of the pictures.");
+    // Then shaped by matching the pictures too, where this device has WebGPU (the user, 2026-12-10: "why does using the mat
+    // still produce blobs?", then "Mat uses picture matching"): carving keeps all that no picture saw paper behind, so a
+    // hollow, the space between parts or a top filmed only from above stays solid; the pictures matched where the carved
+    // shape is (model-mvs.js fusePosed, its cameras the markers'), each voxel they saw empty, from three or more of them, is
+    // left out of it. Only taken away: what the matching says is there but carving doesn't (a wrong match) isn't added.
+    let matched = 0;
+    if (global.ModelMvs && global.ModelMvs.fusePosed && !global.ModelMvs.ready()) {
+      try {
+        const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+        for (let i = 0; i < n3; i++) {
+          if (field[i] >= 0) continue;
+          const kx = i % N, ky = ((i - kx) / N) % N, kz = (i - kx - N * ky) / (N * N), p = [kx, ky, kz].map((q, a) => o[a] + (q + 0.5) * voxel);
+          for (let a = 0; a < 3; a++) (lo[a] = Math.min(lo[a], p[a])), (hi[a] = Math.max(hi[a], p[a]));
+        }
+        const pad = 0.004, one = views.filter((v) => Math.abs(v.focal - cam.focal) < 1e-6 * cam.focal); // (the pictures of the main size)
+        if (lo[0] < hi[0] && one.length >= 8) {
+          const placed = { camera: { focal: cam.focal, cx: cam.cx + 0.5, cy: cam.cy + 0.5 }, images: one.map((v) => ({ shot: shots.indexOf(v.shot), R: v.R, t: v.t })).filter((im) => im.shot >= 0) };
+          const box = { lo: [lo[0] - pad, lo[1] - pad, Math.max(o[2], lo[2] - pad)], hi: [hi[0] + pad, hi[1] + pad, hi[2] + pad] };
+          const fused = await global.ModelMvs.fusePosed(shots, placed, { box, grid: { o, voxel, N }, onProgress, stopped, from: 0.82, to: 0.89 });
+          if (fused) {
+            const { tsdf, weight } = fused.field;
+            let out = 0;
+            // (only where at least 3 pictures' matching see it well in front of a surface: half the band or more; a
+            // shiny surface's matching, which mirrors what's round it, bit into it nearer than that)
+            for (let i = 0; i < n3; i++) if (field[i] < 0 && weight[i] >= 3 && tsdf[i] > 0.5) (field[i] = Math.max(field[i], tsdf[i])), out++;
+            const V = { N, voxel, o, tsdf: field, weight: new Uint8Array(n3).fill(1), cw: new Uint8Array(n3), r: new Uint8Array(n3), g: new Uint8Array(n3), b: new Uint8Array(n3) };
+            const again = parts.bigPieces(parts.surfaceNets(V));
+            if (again.idx.length && out) (mesh = again), (matched = fused.used);
+          }
+        }
+      } catch (e) {
+        if (/Stopped/.test(e && e.message)) throw e;
+        // (the carved shape kept: matching is only a refinement)
+      }
+    }
     // Its colours: each point from the pictures facing it most (the three best, the best counting most)
     onProgress({ stage: "colour", progress: 0.9, message: "Colouring it from the pictures…" });
     await new Promise((r) => setTimeout(r, 0));
@@ -877,8 +912,8 @@
     const size = [hi[0] - lo[0], hi[1] - mid[1], hi[2] - lo[2]];
     const cm = (v) => (v * 100).toFixed(1);
     return {
-      glb, source: "marker-mat", metresPerUnit: 1, size, views: cam.views.length, focal: cam.focal,
-      note: `${cam.views.length} of ${shots.length} pictures placed by the mat's markers; ${cm(size[0])} × ${cm(size[1])} × ${cm(size[2])} cm (wide × high × deep), from the mat's size.${cam.bent ? " The mat looked bent (paper on something soft?): flat on a table, the model comes out sharper." : ""}`,
+      glb, source: "marker-mat", metresPerUnit: 1, size, views: cam.views.length, focal: cam.focal, matched,
+      note: `${cam.views.length} of ${shots.length} pictures placed by the mat's markers; ${cm(size[0])} × ${cm(size[1])} × ${cm(size[2])} cm (wide × high × deep), from the mat's size.${matched ? ` Shaped by matching ${matched} of the pictures too.` : ""}${cam.bent ? " The mat looked bent (paper on something soft?): flat on a table, the model comes out sharper." : ""}`,
     };
   }
 

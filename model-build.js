@@ -423,6 +423,41 @@
     }
   }
 
+  // A depth scan's pictures as the browser builder takes them when their cameras are known (frames with a colour
+  // picture and the device's own pose: a phone's ARCore scan, model-capture.js): -> { shots, placed } or null. At most
+  // MOST_POSED of them, evenly spread; their depths only for how far away what they see is.
+  const MOST_POSED = 100;
+  function placedByDevice(frames) {
+    const ok = (frames || []).filter((f) => f.colour && f.colourW > 0 && f.colourH > 0 && f.pose && Array.isArray(f.pose.R) && f.pose.R.length === 9 && Array.isArray(f.pose.t));
+    if (ok.length < 12) return null;
+    const W = ok[0].colourW, H = ok[0].colourH;
+    let use = ok.filter((f) => f.colourW === W && f.colourH === H);
+    if (use.length > MOST_POSED) use = Array.from({ length: MOST_POSED }, (_, i) => use[Math.round((i * (use.length - 1)) / (MOST_POSED - 1))]);
+    const med = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
+    const s = W / use[0].w;
+    const camera = { focal: med(use.map((f) => (f.fx + f.fy) / 2)) * s, cx: med(use.map((f) => f.cx)) * s, cy: med(use.map((f) => f.cy)) * s };
+    const images = [], points = [];
+    for (const [k, f] of use.entries()) {
+      const R = f.pose.R.map(Number), C = f.pose.t.map(Number); // (camera to the world: x right, y down, z ahead)
+      const Rt = [R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]];
+      images.push({ registered: true, R: Rt, t: [0, 1, 2].map((a) => -(Rt[3 * a] * C[0] + Rt[3 * a + 1] * C[1] + Rt[3 * a + 2] * C[2])) });
+      if (k % 4 || !f.depth) continue;
+      for (let y = 0; y < f.h; y += 6) {
+        for (let x = 0; x < f.w; x += 6) {
+          const d = f.depth[y * f.w + x] / 1000;
+          if (!(d > 0.1 && d < 3)) continue;
+          const c = [((x - f.cx) / f.fx) * d, ((y - f.cy) / f.fy) * d, d];
+          points.push({ xyz: [0, 1, 2].map((a) => R[3 * a] * c[0] + R[3 * a + 1] * c[1] + R[3 * a + 2] * c[2] + C[a]) });
+        }
+      }
+    }
+    if (points.length < 50) return null;
+    return {
+      shots: use.map((f) => ({ blob: f.colour, width: W, height: H })),
+      placed: { camera, images, points, source: "device-scan", by: "the phone's own tracking" },
+    };
+  }
+
   async function build(way, shots, { mode = "moves", onProgress = () => {}, onId } = {}) {
     if (way === "web") {
       stopScan = false;
@@ -450,7 +485,24 @@
       stopScan = false;
       running = { way, id: "scan" };
       try {
-        return await global.ModelScan.fuse(global.ModelCapture.depthFrames(), { mode, onProgress, stopped: () => stopScan });
+        const frames = global.ModelCapture.depthFrames();
+        // A phone's scan (its pictures each placed by its AR tracking): its colour pictures matched as the browser
+        // builder's are, at the size the tracking gives, where this device has WebGPU (the user, 2026-12-10: the depth
+        // scan "keeps coming out flat and unrecognizable": ARCore's depth, about 160 x 90 and smoothed, has a small
+        // object flat on its table); its depth only when that can't run or finds nothing
+        const posed = mode !== "turns" ? placedByDevice(frames) : null;
+        if (posed && global.ModelMvs && !global.ModelMvs.ready()) {
+          try {
+            const r = await global.ModelMvs.build(posed.shots, { onProgress, stopped: () => stopScan, placed: posed.placed });
+            onProgress({ stage: "base", progress: 0.99, message: "Leaving out the table it stood on…" });
+            const cut = await cutBase(r.glb, r.metresPerUnit, r.table).catch(() => null);
+            return { ...r, glb: cut || r.glb, note: r.note + (cut ? " The table it stood on was left out." : "") };
+          } catch (e) {
+            if (stopScan || /Stopped/.test(e && e.message)) throw e;
+            onProgress({ stage: "scan", progress: 0, message: `Matching its pictures didn't work (${e.message}): fusing its depth instead…` });
+          }
+        }
+        return await global.ModelScan.fuse(frames, { mode, onProgress, stopped: () => stopScan });
       } finally {
         running = null;
       }
