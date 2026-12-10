@@ -1770,6 +1770,33 @@ def model_file(node, item, home, work):
 # makes: OpenMVS's OBJ, its MTL and pictures, and model.json (images, registered, seconds, upright, metresPerUnit, ...),
 # which 3D Models makes a GLB of (as with electron/photogrammetry.js, whose steps these are). ----------
 MODEL_SIZE = 1600      # (the pictures used up to this big)
+
+
+def free_memory():
+    """Bytes of memory free now (Linux's MemAvailable, Windows' available), or None."""
+    try:
+        if os.name == "nt":
+            m = winsys().memory()
+            return m and m["available"]
+        with open("/proc/meminfo") as f:
+            m = re.search(r"MemAvailable:\s+(\d+)\s*kB", f.read())
+        return int(m.group(1)) * 1024 if m else None
+    except Exception:
+        return None
+
+
+def dense_level(pictures, free=None):
+    """How small OpenMVS makes its depth maps (1: half the pictures' size, 2: a quarter, 3: an eighth): the most detail
+    that fits in half the memory free now (about 64 bytes a pixel, every picture's at once; 2026-12-10: pi, 4 GB, ran out
+    of memory at half size with 90 pictures). As electron/photogrammetry.js's denseLevel."""
+    free = free_memory() if free is None else free
+    if not free:
+        return 2
+    pixels = MODEL_SIZE * MODEL_SIZE * 0.75
+    for level in (1, 2):
+        if pictures * (pixels / 4 ** level) * 64 <= free / 2:
+            return level
+    return 3
 MODEL_FACES = 200000   # (the mesh: at most this many triangles)
 _pg = {"at": 0, "found": None}
 
@@ -2095,7 +2122,7 @@ def do_model(node, item, src, out_dir, work):
         def maps(l):
             n = len([x for x in os.listdir(dense) if re.match(r"depth\d+\.dmap$", x, re.I)])
             _run["progress"] = 0.5 + 0.25 * min(1.0, n / max(1, model[1]))
-        run([mvs("DensifyPointCloud"), "-i", "scene.mvs", "-o", "scene_dense.mvs", "--resolution-level", "1", "--number-views", "4", "--iters", "2", "--geometric-iters", "1"] + P,
+        run([mvs("DensifyPointCloud"), "-i", "scene.mvs", "-o", "scene_dense.mvs", "--resolution-level", str(dense_level(model[1])), "--number-views", "4", "--iters", "2", "--geometric-iters", "1"] + P,
             dense, maps, "OpenMVS's dense points")
         _run["progress"] = 0.75
         paper = paper_points(node, item, dense, log, threads)

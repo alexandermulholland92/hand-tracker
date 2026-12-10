@@ -10363,7 +10363,7 @@ async function checkModelsIn(js) {
       ph.way && ph.way.label === "This phone (COLMAP + OpenMVS, in the app)" && ph.way.ready && ph.without && !ph.without.ready && /aren't in this build/.test(ph.without.why) &&
         ph.images.length === 4 && ph.images.every((i) => i.jpeg && i.id === "0123456789ab") && /^picture0001\.jpg$/.test(ph.images[0].name) &&
         ph.read.length === 1 && /^file:\/\/\/data\/user\/0\/.*model\.obj$/.test(ph.read[0]) && ph.finished.includes("0123456789ab") && ph.source === "colmap" &&
-        /4 of 4 pictures used on this phone, in 10 min\./.test(ph.note) && JSON.stringify([...ph.size].sort((x, y) => x - y)) === JSON.stringify([4, 6, 10]) &&
+        /4 of 4 pictures used, on this phone, in 10 min\./.test(ph.note) && JSON.stringify([...ph.size].sort((x, y) => x - y)) === JSON.stringify([4, 6, 10]) &&
         ["send", "dense"].every((s) => ph.stages.includes(s)) && ph.listeners === 0,
       JSON.stringify(ph));
 

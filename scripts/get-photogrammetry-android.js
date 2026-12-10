@@ -16,9 +16,8 @@ const ROOT = path.join(__dirname, "..");
 const OUT = path.join(ROOT, "android", "app", "src", "photogrammetry", "jniLibs");
 const RELEASE = "https://github.com/alexandermulholland92/hand-tracker/releases/download/photogrammetry-tools-android-1";
 const ZIPS = [
-  // (sha256 filled in once published; until then nothing's downloaded)
-  { abi: "arm64-v8a", name: "photogrammetry-android-arm64-v8a.zip", sha256: "" },
-  { abi: "armeabi-v7a", name: "photogrammetry-android-armeabi-v7a.zip", sha256: "" },
+  { abi: "arm64-v8a", name: "photogrammetry-android-arm64-v8a.zip", sha256: "50d246467903073cb545ea7946425c03e6776357b4b797cedafcf4d105b80934" },
+  { abi: "armeabi-v7a", name: "photogrammetry-android-armeabi-v7a.zip", sha256: "7b04aa076af7a3c01057176cc3da54d8be9f4ecc00b776b481bb7eb77ad8e2d8" },
 ];
 const LIBS = ["libcolmap.so", "libopenmvs.so", "libomp.so", "libc++_shared.so"];
 

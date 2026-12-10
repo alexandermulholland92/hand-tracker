@@ -5,9 +5,11 @@
  * built "this PC, via Cluster" and on Linux too).
  *
  * The tools: their own builds (no CUDA: any computer), found where they're kept (the app's data folder, where "Get the
- * tools" puts them; ~/Photogrammetry; HAND_TRACKER_PHOTOGRAMMETRY) or on the PATH (Linux: COLMAP from apt). Get the
- * tools downloads them from their GitHub releases, each checked against the checksum GitHub publishes: Windows (x64)
- * COLMAP 4.2.1 and OpenMVS 2.4.0, a Mac (Apple silicon) both, Linux (x64) OpenMVS (COLMAP is the system's: apt).
+ * tools" puts them; ~/Photogrammetry; HAND_TRACKER_PHOTOGRAMMETRY) or on the PATH. Get the tools downloads them from
+ * their GitHub releases, each checked against its checksum: Windows (x64) COLMAP 4.2.1 and OpenMVS 2.4.0, a Mac (Apple
+ * silicon) both, Linux (x64 and a Raspberry Pi's 64-bit ARM) both, COLMAP 3.11.1 our own build with its libraries beside
+ * it, no apt or password needed (.github/workflows/colmap-linux.yml; the user, 2026-12-10: "make sure it works on
+ * computers and pis natively too", "Build our own (no sudo)").
  *
  * Each build in a folder of its own (the pictures, COLMAP's database and models, OpenMVS's scene), deleted after; its
  * programs at the app's own priority (normal) on half the processor's threads, so the computer stays usable (on a
@@ -45,6 +47,10 @@ const TOOLS = {
       sha256: "3d4c616c97031b1ab6e2eecb0ddd5614fb99513c0782a32c9350602faf38799b", size: 68347008, arch: "arm64" },
   ],
   linux: [
+    { name: "colmap-3.11.1", url: "https://github.com/alexandermulholland92/hand-tracker/releases/download/photogrammetry-tools-1/colmap-3.11.1-linux-x64.zip",
+      sha256: "fbdc8b5bdc2f2161e46496cacc2cf54fcaa1df39bb586a4bb42f1c95ebc248d8", size: 16955693, arch: "x64" },
+    { name: "colmap-3.11.1", url: "https://github.com/alexandermulholland92/hand-tracker/releases/download/photogrammetry-tools-1/colmap-3.11.1-linux-arm64.zip",
+      sha256: "1fb25558fd775ce721c75c7c3ae430613c01ccb071b82549be2ab4ce8e4cdc6a", size: 15120066, arch: "arm64" },
     { name: "openmvs-2.4.0", url: "https://github.com/cdcseacave/openMVS/releases/download/v2.4.0/OpenMVS_Ubuntu_x64.zip",
       sha256: "7104ae1ddd6ca38fbca9e0e4a70b20af59e21e0b497eb7181c864fbf38ca8d00", size: 165398013, arch: "x64" },
     // (a Raspberry Pi's, 64-bit ARM: OpenMVS has none of its own, so GitHub's build makes it, Debian 12's libraries
@@ -181,6 +187,16 @@ function registered(modelDir) {
 
 const MAX_FACES = 200000; // (a built model's mesh: at most this many triangles)
 
+// How small OpenMVS makes its depth maps (1: half the pictures' size, 2: a quarter, 3: an eighth): the most detail that
+// fits in half the memory free now, as it keeps every picture's depth map at once (about 64 bytes a pixel; the user,
+// 2026-12-10: pi, 4 GB, ran out of memory and stopped answering at half size with 90 pictures, and the LG Wing's app
+// crashed there). The same rule in Cluster (jobs.py dense_level) and on phones (PhotogrammetryPlugin.denseLevel).
+function denseLevel(pictures, free = os.freemem()) {
+  const pixels = MAX_SIZE * MAX_SIZE * 0.75;
+  for (let level = 1; level < 3; level++) if (pictures * (pixels / 4 ** level) * 64 <= free / 2) return level;
+  return 3;
+}
+
 class Photogrammetry {
   constructor({ dataDir, threads } = {}) {
     this.root = path.join(dataDir || os.tmpdir(), "photogrammetry");
@@ -206,10 +222,8 @@ class Photogrammetry {
     }
     const ready = !!(colmap && openmvs);
     const can = (TOOLS[process.platform] || []).filter((t) => !t.arch || t.arch === process.arch);
-    const why = ready ? "" : !can.length ? "COLMAP and OpenMVS have no ready-made builds for this computer"
-      : process.platform === "linux" && !colmap ? "COLMAP isn't installed (sudo apt install colmap)" : "COLMAP and OpenMVS aren't on this computer yet";
-    // (on Linux COLMAP comes from apt, which needs its owner's password: until it's there, nothing's downloaded)
-    return { colmap, openmvs, ready, why, canGet: can.length > 0 && !(process.platform === "linux" && !colmap), apple: this.appleReady() };
+    const why = ready ? "" : !can.length ? "COLMAP and OpenMVS have no ready-made builds for this computer" : "COLMAP and OpenMVS aren't on this computer yet";
+    return { colmap, openmvs, ready, why, canGet: can.length > 0, apple: this.appleReady() };
   }
 
   // Whether this Mac can run Apple's Object Capture (its helper asked once).
@@ -248,8 +262,11 @@ class Photogrammetry {
   }
 
   async getTools(onProgress = () => {}) {
-    const list = (TOOLS[process.platform] || []).filter((t) => !t.arch || t.arch === process.arch);
-    if (!list.length) throw new Error("There are no ready-made COLMAP and OpenMVS builds for this computer.");
+    const all = (TOOLS[process.platform] || []).filter((t) => !t.arch || t.arch === process.arch);
+    if (!all.length) throw new Error("There are no ready-made COLMAP and OpenMVS builds for this computer.");
+    // (only what this computer hasn't got already: a COLMAP or OpenMVS of its own is used as it is)
+    const have = this.tools();
+    const list = all.filter((t) => !(/^colmap/.test(t.name) ? have.colmap : have.openmvs));
     fs.mkdirSync(this.root, { recursive: true });
     for (const [k, t] of list.entries()) {
       const dest = path.join(this.root, t.name);
@@ -438,6 +455,13 @@ class Photogrammetry {
         const plugins = path.join(path.dirname(path.dirname(exe)), "plugins");
         if (fs.existsSync(plugins)) env.QT_PLUGIN_PATH = plugins;
       }
+      // (on Linux, the libraries our COLMAP brings, last: what the computer has itself comes first, and OpenMVS's
+      // Ubuntu build finds OpenMP there on a computer without it, as on Ubuntu 24.04 with nothing more installed)
+      if (process.platform === "linux") {
+        const colmap = this.tools().colmap;
+        const libs = colmap && path.join(path.dirname(colmap), "lib");
+        if (libs && fs.existsSync(libs)) env.LD_LIBRARY_PATH = [env.LD_LIBRARY_PATH, libs].filter(Boolean).join(":");
+      }
       env.QT_QPA_PLATFORM = env.QT_QPA_PLATFORM || "offscreen";
       const log = fs.createWriteStream(path.join(j.dir, "build.log"), { flags: "a" });
       log.write(`\n$ ${path.basename(exe)} ${args.join(" ")}\n`);
@@ -558,7 +582,7 @@ class Photogrammetry {
     const depthMaps = () => (fs.existsSync(dense) ? fs.readdirSync(dense).filter((n) => /^depth\d+\.dmap$/i.test(n)).length : 0);
     const watch = setInterval(() => say("dense", 0.5 + 0.25 * Math.min(1, depthMaps() / Math.max(1, model.n)), `Making dense points: ${Math.min(depthMaps(), model.n)} of ${model.n} depth maps`), 3000);
     try {
-      await this.run(j, mvs("DensifyPointCloud"), ["-i", "scene.mvs", "-o", "scene_dense.mvs", "--resolution-level", "1", "--number-views", "4",
+      await this.run(j, mvs("DensifyPointCloud"), ["-i", "scene.mvs", "-o", "scene_dense.mvs", "--resolution-level", String(denseLevel(model.n)), "--number-views", "4",
         "--iters", "2", "--geometric-iters", "1", ...P], dense);
     } finally {
       clearInterval(watch);
@@ -617,4 +641,4 @@ class Photogrammetry {
   }
 }
 
-module.exports = { Photogrammetry, TOOLS };
+module.exports = { denseLevel, Photogrammetry, TOOLS };
