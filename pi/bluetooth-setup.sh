@@ -117,6 +117,11 @@ unset PW
 nmcli connection delete "$CON" >/dev/null 2>&1 || true
 nmcli connection add type bridge con-name "$CON" ifname "$BR" autoconnect yes \
   bridge.stp no ipv4.method shared ipv4.addresses 10.43.0.1/24 ipv6.method disabled >/dev/null
+# (with Pi-hole on this Pi, NetworkManager's DHCP server for it does no DNS of its own, which held port 53 so Pi-hole's
+# couldn't start (the user, 2026-12-10, pi: "it says dns failure"): Pi-hole answers the phones on 10.43.0.1 instead)
+if command -v pihole-FTL >/dev/null 2>&1; then
+  printf 'port=0\ndhcp-option=option:dns-server,10.43.0.1\n' > /etc/NetworkManager/dnsmasq-shared.d/hand-tracker-pihole.conf
+fi
 nmcli connection up "$CON" >/dev/null 2>&1 || true
 
 # Bluetooth Low Energy from a private address (restarts Bluetooth).
