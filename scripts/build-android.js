@@ -101,6 +101,8 @@ for (const [flavor, page] of [["remote", "/remote-recording.html"], ["converter"
 }
 // Full path: some shells don't look in the current folder for commands.
 const gradlew = `"${path.join(ANDROID, isWin ? "gradlew.bat" : "gradlew")}"`;
+// (COLMAP + OpenMVS for Hand Tracker's and 3D Models' own builds on the phone: scripts/get-photogrammetry-android.js)
+run("node scripts/get-photogrammetry-android.js");
 run(`${gradlew} assembleFullDebug assembleMouseDebug assembleRemoteDebug assembleConverterDebug assembleModelsDebug assembleClustercallDebug`, ANDROID);
 // (on its own: only the Cluster app has Python, which Gradle adds to every app it builds in the same run; its own
 // Transmission first, built once: scripts/build-transmission-android.js, the NDK's)

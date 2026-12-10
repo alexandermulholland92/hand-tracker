@@ -57,6 +57,12 @@ public class MainActivity extends BridgeActivity {
             } catch (ClassNotFoundException ignored) {
                 // (a build without it)
             }
+            // ...and COLMAP + OpenMVS on the phone itself (src/photogrammetry: by name)
+            try {
+                registerPlugin(Class.forName("com.handtracker.app.PhotogrammetryPlugin").asSubclass(com.getcapacitor.Plugin.class));
+            } catch (ClassNotFoundException ignored) {
+                // (a build without it)
+            }
         }
         if (cluster) {
             registerPlugin(ClusterPlugin.class);

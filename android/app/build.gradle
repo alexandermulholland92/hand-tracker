@@ -120,6 +120,13 @@ android {
         full.java.srcDirs += ["src/ar/java"]
         play.java.srcDirs += ["src/ar/java"]
         models.java.srcDirs += ["src/ar/java"]
+        // COLMAP + OpenMVS on the phone itself (src/photogrammetry: PhotogrammetryPlugin, and their Android builds as its
+        // native libraries, got by scripts/get-photogrammetry-android.js; the user, 2026-12-10: "Native COLMAP on Android"):
+        // Hand Tracker's and 3D Models'
+        full.java.srcDirs += ["src/photogrammetry/java"]
+        models.java.srcDirs += ["src/photogrammetry/java"]
+        full.jniLibs.srcDirs += ["src/photogrammetry/jniLibs"]
+        models.jniLibs.srcDirs += ["src/photogrammetry/jniLibs"]
         cluster.java.srcDirs += ["src/calls/java"]
         cluster.java.srcDirs += [phoneNativeJava]
         clustercall.java.srcDirs += ["src/calls/java"]
@@ -136,6 +143,13 @@ android {
         models.assets.srcDirs = ["src/models/assets"]
         cluster.assets.srcDirs = ["src/cluster/assets"]
         play.assets.srcDirs = ["src/play/assets"]
+    }
+    // (native libraries unpacked when the app's installed, as before Android 6: COLMAP and OpenMVS are programs the app
+    // runs, and Android lets an app run only those in its own native library folder)
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
     buildTypes {
         release {

@@ -2,6 +2,7 @@
  * model-build.js — the ways this device can build a 3D model from pictures (model-capture.js's), and building with one
  * (3D Models' "Build a model", 2026-12-01):
  *   here     this computer, with COLMAP + OpenMVS (the computer apps: electron/photogrammetry.js; got first if need be)
+ *   phone    this Android phone, with COLMAP + OpenMVS in the app itself (PhotogrammetryPlugin: their Android builds)
  *   pc:<rig> another computer's COLMAP + OpenMVS, the pictures sent to it (model-remote.js: its Hand Tracker, as a rig)
  *   apple    this Mac, with Apple's Object Capture (photogrammetry.js's engine "apple"; macOS 12 and later)
  *   cluster  a computer of Cluster's with COLMAP + OpenMVS, the pictures sent through Cluster (model-cluster.js): when no
@@ -25,6 +26,45 @@
   const desktop = global.desktop || null;
   let running = null; // { way, id }
   let stopScan = false;
+
+  // This Android phone's own COLMAP + OpenMVS (the app's Photogrammetry plugin, src/photogrammetry: the user, 2026-12-10,
+  // "why can't phones make and render 3d models right from the app instead of colmap in this browser?"), as the
+  // computer apps' desktop.photogrammetry, so they're built the same way: its pictures handed over one by one, the
+  // model's files read from where the app wrote them.
+  const capPg = (() => {
+    const cap = global.Capacitor;
+    const native = !!(cap && (cap.isNativePlatform ? cap.isNativePlatform() : cap.platform && cap.platform !== "web"));
+    return native && cap.Plugins && cap.Plugins.Photogrammetry ? cap.Plugins.Photogrammetry : null;
+  })();
+  const phonePg = capPg && {
+    tools: () => capPg.tools(),
+    start: async () => (await capPg.start()).id,
+    addImage: async (id, name, bytes) => {
+      let s = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      await capPg.addImage({ id, name, data: btoa(s) });
+    },
+    build: async (id) => {
+      try {
+        const r = await capPg.build({ id });
+        if (!r.ok) return r;
+        const files = [];
+        for (const f of r.files) {
+          const res = await fetch(global.Capacitor.convertFileSrc(`file://${f.path}`));
+          if (!res.ok) throw new Error(`Couldn't read ${f.name} from the app (${res.status}).`);
+          files.push({ name: f.name, data: new Uint8Array(await res.arrayBuffer()) });
+        }
+        return { ...r, files };
+      } finally {
+        capPg.finish({ id }).catch(() => {});
+      }
+    },
+    cancel: (id) => capPg.cancel({ id }),
+    onProgress: (cb) => {
+      const h = capPg.addListener("progress", cb);
+      return () => Promise.resolve(h).then((x) => x && x.remove());
+    },
+  };
 
   async function ways() {
     const out = [];
@@ -60,6 +100,10 @@
         why: t.ready || t.canGet ? "" : t.why,
       });
       if (t.apple) out.push({ id: "apple", label: "This Mac (Apple's Object Capture)", ready: true, why: "" });
+    }
+    if (phonePg) {
+      const t = await phonePg.tools().catch(() => ({ ready: false, why: "the app couldn't say" }));
+      out.push({ id: "phone", label: "This phone (COLMAP + OpenMVS, in the app)", ready: !!t.ready, why: t.ready ? "" : t.why });
     }
     // Another computer's COLMAP + OpenMVS, the pictures sent to it straight (model-remote.js: remote recording's saved
     // computers whose Hand Tracker builds models)
@@ -529,13 +573,15 @@
         running = null;
       }
     }
-    if ((way !== "here" && way !== "apple") || !desktop || !desktop.photogrammetry) throw new Error("That way of building isn't on this device.");
-    const pg = desktop.photogrammetry;
+    const onPhone = way === "phone" && phonePg;
+    if (!onPhone && ((way !== "here" && way !== "apple") || !desktop || !desktop.photogrammetry)) throw new Error("That way of building isn't on this device.");
+    const pg = onPhone ? phonePg : desktop.photogrammetry;
     let tools = await pg.tools();
     const off = pg.onProgress((p) => {
       if (running && (p.id === running.id || p.id === "tools")) onProgress(p);
     });
     try {
+      if (!tools.ready && onPhone) throw new Error(tools.why || "COLMAP and OpenMVS aren't in this app.");
       if (!tools.ready && way === "here") {
         if (!tools.canGet) throw new Error(tools.why || "COLMAP and OpenMVS can't be put on this computer.");
         running = { way, id: "tools" };
@@ -547,12 +593,13 @@
       for (const [i, s] of shots.entries()) {
         const n = await pg.addImage(id, `picture${String(i + 1).padStart(4, "0")}.jpg`, new Uint8Array(await s.blob.arrayBuffer()));
         // (an OAK camera's depth with it: the model's real size)
-        if (s.depth) await pg.addDepth(id, n, { w: s.depth.w, h: s.depth.h, colourW: s.width, colourH: s.height }, new Uint8Array(s.depth.data.buffer, s.depth.data.byteOffset, s.depth.data.byteLength));
+        if (s.depth && pg.addDepth) await pg.addDepth(id, n, { w: s.depth.w, h: s.depth.h, colourW: s.width, colourH: s.height }, new Uint8Array(s.depth.data.buffer, s.depth.data.byteOffset, s.depth.data.byteLength));
         onProgress({ id, stage: "send", progress: 0.02 * ((i + 1) / shots.length), message: `Handing over the pictures: ${i + 1} of ${shots.length}` });
       }
       const r = await pg.build(id, way === "apple" ? "apple" : undefined);
       if (!r.ok) throw new Error(r.error + (r.log ? ` (its log: ${r.log})` : ""));
       const made = await fromColmap(r, onProgress, id);
+      if (onPhone) return { ...made, note: made.note.replace(/ in (\d+) min\./, " on this phone, in $1 min.") };
       return way === "apple" ? { ...made, source: "object-capture", note: made.note.replace(/^(\d+) of \d+ pictures used/, "$1 pictures, Apple's Object Capture") } : made;
     } finally {
       off();
@@ -562,6 +609,7 @@
 
   function cancel() {
     if (running && ["scan", "mat", "web", "pc", "cluster"].includes(running.way)) stopScan = true;
+    else if (running && running.way === "phone" && phonePg) phonePg.cancel(running.id);
     else if (running && desktop && desktop.photogrammetry && running.id !== "tools") desktop.photogrammetry.cancel(running.id);
   }
 

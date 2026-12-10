@@ -10311,6 +10311,62 @@ async function checkModelsIn(js) {
   }
 }
 
+    // Built on an Android phone itself (the user, 2026-12-10: "Native COLMAP on Android"): the app's Photogrammetry plugin
+    // (PhotogrammetryPlugin.java: COLMAP + OpenMVS in the app) a stand-in here, as the app has it, making the 10 x 6 x 4
+    // box: offered as "This phone", its pictures handed over one by one (JPEGs), its progress shown, the model read from
+    // where the app wrote it and kept, its folder deleted after; a phone app without the tools doesn't offer it
+    const ph = await mjs(`(async () => {
+      const keep = { cap: window.Capacitor, build: window.ModelBuild };
+      const got = { images: [], finished: [], listeners: [] };
+      const obj = ${JSON.stringify(box.toString("latin1"))};
+      const fake = (ready) => ({
+        tools: async () => ({ ready, why: ready ? "" : "COLMAP and OpenMVS aren't in this build of the app for this phone's processor" }),
+        start: async () => ({ id: "0123456789ab" }),
+        addImage: async ({ id, name, data }) => { const b = atob(data); got.images.push({ id, name, jpeg: b.charCodeAt(0) === 0xff && b.charCodeAt(1) === 0xd8 }); },
+        build: async ({ id }) => {
+          for (const p of [0.3, 0.6, 0.9]) for (const l of got.listeners) l({ id, stage: "dense", progress: p, message: "OpenMVS: each picture's depth" });
+          return { ok: true, files: [{ name: "model.obj", path: "/data/user/0/com.handtracker.models/cache/photogrammetry/0123456789ab/dense/model.obj" }], images: got.images.length, registered: got.images.length, seconds: 600, upright: false };
+        },
+        finish: async ({ id }) => got.finished.push(id),
+        cancel: async () => {},
+        addListener: (ev, cb) => (got.listeners.push(cb), Promise.resolve({ remove: () => (got.listeners = got.listeners.filter((x) => x !== cb)) })),
+      });
+      const read = [];
+      const as = async (plugin) => {
+        window.Capacitor = { isNativePlatform: () => true, Plugins: { Photogrammetry: plugin }, convertFileSrc: (u) => (read.push(u), URL.createObjectURL(new Blob([obj]))) };
+        (0, eval)(await (await fetch("model-build.js", { cache: "no-store" })).text());
+      };
+      const shot = async (k) => {
+        const c = document.createElement("canvas");
+        c.width = 64; c.height = 48;
+        const g = c.getContext("2d");
+        g.fillStyle = "hsl(" + k * 80 + ",60%,50%)";
+        g.fillRect(0, 0, 64, 48);
+        return { blob: await new Promise((r) => c.toBlob(r, "image/jpeg", 0.9)), width: 64, height: 48 };
+      };
+      try {
+        await as(fake(false));
+        const without = (await ModelBuild.ways()).find((w) => w.id === "phone");
+        await as(fake(true));
+        const way = (await ModelBuild.ways()).find((w) => w.id === "phone");
+        const seen = [];
+        const r = await ModelBuild.build("phone", [await shot(0), await shot(1), await shot(2), await shot(3)], { onProgress: (p) => seen.push(p.stage) });
+        const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new THREE.Vector3()).toArray();
+        ModelView.release(o);
+        return { without, way, images: got.images, finished: got.finished, read, note: r.note, source: r.source, size: size.map((x) => +x.toFixed(3)), stages: [...new Set(seen)], listeners: got.listeners.length };
+      } finally {
+        window.Capacitor = keep.cap;
+        window.ModelBuild = keep.build;
+      }
+    })()`);
+    check("...built on an Android phone itself (its app's COLMAP + OpenMVS, a stand-in here): offered as \"This phone\", its 4 pictures handed over (JPEGs), its progress shown, the model read from where the app wrote it and kept (the box), its folder deleted after; a phone app without them shows why",
+      ph.way && ph.way.label === "This phone (COLMAP + OpenMVS, in the app)" && ph.way.ready && ph.without && !ph.without.ready && /aren't in this build/.test(ph.without.why) &&
+        ph.images.length === 4 && ph.images.every((i) => i.jpeg && i.id === "0123456789ab") && /^picture0001\.jpg$/.test(ph.images[0].name) &&
+        ph.read.length === 1 && /^file:\/\/\/data\/user\/0\/.*model\.obj$/.test(ph.read[0]) && ph.finished.includes("0123456789ab") && ph.source === "colmap" &&
+        /4 of 4 pictures used on this phone, in 10 min\./.test(ph.note) && JSON.stringify([...ph.size].sort((x, y) => x - y)) === JSON.stringify([4, 6, 10]) &&
+        ["send", "dense"].every((s) => ph.stages.includes(s)) && ph.listeners === 0,
+      JSON.stringify(ph));
+
 async function checkViewer(jsonPath, files) {
   const win = new BrowserWindow({
     show: false, width: 920, height: 1600,
