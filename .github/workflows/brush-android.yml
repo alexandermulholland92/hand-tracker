@@ -26,6 +26,15 @@ jobs:
           git init -q brush && cd brush
           git remote add origin https://github.com/ArthurBrussee/brush.git
           git fetch -q --depth 1 origin "$BRUSH_COMMIT" && git checkout -q FETCH_HEAD
+      - name: Its file picker left out (the trainer runs with a folder named, never picks one)
+        run: |
+          # (rrfd's Android picker is written for jni 0.21 but asks for 0.22, so it doesn't compile at this commit;
+          # brush-cli never calls it)
+          cat > brush/crates/rrfd/src/android.rs <<'RS'
+          pub async fn pick_file() -> Result<tokio::io::Empty, crate::PickFileError> {
+              Err(crate::PickFileError::NoFileSelected)
+          }
+          RS
       - name: Rust for Android
         run: |
           rustup toolchain install stable --profile minimal
