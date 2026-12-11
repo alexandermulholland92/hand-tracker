@@ -69,8 +69,11 @@ jobs:
         working-directory: brush
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          cargo ndk -t arm64-v8a --platform 26 test --release --locked -p brush-bench-test --test finite_diff --no-run 2>&1 | tee test-build.log
-          f=$(ls -t target/aarch64-linux-android/release/deps/finite_diff-* | grep -v '\.d$' | head -1)
+          set -eo pipefail
+          # (cargo-ndk's "test" runs nothing with --no-run, so the test is built as a build of the crate's tests)
+          cargo ndk -t arm64-v8a --platform 26 build --release --locked -p brush-bench-test --test finite_diff --message-format=json > test-build.json
+          f=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "finite_diff") | .executable // empty' test-build.json | tail -1)
+          echo "test program: $f"
           mkdir -p ../tests-out && cp "$f" ../tests-out/finite_diff && "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" ../tests-out/finite_diff
           ls -la ../tests-out
       - name: Packed as libbrush.so
