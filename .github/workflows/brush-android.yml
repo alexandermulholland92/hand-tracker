@@ -8,7 +8,7 @@ name: Brush for Android
 on:
   push:
     branches: [brush-android]
-    paths: [".github/workflows/brush-android.yml"]
+    paths: [".github/workflows/brush-android.yml", ".github/brush-no-subgroups.py"]
   workflow_dispatch:
 
 permissions:
@@ -21,6 +21,9 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ours
       - name: Brush's source
         run: |
           git init -q brush && cd brush
@@ -35,6 +38,8 @@ jobs:
               Err(crate::PickFileError::NoFileSelected)
           }
           RS
+      - name: Without GPU subgroup operations (phones with them for compute only, as the LG Wing's Adreno 620)
+        run: python3 ours/.github/brush-no-subgroups.py brush
       - name: Rust for Android
         run: |
           rustup toolchain install stable --profile minimal
@@ -48,7 +53,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             brush/target
-          key: brush-android-${{ env.BRUSH_COMMIT }}
+          key: brush-android-${{ env.BRUSH_COMMIT }}-${{ hashFiles('.github/brush-no-subgroups.py') }}
+          restore-keys: brush-android-${{ env.BRUSH_COMMIT }}
       - name: Build brush-cli
         working-directory: brush
         run: |
