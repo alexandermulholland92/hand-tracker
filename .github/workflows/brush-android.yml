@@ -8,7 +8,7 @@ name: Brush for Android
 on:
   push:
     branches: [brush-android]
-    paths: [".github/workflows/brush-android.yml", ".github/brush-no-subgroups.py", ".github/brush-split-ssim.py", ".github/brush-atomic-choice.py"]
+    paths: [".github/workflows/brush-android.yml", ".github/brush-no-subgroups.py", ".github/brush-split-ssim.py", ".github/brush-atomic-choice.py", ".github/brush-debug-project.py"]
   workflow_dispatch:
 
 permissions:
@@ -44,6 +44,8 @@ jobs:
         run: python3 ours/.github/brush-split-ssim.py brush
       - name: The backward pass's way of adding gradients choosable (BRUSH_ATOMIC=float|cas|xchg; exchanges without float atomics)
         run: python3 ours/.github/brush-atomic-choice.py brush
+      - name: BRUSH_DEBUG_PROJECT=1 prints what the projection step saw (the Wing saw no splats)
+        run: python3 ours/.github/brush-debug-project.py brush
       - name: Rust for Android
         run: |
           rustup toolchain install stable --profile minimal
@@ -126,6 +128,7 @@ jobs:
           python3 ours/.github/brush-no-subgroups.py brush
           python3 ours/.github/brush-split-ssim.py brush
           python3 ours/.github/brush-atomic-choice.py brush
+          python3 ours/.github/brush-debug-project.py brush
       - name: Rust
         run: |
           rustup toolchain install stable --profile minimal
@@ -147,3 +150,8 @@ jobs:
           cargo test --locked -p brush-bench-test --test finite_diff -- --nocapture
           BRUSH_ATOMIC=cas cargo test --locked -p brush-bench-test --test finite_diff -- --nocapture
           BRUSH_ATOMIC=xchg cargo test --locked -p brush-bench-test --test finite_diff -- --nocapture
+      - name: Brush's training checks (as run on the Wing, where test_forward_rendering found no splats)
+        working-directory: brush
+        run: |
+          BRUSH_DEBUG_PROJECT=1 cargo test --locked -p brush-bench-test --test integration test_forward_rendering -- --nocapture
+          cargo test --locked -p brush-bench-test --test integration -- --nocapture
