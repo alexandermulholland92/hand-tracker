@@ -42,7 +42,7 @@ jobs:
         run: python3 ours/.github/brush-no-subgroups.py brush
       - name: The loss's backward pass in four plain passes (~650 ms of each ~700 ms step on the Wing before)
         run: python3 ours/.github/brush-split-ssim.py brush
-      - name: The backward pass's way of adding gradients choosable (BRUSH_ATOMIC=cas)
+      - name: The backward pass's way of adding gradients choosable (BRUSH_ATOMIC=float|cas|xchg; exchanges without float atomics)
         run: python3 ours/.github/brush-atomic-choice.py brush
       - name: Rust for Android
         run: |
@@ -65,20 +65,23 @@ jobs:
           # (the runner's newest NDK: a variable of the machine's, not of the workflow's)
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           cargo ndk -t arm64-v8a --platform 26 build --release --locked -p brush-cli
-      - name: Brush's gradient checks built for the phone too (run there by hand over adb)
+      - name: Brush's checks built for the phone too (run there by hand over adb)
         working-directory: brush
         run: |
-          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           set -eo pipefail
           # (cargo itself with the NDK's compilers: cargo-ndk's "test --no-run" and "build --test" left no test program)
           bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android26-clang"
           export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang" CXX_aarch64_linux_android="$bin/aarch64-linux-android26-clang++" AR_aarch64_linux_android="$bin/llvm-ar"
-          cargo test --release --locked --target aarch64-linux-android -p brush-bench-test --test finite_diff --no-run 2>&1 | tee test-build.log
-          f=$(sed -n 's/.*Executable tests\/finite_diff.rs (\(.*\))/\1/p' test-build.log | tail -1)
-          echo "test program: $f"
-          mkdir -p ../tests-out && cp "$f" ../tests-out/finite_diff && "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" ../tests-out/finite_diff
+          cargo test --release --locked --target aarch64-linux-android -p brush-bench-test --test finite_diff --test integration --no-run 2>&1 | tee test-build.log
+          cargo test --release --locked --target aarch64-linux-android -p brush-loss --test reference --test split_backward --no-run 2>&1 | tee -a test-build.log
+          mkdir -p ../tests-out
+          sed -n 's/.*Executable tests\/\([a-z_]*\)\.rs (\(.*\))/\1 \2/p' test-build.log | while read -r name f; do
+            echo "test program $name: $f"
+            cp "$f" "../tests-out/$name" && "$bin/llvm-strip" "../tests-out/$name"
+          done
           ls -la ../tests-out
+          [ -f ../tests-out/finite_diff ]
       - name: Packed as libbrush.so
         run: |
           set -e
@@ -138,8 +141,9 @@ jobs:
       - name: The loss's tests (Brush's own + the comparison)
         working-directory: brush
         run: cargo test --locked -p brush-loss -- --nocapture
-      - name: Brush's gradient checks, both ways of adding gradients (the Mac's own float atomics, and compare-and-swap)
+      - name: Brush's gradient checks, each way of adding gradients (the Mac's own float atomics, compare-and-swap, exchanges)
         working-directory: brush
         run: |
           cargo test --locked -p brush-bench-test --test finite_diff -- --nocapture
           BRUSH_ATOMIC=cas cargo test --locked -p brush-bench-test --test finite_diff -- --nocapture
+          BRUSH_ATOMIC=xchg cargo test --locked -p brush-bench-test --test finite_diff -- --nocapture
