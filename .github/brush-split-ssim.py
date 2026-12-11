@@ -14,9 +14,11 @@
 #   2. down each column: the blurred means and (co)variances, SSIM's partial derivatives times the loss's gradient,
 #   3. those three blurred along each row,
 #   4. down each column, plus the L1 term: the gradient of the loss with respect to each pixel.
+# and the forward loss (Brush's other shared-memory kernel, ~34 ms a step on the Wing after the above) as pass 1
+# then the loss down each column, summed per tile as Brush sums it.
 # The image's edges are padded as Brush's kernel pads them (the rendering with 0, the picture with 0, or the
 # background colour when it's composited). Brush's own kernel is kept (use_tiled_backward(true)), and a test
-# (tests/split_backward.rs, run on GitHub's Mac by the workflow) checks the two agree on odd-sized images with each
+# (tests/split_backward.rs, run on GitHub's Mac by the workflow) checks the two agree (the loss and its gradient) on odd-sized images with each
 # of the loss's options.
 #
 #   python3 brush-split-ssim.py <brush source folder>
@@ -299,6 +301,128 @@ KERNELS = r'''
         blurred[(ic + 2u32 * k) as usize] = a2;
     }
 
+    /// Forward (training's reduced form): down each column from `sums`, the L1 + SSIM loss per pixel, summed per
+    /// 16 x 16 tile into `partials` as Brush's kernel sums it (`[planes, tiles]`; alpha at `c == 3`).
+    #[allow(clippy::assign_op_pattern, clippy::fn_params_excessive_bools, clippy::too_many_arguments)]
+    #[cube(launch)]
+    pub fn split_loss_kernel<F: Float>(
+        pred: &Tensor<F>,
+        gt_packed: &Tensor<u32>,
+        sums: &Tensor<F>,
+        partials: &mut Tensor<F>,
+        h: u32,
+        w: u32,
+        cn: u32,
+        l1_weight: f32,
+        ssim_weight: f32,
+        rgb_weight: f32,
+        alpha_weight: f32,
+        bg_r: f32,
+        bg_g: f32,
+        bg_b: f32,
+        #[comptime] composite: bool,
+        #[comptime] mask: bool,
+    ) {
+        let c = CUBE_POS_Z;
+        let pix_y = CUBE_POS_Y * BLOCK_Y + UNIT_POS_Y;
+        let pix_x = CUBE_POS_X * BLOCK_X + UNIT_POS_X;
+        let in_bounds = pix_x < w && pix_y < h;
+        let tile_id = CUBE_POS_Y * CUBE_COUNT_X + CUBE_POS_X;
+        // (a thread past the image's edge reads a pixel inside it; its loss isn't counted)
+        let y = select(in_bounds, pix_y, 0u32);
+        let x = select(in_bounds, pix_x, 0u32);
+        let zero = F::cast_from(0.0_f32);
+        if c == 3u32 {
+            let idx = ((y * w + x) * cn + 3u32) as usize;
+            let (_, gt_a) = read_gt::<F>(gt_packed, 0u32, y, x, false, w);
+            let mut v = F::abs(pred[idx] - gt_a);
+            if mask {
+                v = v * gt_a;
+            }
+            let total = tile_sum::<F>(select(in_bounds, v, zero));
+            if UNIT_POS == 0u32 {
+                partials[(3u32 * num_tiles(h, w) + tile_id) as usize] =
+                    total * F::cast_from(alpha_weight);
+            }
+            terminate!();
+        }
+        let bg_c = if composite {
+            if c == 0u32 {
+                F::cast_from(bg_r)
+            } else if c == 1u32 {
+                F::cast_from(bg_g)
+            } else {
+                F::cast_from(bg_b)
+            }
+        } else {
+            F::cast_from(0.0_f32)
+        };
+        let bg_sq = bg_c * bg_c;
+        let plane = h * w;
+        let k = 3u32 * plane;
+        let col = c * plane + x;
+        let mut out0 = F::cast_from(0.0_f32);
+        let mut out1 = F::cast_from(0.0_f32);
+        let mut out2 = F::cast_from(0.0_f32);
+        let mut out3 = F::cast_from(0.0_f32);
+        let mut out4 = F::cast_from(0.0_f32);
+        #[unroll]
+        for d in 1u32..6u32 {
+            let w_d = gw::<F>(comptime![5u32 - d]);
+            let up = y < d;
+            let down = y + d >= h;
+            let it = col + (y - select(up, 0u32, d)) * w;
+            let ib = col + select(down, y, y + d) * w;
+            out0 += (select(up, zero, sums[it as usize]) + select(down, zero, sums[ib as usize])) * w_d;
+            out1 += (select(up, zero, sums[(it + k) as usize])
+                + select(down, zero, sums[(ib + k) as usize]))
+                * w_d;
+            out2 += (select(up, bg_c, sums[(it + 2u32 * k) as usize])
+                + select(down, bg_c, sums[(ib + 2u32 * k) as usize]))
+                * w_d;
+            out3 += (select(up, bg_sq, sums[(it + 3u32 * k) as usize])
+                + select(down, bg_sq, sums[(ib + 3u32 * k) as usize]))
+                * w_d;
+            out4 += (select(up, zero, sums[(it + 4u32 * k) as usize])
+                + select(down, zero, sums[(ib + 4u32 * k) as usize]))
+                * w_d;
+        }
+        let ic = col + y * w;
+        let wc = gw::<F>(5u32);
+        out0 += sums[ic as usize] * wc;
+        out1 += sums[(ic + k) as usize] * wc;
+        out2 += sums[(ic + 2u32 * k) as usize] * wc;
+        out3 += sums[(ic + 3u32 * k) as usize] * wc;
+        out4 += sums[(ic + 4u32 * k) as usize] * wc;
+
+        let two = F::cast_from(2.0_f32);
+        let mu1 = out0;
+        let mu2 = out2;
+        let mu1_sq = mu1 * mu1;
+        let mu2_sq = mu2 * mu2;
+        let sigma1_sq = F::max(zero, out1 - mu1_sq);
+        let sigma2_sq = F::max(zero, out3 - mu2_sq);
+        let sigma12 = out4 - mu1 * mu2;
+        let a = mu1_sq + mu2_sq + F::new(C1);
+        let b = sigma1_sq + sigma2_sq + F::new(C2);
+        let c_top = two * mu1 * mu2 + F::new(C1);
+        let d_top = two * sigma12 + F::new(C2);
+        let raw = (c_top * d_top) / (a * b);
+        let val = clamp(raw, F::cast_from(-1.0_f32), F::cast_from(1.0_f32));
+
+        let (p1, p2) = split_pair::<F>(pred, gt_packed, c, y, x, false, cn, w, bg_c, composite);
+        let l1 = F::abs(p1 - p2);
+        let mut loss_v = F::cast_from(l1_weight) * l1 + F::cast_from(ssim_weight) * val;
+        if mask {
+            let (_, gt_a) = read_gt::<F>(gt_packed, c, y, x, false, w);
+            loss_v = loss_v * gt_a;
+        }
+        let total = tile_sum::<F>(select(in_bounds, loss_v, zero));
+        if UNIT_POS == 0u32 {
+            partials[(c * num_tiles(h, w) + tile_id) as usize] = total * F::cast_from(rgb_weight);
+        }
+    }
+
     /// Pass 4: down each column, plus the L1 term: `dL/dpred` (`[H, W, C]`). Alpha (`c == 3`) as Brush's kernel.
     #[allow(clippy::assign_op_pattern, clippy::fn_params_excessive_bools, clippy::too_many_arguments)]
     #[cube(launch)]
@@ -435,6 +559,80 @@ KERNELS = r'''
 
 swap("    /// Decode `gt_packed` to `[H, W, 3]` f32 RGB.", KERNELS + "    /// Decode `gt_packed` to `[H, W, 3]` f32 RGB.")
 
+swap("fn launch_image_forward(\n", "fn launch_image_forward_tiled(\n")
+
+FORWARD = r"""/// (Hand Tracker's patch) Training's forward loss: the rows pass, then the loss down each column. The per-pixel
+/// map for eval stays Brush's kernel.
+fn launch_image_forward(
+    pred: CubeTensor,
+    gt_packed: CubeTensor,
+    cfg: ImageLossConfig,
+    reduce: bool,
+) -> CubeTensor {
+    use burn::cubecl::prelude::CubeDim;
+
+    if !reduce || TILED_BACKWARD.load(std::sync::atomic::Ordering::Relaxed) {
+        return launch_image_forward_tiled(pred, gt_packed, cfg, reduce);
+    }
+    let pred = into_contiguous(pred);
+    let gt_packed = into_contiguous(gt_packed);
+    let (h, w, cn) = image_dims(&pred, &gt_packed);
+    let planes = planes(&cfg, cn);
+    let (rgb_weight, alpha_weight) = channel_weights(&cfg, h, w);
+    let composite = cfg.composite_bg.is_some();
+    let bg = cfg.composite_bg.unwrap_or(Vec3::ZERO);
+    let device = pred.device.clone();
+    let plane = h as usize * w as usize;
+    let sums = create_tensor([5 * 3 * plane], &device, DType::F32);
+    let partials = create_tensor(
+        [planes as usize, loss_tiles(h as usize, w as usize)],
+        &device,
+        DType::F32,
+    );
+    let client = pred.client.clone();
+    let dim = CubeDim::new_2d(kernels::BLOCK_X, kernels::BLOCK_Y);
+    kernels::split_rows_kernel::launch::<f32>(
+        &client,
+        cube_count_3d(3, h, w),
+        dim,
+        pred.clone().into_tensor_arg(),
+        gt_packed.clone().into_tensor_arg(),
+        sums.clone().into_tensor_arg(),
+        h,
+        w,
+        cn,
+        bg.x,
+        bg.y,
+        bg.z,
+        composite,
+    );
+    kernels::split_loss_kernel::launch::<f32>(
+        &client,
+        cube_count_3d(planes, h, w),
+        dim,
+        pred.into_tensor_arg(),
+        gt_packed.into_tensor_arg(),
+        sums.into_tensor_arg(),
+        partials.clone().into_tensor_arg(),
+        h,
+        w,
+        cn,
+        cfg.l1_weight,
+        cfg.ssim_weight,
+        rgb_weight,
+        alpha_weight,
+        bg.x,
+        bg.y,
+        bg.z,
+        composite,
+        cfg.mask,
+    );
+    partials
+}
+
+"""
+swap("fn launch_image_forward_tiled(\n", FORWARD + "fn launch_image_forward_tiled(\n")
+
 swap("fn launch_image_backward(\n", "fn launch_image_backward_tiled(\n")
 
 HOST = r'''/// (Hand Tracker's patch) Brush's own single-kernel backward pass instead of the four-pass one, for comparing.
@@ -565,7 +763,14 @@ fn pattern(n: usize, scale: u32, offset: u32) -> Vec<u8> {
     (0..n).map(|i| ((i as u32 * scale + offset) % 251) as u8).collect()
 }
 
-async fn gradient(device: &Device, h: usize, w: usize, cn: usize, cfg: ImageLossConfig, tiled: bool) -> Vec<f32> {
+async fn gradient(
+    device: &Device,
+    h: usize,
+    w: usize,
+    cn: usize,
+    cfg: ImageLossConfig,
+    tiled: bool,
+) -> (f32, Vec<f32>) {
     let a = pattern(h * w * cn, 5, 1);
     let b = pattern(h * w * 4, 7, 11);
     let values: Vec<f32> = a.iter().map(|&v| v as f32 / 255.0).collect();
@@ -577,9 +782,16 @@ async fn gradient(device: &Device, h: usize, w: usize, cn: usize, cfg: ImageLoss
     let gt: Tensor<2, Int> = Tensor::from_data(TensorData::new(packed, [h, w]), device);
     use_tiled_backward(tiled);
     let loss = image_loss(pred.clone(), gt, cfg);
+    let value: Vec<f32> = loss
+        .clone()
+        .into_data_async()
+        .await
+        .expect("readback")
+        .try_to_vec()
+        .expect("vec");
     let grads = loss.backward();
     let g = pred.grad(&grads).expect("a gradient");
-    g.into_data_async().await.expect("readback").try_to_vec().expect("vec")
+    (value[0], g.into_data_async().await.expect("readback").try_to_vec().expect("vec"))
 }
 
 #[tokio::test]
@@ -612,8 +824,13 @@ async fn split_backward_matches_tiled() {
     let mut worst = 0.0_f32;
     for (h, w) in [(37, 53), (64, 48), (5, 9), (120, 97)] {
         for (name, cfg, cn) in cases {
-            let tiled = gradient(&device, h, w, cn, cfg, true).await;
-            let split = gradient(&device, h, w, cn, cfg, false).await;
+            let (loss_t, tiled) = gradient(&device, h, w, cn, cfg, true).await;
+            let (loss_s, split) = gradient(&device, h, w, cn, cfg, false).await;
+            println!("{h}x{w} {name}: loss {loss_t} (Brush's) vs {loss_s}");
+            assert!(
+                (loss_t - loss_s).abs() <= 1e-5 * loss_t.abs().max(1e-3),
+                "{h}x{w} {name}: losses differ, {loss_t} vs {loss_s}"
+            );
             assert_eq!(tiled.len(), split.len());
             let scale = tiled.iter().map(|v| v.abs()).fold(0.0_f32, f32::max).max(1e-12);
             let diff = tiled
