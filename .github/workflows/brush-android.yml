@@ -1,0 +1,69 @@
+# Brush (Gaussian splats, github.com/ArthurBrussee/brush) for Android phones: its headless trainer (brush-cli) built for
+# 64-bit ARM, as a program 3D Models runs on the phone itself after COLMAP has placed the pictures (the user,
+# 2026-12-10: "start on the phone splats", "Brush in the app"). Named libbrush.so so Android installs it with the app's
+# native libraries, where an app may run programs from (as libcolmap.so and libopenmvs.so are). It uses the phone's own
+# Vulkan driver (libvulkan.so, every Android 7+ phone's), loaded when it starts.
+name: Brush for Android
+
+on:
+  push:
+    branches: [brush-android]
+    paths: [".github/workflows/brush-android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BRUSH_COMMIT: d43bd1e6b232c4d85112bdf7ad1c317b3973915e # (main, 2026-11-22: the version with brush-cli)
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Brush's source
+        run: |
+          git init -q brush && cd brush
+          git remote add origin https://github.com/ArthurBrussee/brush.git
+          git fetch -q --depth 1 origin "$BRUSH_COMMIT" && git checkout -q FETCH_HEAD
+      - name: Rust for Android
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --locked
+          rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            brush/target
+          key: brush-android-${{ env.BRUSH_COMMIT }}
+      - name: Build brush-cli
+        working-directory: brush
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: cargo ndk -t arm64-v8a --platform 26 build --release --locked -p brush-cli
+      - name: Packed as libbrush.so
+        run: |
+          set -e
+          f=brush/target/aarch64-linux-android/release/brush-cli
+          mkdir -p out
+          cp "$f" out/libbrush.so
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$bin/llvm-strip" out/libbrush.so
+          # (every library it loads must be the phone's own: Android's system libraries)
+          "$bin/llvm-readelf" -d out/libbrush.so | grep NEEDED
+          for need in $("$bin/llvm-readelf" -d out/libbrush.so | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'); do
+            case "$need" in libc.so|libm.so|libdl.so|liblog.so|libandroid.so|libvulkan.so) ;; *) echo "loads $need, which phones haven't got"; exit 1;; esac
+          done
+          cp brush/LICENSE out/LICENSE-brush.txt
+          echo "Brush ($BRUSH_COMMIT) brush-cli for Android arm64-v8a, built by .github/workflows/brush-android.yml" > out/VERSION.txt
+          ls -la out
+          (cd out && zip -q9 ../brush-android-arm64-v8a.zip *)
+          sha256sum brush-android-arm64-v8a.zip; stat -c %s brush-android-arm64-v8a.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brush-android-arm64-v8a
+          path: brush-android-arm64-v8a.zip
