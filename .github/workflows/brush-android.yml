@@ -8,7 +8,7 @@ name: Brush for Android
 on:
   push:
     branches: [brush-android]
-    paths: [".github/workflows/brush-android.yml", ".github/brush-no-subgroups.py"]
+    paths: [".github/workflows/brush-android.yml", ".github/brush-no-subgroups.py", ".github/brush-split-ssim.py"]
   workflow_dispatch:
 
 permissions:
@@ -40,6 +40,8 @@ jobs:
           RS
       - name: Without GPU subgroup operations (phones with them for compute only, as the LG Wing's Adreno 620)
         run: python3 ours/.github/brush-no-subgroups.py brush
+      - name: The loss's backward pass in four plain passes (~650 ms of each ~700 ms step on the Wing before)
+        run: python3 ours/.github/brush-split-ssim.py brush
       - name: Rust for Android
         run: |
           rustup toolchain install stable --profile minimal
@@ -53,7 +55,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             brush/target
-          key: brush-android-${{ env.BRUSH_COMMIT }}-${{ hashFiles('.github/brush-no-subgroups.py') }}
+          key: brush-android-${{ env.BRUSH_COMMIT }}-${{ hashFiles('ours/.github/*.py') }}
           restore-keys: brush-android-${{ env.BRUSH_COMMIT }}
       - name: Build brush-cli
         working-directory: brush
@@ -83,3 +85,35 @@ jobs:
         with:
           name: brush-android-arm64-v8a
           path: brush-android-arm64-v8a.zip
+
+  # The four-pass backward pass checked against Brush's own on a real GPU (GitHub's Macs have one; Brush's own tests
+  # run there too).
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ours
+      - name: Brush's source, patched as above
+        run: |
+          git init -q brush && cd brush
+          git remote add origin https://github.com/ArthurBrussee/brush.git
+          git fetch -q --depth 1 origin "$BRUSH_COMMIT" && git checkout -q FETCH_HEAD
+          cd ..
+          python3 ours/.github/brush-no-subgroups.py brush
+          python3 ours/.github/brush-split-ssim.py brush
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            brush/target
+          key: brush-test-mac-${{ env.BRUSH_COMMIT }}-${{ hashFiles('ours/.github/*.py') }}
+          restore-keys: brush-test-mac-${{ env.BRUSH_COMMIT }}
+      - name: The loss's tests (Brush's own + the comparison)
+        working-directory: brush
+        run: cargo test --locked -p brush-loss -- --nocapture
