@@ -75,7 +75,7 @@ jobs:
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android26-clang"
           export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang" CXX_aarch64_linux_android="$bin/aarch64-linux-android26-clang++" AR_aarch64_linux_android="$bin/llvm-ar"
           cargo test --release --locked --target aarch64-linux-android -p brush-bench-test --test finite_diff --no-run 2>&1 | tee test-build.log
-          f=$(grep -o 'target/aarch64-linux-android/release/deps/finite_diff-[0-9a-f]*' test-build.log | tail -1)
+          f=$(sed -n 's/.*Executable tests\/finite_diff.rs (\(.*\))//p' test-build.log | tail -1)
           echo "test program: $f"
           mkdir -p ../tests-out && cp "$f" ../tests-out/finite_diff && "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" ../tests-out/finite_diff
           ls -la ../tests-out
