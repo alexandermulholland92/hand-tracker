@@ -1,4 +1,4 @@
-# BRUSH_DEBUG_PROJECT=1: after Brush's projection step (the one that decides which splats the camera sees), print how
+# BRUSH_DEBUG_PROJECT=1 (=readout: only what it read back, the kernel itself unchanged): after Brush's projection step (the one that decides which splats the camera sees), print how
 # many splats got past each of its stages, and which early exit each unseen splat took: each exit writes its number
 # (negative) into the splat's max_radius, only in this mode (a comptime switch, so the normal kernel is unchanged).
 # Also the first splat's numbers as the GPU holds them. For the LG Wing, where every splat ended up unseen (Brush's own
@@ -79,7 +79,7 @@ probe("    let bb = get_tile_bbox(mean2d_x, mean2d_y, ex, ey, u.tile_bw, u.tile_
 
 ren = "crates/brush-render/src/render.rs"
 patch(ren, "                bwd_info,\n                camera.camera_model,\n",
-      "                bwd_info,\n                camera.camera_model,\n                std::env::var(\"BRUSH_DEBUG_PROJECT\").is_ok(),\n")
+      "                bwd_info,\n                camera.camera_model,\n                std::env::var(\"BRUSH_DEBUG_PROJECT\").is_ok_and(|v| v != \"readout\"),\n")
 patch(ren, """            let tp = TransactionPrimitive::<Self>::new(
                 vec![],
                 vec![],

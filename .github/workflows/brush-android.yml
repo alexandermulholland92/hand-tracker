@@ -8,7 +8,7 @@ name: Brush for Android
 on:
   push:
     branches: [brush-android]
-    paths: [".github/workflows/brush-android.yml", ".github/brush-no-subgroups.py", ".github/brush-split-ssim.py", ".github/brush-atomic-choice.py", ".github/brush-debug-project.py", ".github/brush-finite-check.py"]
+    paths: [".github/workflows/brush-android.yml", ".github/brush-no-subgroups.py", ".github/brush-split-ssim.py", ".github/brush-atomic-choice.py", ".github/brush-debug-project.py", ".github/brush-finite-check.py", ".github/cubecl-wgsl-swap.py"]
   workflow_dispatch:
 
 permissions:
@@ -63,6 +63,14 @@ jobs:
             brush/target
           key: brush-android-${{ env.BRUSH_COMMIT }}-${{ hashFiles('ours/.github/*.py') }}
           restore-keys: brush-android-${{ env.BRUSH_COMMIT }}
+      - name: CUBECL_WGSL_DIR swaps a kernel's WGSL for one from a folder (shader changes tried on a phone without a rebuild)
+        working-directory: brush
+        run: |
+          set -e
+          cargo fetch --locked
+          python3 ../ours/.github/cubecl-wgsl-swap.py ~/.cargo/git/checkouts
+          # (cargo doesn't look at a git dependency's files again once it's built, so the cached build of it goes)
+          cargo clean --release --target aarch64-linux-android -p cubecl-wgpu || true
       - name: Build brush-cli
         working-directory: brush
         run: |
