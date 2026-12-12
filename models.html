@@ -168,6 +168,11 @@
       <b>3. Build it</b>
       <div class="toolbar" style="margin-top:4px">
         <label>With <select id="buildWith"></select></label>
+        <select id="buildSplats" hidden title="A mesh (COLMAP + OpenMVS), or Gaussian splats trained on this phone (Brush) with a mesh made from them">
+          <option value="0">A mesh</option>
+          <option value="5000">Splats: quick (5,000 steps)</option>
+          <option value="30000">Splats: best (30,000 steps)</option>
+        </select>
         <button id="buildGo" class="primary" disabled>Build</button>
         <button id="buildStop" hidden>Stop</button>
       </div>
@@ -191,6 +196,7 @@
       <span id="modelTitle"></span>
       <button id="fitBtn" title="The whole model in view again" disabled>Fit</button>
       <button id="gridBtn" aria-pressed="true" title="The floor grid under the model">Grid</button>
+      <button id="splatBtn" aria-pressed="true" hidden title="This model was built as Gaussian splats: show the splats (pressed) or the mesh made from them">Splats</button>
       <button id="handsBtn" aria-pressed="false" title="Turn, zoom and move the model with your hands in front of the camera">Use my hands</button>
       <select id="handsCamera" hidden title="The camera that sees your hands"></select>
       <button id="exportBtn" aria-pressed="false" title="Save the model as files: GLB, glTF, OBJ, PLY, STL or USDZ, as many as you like at once" disabled>Save as…</button>
@@ -236,6 +242,7 @@
 <script src="model-library.js"></script>
 <script src="model-import.js"></script>
 <script src="model-view.js"></script>
+<script src="model-splat.js"></script>
 <script src="model-export.js"></script>
 <script src="model-ar.js"></script>
 <script src="model-depth.js"></script>

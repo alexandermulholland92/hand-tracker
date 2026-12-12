@@ -9250,6 +9250,72 @@ async function checkModelsIn(js) {
       ps.read === 36 && ps.kept === 36 && ps.posed === 36 && ps.used === 36 && ps.lost === 0 && ps.mpu === 1 && near(ps.size[0], 0.1, 4) && near(ps.size[1], 0.0755, 4) && near(ps.size[2], 0.06, 4), JSON.stringify(ps));
     check("...the same with the phone held upright (its depth pictures a quarter turn from level) and its first 3 depth pictures empty: started from the 4th, the table found by the phone's own up, the same size",
       ps.upright.read === 39 && ps.upright.used === 36 && ps.upright.lost === 0 && !/No table/.test(ps.upright.note) && near(ps.upright.size[0], 0.1, 4) && near(ps.upright.size[1], 0.0755, 4) && near(ps.upright.size[2], 0.06, 4), JSON.stringify(ps.upright));
+    // ...and built from its colour pictures, where there's WebGPU (the user, 2026-12-10: the depth scan "keeps coming out
+    // flat and unrecognizable"): a small board (3.8 cm square, 5 mm thick) with a lens (1.5 cm across, 2.7 cm high) on a
+    // wooden table, 100 pictures 1280 x 720 going round it 1.5 times, its depth only the table's (as ARCore's smoothed depth
+    // has a small object flat on it), the phone's places drifting as tracking does (0.02 degrees and 0.1 mm a picture,
+    // and a little jitter) -> matched (each picture with those taken just before and after it), at its real size: the
+    // lens standing up out of a flat board
+    const as = await mjs(`(async () => {
+      if (!window.ModelMvs || ModelMvs.ready()) return { skipped: window.ModelMvs ? ModelMvs.ready() : "no ModelMvs" };
+      const T = THREE, W = 1280, H = 720, FOV = 60, N = 100, DW = 160, DH = 90;
+      let seed = 11; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+      const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+      const noiseTex = (base, n, size, light) => { const c = document.createElement("canvas"); c.width = c.height = 512; const g = c.getContext("2d"); g.fillStyle = base; g.fillRect(0, 0, 512, 512);
+        for (let k = 0; k < n; k++) { g.fillStyle = "hsl(" + Math.floor(rnd() * 360) + ", 40%, " + (light[0] + Math.floor(rnd() * light[1])) + "%)"; g.beginPath(); g.arc(rnd() * 512, rnd() * 512, 1 + rnd() * size, 0, 7); g.fill(); }
+        const t = new T.CanvasTexture(c); t.encoding = T.sRGBEncoding; t.anisotropy = 16; return t; };
+      const wc = document.createElement("canvas"); wc.width = wc.height = 512; const wg = wc.getContext("2d");
+      for (let y = 0; y < 512; y++) { wg.fillStyle = "hsl(28, 45%, " + (30 + 10 * Math.sin(y * 0.15 + Math.sin(y * 0.02) * 4) + 6 * rnd()) + "%)"; wg.fillRect(0, y, 512, 1); }
+      const wt = new T.CanvasTexture(wc); wt.encoding = T.sRGBEncoding; wt.wrapS = wt.wrapT = T.RepeatWrapping; wt.repeat.set(3, 3);
+      const scene = new T.Scene(); scene.background = new T.Color(0x9aa3ad);
+      const table = new T.Mesh(new T.PlaneGeometry(1.2, 1.2), new T.MeshBasicMaterial({ map: wt })); table.rotation.x = -Math.PI / 2; scene.add(table);
+      const side = new T.MeshBasicMaterial({ color: 0x223322 });
+      const board = new T.Mesh(new T.BoxGeometry(0.038, 0.005, 0.038), [side, side, new T.MeshBasicMaterial({ map: noiseTex("#1a2a20", 1800, 3, [20, 60]) }), side, side, side]); board.position.y = 0.0025; scene.add(board);
+      const lens = new T.Mesh(new T.CylinderGeometry(0.0075, 0.0075, 0.022, 64), new T.MeshBasicMaterial({ map: noiseTex("#303030", 1500, 2, [15, 70]) })); lens.position.y = 0.016; scene.add(lens);
+      const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); renderer.setPixelRatio(1); renderer.setSize(W, H); renderer.outputEncoding = T.sRGBEncoding;
+      const camera = new T.PerspectiveCamera(FOV, W / H, 0.01, 10);
+      const fd = (H / 2 / Math.tan((FOV * Math.PI) / 360)) * DW / W;
+      const parts = [], dw = [0, 0, 0], dt = [0, 0, 0];
+      for (let n = 0; n < N; n++) {
+        const a = (n / N) * Math.PI * 3, eye = [0.3 * Math.sin(a), 0.17 + 0.1 * (n / N), 0.3 * Math.cos(a)];
+        camera.position.set(...eye); camera.lookAt(0.01 * Math.sin(n), 0.01, 0.01 * Math.cos(n)); camera.updateMatrixWorld(true);
+        renderer.render(scene, camera);
+        const jpeg = new Uint8Array(await (await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.9))).arrayBuffer());
+        const e = camera.matrixWorld.elements, r = [e[0], e[1], e[2]], d = [-e[4], -e[5], -e[6]], f = [-e[8], -e[9], -e[10]];
+        const depth = new Uint16Array(DW * DH);
+        for (let v = 0; v < DH; v++) for (let u = 0; u < DW; u++) {
+          const x = (u + 0.5 - DW / 2) / fd, y = (v + 0.5 - DH / 2) / fd, dir = [0, 1, 2].map((q) => r[q] * x + d[q] * y + f[q]);
+          if (dir[1] < -1e-9) depth[v * DW + u] = Math.round((-eye[1] / dir[1]) * 1000 + 2 * gauss());
+        }
+        for (let q = 0; q < 3; q++) { dw[q] += ((0.02 * Math.PI) / 180) * gauss() / 1.7; dt[q] += 0.0001 * gauss() / 1.7; }
+        const w = dw.map((x) => x + 0.0003 * gauss()), th = Math.hypot(...w) || 1e-12, kx = w.map((x) => x / th);
+        const K = [0, -kx[2], kx[1], kx[2], 0, -kx[0], -kx[1], kx[0], 0], sn = Math.sin(th), c1 = 1 - Math.cos(th);
+        const Rn = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => (i % 4 === 0 ? 1 : 0) + sn * K[i] + c1 * [0, 1, 2].reduce((s, j) => s + K[3 * Math.floor(i / 3) + j] * K[3 * j + (i % 3)], 0));
+        const R0 = [r[0], d[0], f[0], r[1], d[1], f[1], r[2], d[2], f[2]];
+        const R = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => [0, 1, 2].reduce((s, j) => s + Rn[3 * Math.floor(i / 3) + j] * R0[3 * j + (i % 3)], 0));
+        const t = eye.map((x, q) => x + dt[q] + 0.0003 * gauss());
+        const head = new TextEncoder().encode(JSON.stringify({ w: DW, h: DH, fx: fd, fy: fd, cx: DW / 2, cy: DH / 2, colourW: W, colourH: H, u: 1000 + n * 200, pose: { R, t }, depthBytes: depth.byteLength, colourBytes: jpeg.length }));
+        const len = new Uint8Array(4); new DataView(len.buffer).setUint32(0, head.length, true);
+        parts.push(len, head, new Uint8Array(depth.buffer), jpeg);
+      }
+      renderer.dispose();
+      const file = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { file.set(p, at); at += p.length; }
+      ModelCapture.clear();
+      await ModelCapture.fromDepthScan(ModelCapture.readDepthScan(file), {});
+      const r = await ModelBuild.build("scan", [], { mode: "moves" });
+      ModelCapture.clear();
+      const o = await ModelView.load(r.glb); o.updateMatrixWorld(true);
+      const b = ModelView.box(o), m = r.metresPerUnit, size = b.getSize(new T.Vector3()).toArray().map((x) => x * m);
+      // (the highest point within 5 mm of the middle: the lens's top; and over the board, 12 to 17 mm out along its sides)
+      const c = b.getCenter(new T.Vector3()), v = new T.Vector3(); let lensTop = 0, boardTop = 0;
+      o.traverse((mm) => { const pos = mm.isMesh && mm.geometry.getAttribute("position"); if (!pos) return;
+        for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(mm.matrixWorld); const dx = (v.x - c.x) * m, dz = (v.z - c.z) * m, y = (v.y - b.min.y) * m, rr = Math.hypot(dx, dz);
+          if (rr < 0.005) lensTop = Math.max(lensTop, y); if (Math.max(Math.abs(dx), Math.abs(dz)) > 0.012 && Math.max(Math.abs(dx), Math.abs(dz)) < 0.017) boardTop = Math.max(boardTop, y); } });
+      ModelView.release(o);
+      return { source: r.source, sized: !!m, size: size.map((x) => +(x * 1000).toFixed(1)), lensTop: +(lensTop * 1000).toFixed(1), boardTop: +(boardTop * 1000).toFixed(1), note: r.note };
+    })()`, 900000);
+    check("...and built from its colour pictures (WebGPU), its depth only the table's and its places drifting as a phone's tracking does: a 3.8 cm board with a 2.7 cm lens on it comes out at its real size, not flat: the lens's top 2.7 cm up (within 5 mm), the board under 9 mm high round it, 3.8 cm across (within 8 mm)",
+      as.skipped !== undefined || (as.sized && near(as.lensTop / 1000, 0.027, 5) && as.boardTop < 9 && near(as.size[0] / 1000, 0.038, 8) && near(as.size[2] / 1000, 0.038, 8)), JSON.stringify(as));
     // Seeing a model in AR (model-ar.js): the Android app's pack of it (plain meshes in metres: the box, set 12 cm
     // across, stood on the floor), and AR offered only where there is some (not in the computer app)
     const ar = await mjs(`(async () => {
@@ -9524,72 +9590,6 @@ async function checkModelsIn(js) {
       const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); renderer.setPixelRatio(1); renderer.outputEncoding = T.sRGBEncoding; renderer.shadowMap.enabled = true; renderer.setSize(W, H);
       const camera = new T.PerspectiveCamera(70, W / H, 0.01, 10), shots = [];
       for (let k = 0; k < 60; k++) {
-    // ...and built from its colour pictures, where there's WebGPU (the user, 2026-12-10: the depth scan "keeps coming out
-    // flat and unrecognizable"): a small board (3.8 cm square, 5 mm thick) with a lens (1.5 cm across, 2.7 cm high) on a
-    // wooden table, 100 pictures 1280 x 720 going round it 1.5 times, its depth only the table's (as ARCore's smoothed depth
-    // has a small object flat on it), the phone's places drifting as tracking does (0.02 degrees and 0.1 mm a picture,
-    // and a little jitter) -> matched (each picture with those taken just before and after it), at its real size: the
-    // lens standing up out of a flat board
-    const as = await mjs(`(async () => {
-      if (!window.ModelMvs || ModelMvs.ready()) return { skipped: window.ModelMvs ? ModelMvs.ready() : "no ModelMvs" };
-      const T = THREE, W = 1280, H = 720, FOV = 60, N = 100, DW = 160, DH = 90;
-      let seed = 11; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-      const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
-      const noiseTex = (base, n, size, light) => { const c = document.createElement("canvas"); c.width = c.height = 512; const g = c.getContext("2d"); g.fillStyle = base; g.fillRect(0, 0, 512, 512);
-        for (let k = 0; k < n; k++) { g.fillStyle = "hsl(" + Math.floor(rnd() * 360) + ", 40%, " + (light[0] + Math.floor(rnd() * light[1])) + "%)"; g.beginPath(); g.arc(rnd() * 512, rnd() * 512, 1 + rnd() * size, 0, 7); g.fill(); }
-        const t = new T.CanvasTexture(c); t.encoding = T.sRGBEncoding; t.anisotropy = 16; return t; };
-      const wc = document.createElement("canvas"); wc.width = wc.height = 512; const wg = wc.getContext("2d");
-      for (let y = 0; y < 512; y++) { wg.fillStyle = "hsl(28, 45%, " + (30 + 10 * Math.sin(y * 0.15 + Math.sin(y * 0.02) * 4) + 6 * rnd()) + "%)"; wg.fillRect(0, y, 512, 1); }
-      const wt = new T.CanvasTexture(wc); wt.encoding = T.sRGBEncoding; wt.wrapS = wt.wrapT = T.RepeatWrapping; wt.repeat.set(3, 3);
-      const scene = new T.Scene(); scene.background = new T.Color(0x9aa3ad);
-      const table = new T.Mesh(new T.PlaneGeometry(1.2, 1.2), new T.MeshBasicMaterial({ map: wt })); table.rotation.x = -Math.PI / 2; scene.add(table);
-      const side = new T.MeshBasicMaterial({ color: 0x223322 });
-      const board = new T.Mesh(new T.BoxGeometry(0.038, 0.005, 0.038), [side, side, new T.MeshBasicMaterial({ map: noiseTex("#1a2a20", 1800, 3, [20, 60]) }), side, side, side]); board.position.y = 0.0025; scene.add(board);
-      const lens = new T.Mesh(new T.CylinderGeometry(0.0075, 0.0075, 0.022, 64), new T.MeshBasicMaterial({ map: noiseTex("#303030", 1500, 2, [15, 70]) })); lens.position.y = 0.016; scene.add(lens);
-      const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); renderer.setPixelRatio(1); renderer.setSize(W, H); renderer.outputEncoding = T.sRGBEncoding;
-      const camera = new T.PerspectiveCamera(FOV, W / H, 0.01, 10);
-      const fd = (H / 2 / Math.tan((FOV * Math.PI) / 360)) * DW / W;
-      const parts = [], dw = [0, 0, 0], dt = [0, 0, 0];
-      for (let n = 0; n < N; n++) {
-        const a = (n / N) * Math.PI * 3, eye = [0.3 * Math.sin(a), 0.17 + 0.1 * (n / N), 0.3 * Math.cos(a)];
-        camera.position.set(...eye); camera.lookAt(0.01 * Math.sin(n), 0.01, 0.01 * Math.cos(n)); camera.updateMatrixWorld(true);
-        renderer.render(scene, camera);
-        const jpeg = new Uint8Array(await (await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.9))).arrayBuffer());
-        const e = camera.matrixWorld.elements, r = [e[0], e[1], e[2]], d = [-e[4], -e[5], -e[6]], f = [-e[8], -e[9], -e[10]];
-        const depth = new Uint16Array(DW * DH);
-        for (let v = 0; v < DH; v++) for (let u = 0; u < DW; u++) {
-          const x = (u + 0.5 - DW / 2) / fd, y = (v + 0.5 - DH / 2) / fd, dir = [0, 1, 2].map((q) => r[q] * x + d[q] * y + f[q]);
-          if (dir[1] < -1e-9) depth[v * DW + u] = Math.round((-eye[1] / dir[1]) * 1000 + 2 * gauss());
-        }
-        for (let q = 0; q < 3; q++) { dw[q] += ((0.02 * Math.PI) / 180) * gauss() / 1.7; dt[q] += 0.0001 * gauss() / 1.7; }
-        const w = dw.map((x) => x + 0.0003 * gauss()), th = Math.hypot(...w) || 1e-12, kx = w.map((x) => x / th);
-        const K = [0, -kx[2], kx[1], kx[2], 0, -kx[0], -kx[1], kx[0], 0], sn = Math.sin(th), c1 = 1 - Math.cos(th);
-        const Rn = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => (i % 4 === 0 ? 1 : 0) + sn * K[i] + c1 * [0, 1, 2].reduce((s, j) => s + K[3 * Math.floor(i / 3) + j] * K[3 * j + (i % 3)], 0));
-        const R0 = [r[0], d[0], f[0], r[1], d[1], f[1], r[2], d[2], f[2]];
-        const R = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => [0, 1, 2].reduce((s, j) => s + Rn[3 * Math.floor(i / 3) + j] * R0[3 * j + (i % 3)], 0));
-        const t = eye.map((x, q) => x + dt[q] + 0.0003 * gauss());
-        const head = new TextEncoder().encode(JSON.stringify({ w: DW, h: DH, fx: fd, fy: fd, cx: DW / 2, cy: DH / 2, colourW: W, colourH: H, u: 1000 + n * 200, pose: { R, t }, depthBytes: depth.byteLength, colourBytes: jpeg.length }));
-        const len = new Uint8Array(4); new DataView(len.buffer).setUint32(0, head.length, true);
-        parts.push(len, head, new Uint8Array(depth.buffer), jpeg);
-      }
-      renderer.dispose();
-      const file = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { file.set(p, at); at += p.length; }
-      ModelCapture.clear();
-      await ModelCapture.fromDepthScan(ModelCapture.readDepthScan(file), {});
-      const r = await ModelBuild.build("scan", [], { mode: "moves" });
-      ModelCapture.clear();
-      const o = await ModelView.load(r.glb); o.updateMatrixWorld(true);
-      const b = ModelView.box(o), m = r.metresPerUnit, size = b.getSize(new T.Vector3()).toArray().map((x) => x * m);
-      // (the highest point within 5 mm of the middle: the lens's top; and over the board, 12 to 17 mm out along its sides)
-      const c = b.getCenter(new T.Vector3()), v = new T.Vector3(); let lensTop = 0, boardTop = 0;
-      o.traverse((mm) => { const pos = mm.isMesh && mm.geometry.getAttribute("position"); if (!pos) return;
-        for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(mm.matrixWorld); const dx = (v.x - c.x) * m, dz = (v.z - c.z) * m, y = (v.y - b.min.y) * m, rr = Math.hypot(dx, dz);
-          if (rr < 0.005) lensTop = Math.max(lensTop, y); if (Math.max(Math.abs(dx), Math.abs(dz)) > 0.012 && Math.max(Math.abs(dx), Math.abs(dz)) < 0.017) boardTop = Math.max(boardTop, y); } });
-      ModelView.release(o);
-      return { source: r.source, sized: !!m, size: size.map((x) => +(x * 1000).toFixed(1)), lensTop: +(lensTop * 1000).toFixed(1), boardTop: +(boardTop * 1000).toFixed(1), note: r.note };
-    })()`, 900000);
-    check("...and built from its colour pictures (WebGPU), its depth only the table's and its places drifting as a phone's tracking does: a 3.8 cm board with a 2.7 cm lens on it comes out at its real size, not flat: the lens's top 2.7 cm up (within 5 mm), the board under 9 mm high round it, 3.8 cm across (within 8 mm)",
-      as.skipped !== undefined || (as.sized && near(as.lensTop / 1000, 0.027, 5) && as.boardTop < 9 && near(as.size[0] / 1000, 0.038, 8) && near(as.size[2] / 1000, 0.038, 8)), JSON.stringify(as));
         const az = (k / 60) * Math.PI * 2 + 0.3 * rnd(), el = ([45, 60, 75][k % 3] * Math.PI) / 180, d = 0.3 * (0.9 + 0.2 * rnd());
         camera.position.set(d * Math.cos(el) * Math.sin(az), d * Math.sin(el), d * Math.cos(el) * Math.cos(az));
         camera.lookAt((rnd() - 0.5) * 0.02, 0, (rnd() - 0.5) * 0.02); camera.rotateZ((rnd() - 0.5) * 0.3);
@@ -9713,6 +9713,58 @@ async function checkModelsIn(js) {
     })()`);
     check("...a camera board under a desk lamp in a dim room (dark, soft shadows on the paper), filmed as the mat's sheet says (from 45 degrees, then lower and higher): no flap round its foot (the shadow known from the object): the board 3.8 cm wide and deep and the lens 1.5 cm across (each within 2 mm; the lens, 2 cm up, each eighth of it 6.5 to 8.5 mm from the middle), 2.7 cm high (within 4 mm)",
       ml.views >= 93 && near(ml.size[0], 0.038, 2) && near(ml.size[2], 0.038, 2) && ml.lens.every((x) => near(x, 0.015, 2)) && ml.ring.every((x) => x >= 6.5 && x <= 8.5) && near(ml.size[1], 0.0268, 4), JSON.stringify(ml));
+
+    // ...and shaped by matching its pictures too, where there's WebGPU (the user, 2026-12-10: "why does using the mat
+    // still produce blobs?", then "Mat uses picture matching"): a cup (5 cm across, 4 cm high, its floor 4 mm up, speckled
+    // inside and out) on the mat, filmed from 30 to 70 degrees: carving alone can't see into it (no paper shows through
+    // it), so it came out solid; matched, its inside is empty down to its floor
+    const mc = await mjs(`(async () => {
+      if (!window.ModelMvs || ModelMvs.ready()) return { skipped: window.ModelMvs ? ModelMvs.ready() : "no ModelMvs" };
+      const T = THREE, W = 1280, H = 720, VIEWS = 90;
+      const L = ModelMat.layout(), dict = new AR.Dictionary("ARUCO_MIP_36h12"), PX = 10;
+      const mc = document.createElement("canvas"); mc.width = mc.height = L.mat * PX;
+      const g = mc.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, mc.width, mc.height);
+      for (const m of L.markers) {
+        const c = (L.marker / 8) * PX, code = dict.codeList[m.id];
+        g.fillStyle = "#000"; g.fillRect(m.x * PX, m.y * PX, L.marker * PX, L.marker * PX);
+        g.fillStyle = "#fff";
+        for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) if (code[y * 6 + x] === "1") g.fillRect(m.x * PX + (x + 1) * c, m.y * PX + (y + 1) * c, c, c);
+      }
+      const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(1); renderer.setSize(W, H); renderer.outputEncoding = T.sRGBEncoding;
+      const scene = new T.Scene(); scene.background = new T.Color(0x6a7d8c);
+      const tex = new T.CanvasTexture(mc); tex.anisotropy = 16; tex.encoding = T.sRGBEncoding;
+      const mat = new T.Mesh(new T.PlaneGeometry(L.mat / 1000, L.mat / 1000), new T.MeshBasicMaterial({ map: tex })); mat.rotation.x = -Math.PI / 2; scene.add(mat);
+      const table = new T.Mesh(new T.PlaneGeometry(2, 2), new T.MeshBasicMaterial({ color: 0x8a6a4a })); table.rotation.x = -Math.PI / 2; table.position.y = -0.0005; scene.add(table);
+      const nc = document.createElement("canvas"); nc.width = 1024; nc.height = 512; const ng = nc.getContext("2d");
+      let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+      ng.fillStyle = "#b85a2a"; ng.fillRect(0, 0, 1024, 512);
+      for (let k = 0; k < 2500; k++) { ng.fillStyle = "hsl(" + Math.floor(rnd() * 360) + ", 60%, " + (25 + Math.floor(rnd() * 50)) + "%)"; ng.beginPath(); ng.arc(rnd() * 1024, rnd() * 512, 2 + rnd() * 6, 0, Math.PI * 2); ng.fill(); }
+      const nt = new T.CanvasTexture(nc); nt.encoding = T.sRGBEncoding; nt.anisotropy = 16;
+      const prof = [[0, 0], [0.025, 0], [0.025, 0.04], [0.022, 0.04], [0.022, 0.004], [0, 0.004]].map(([x, y]) => new T.Vector2(x, y));
+      scene.add(new T.Mesh(new T.LatheGeometry(prof, 96), new T.MeshBasicMaterial({ map: nt, side: T.DoubleSide })));
+      const camera = new T.PerspectiveCamera(50, W / H, 0.01, 10), shots = [];
+      for (let k = 0; k < VIEWS; k++) {
+        const az = (k / VIEWS) * Math.PI * 2, el = ([30, 45, 60, 70, 50][k % 5] * Math.PI) / 180;
+        camera.position.set(0.38 * Math.cos(el) * Math.sin(az), 0.38 * Math.sin(el), 0.38 * Math.cos(el) * Math.cos(az));
+        camera.lookAt(0, 0.015, 0);
+        renderer.render(scene, camera);
+        shots.push({ blob: await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.92)), width: W, height: H });
+      }
+      renderer.dispose();
+      const r = await ModelMat.build(shots);
+      const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new T.Vector3()).toArray();
+      o.updateMatrixWorld(true);
+      // (the highest surface within 12 mm of its middle: the floor, 4 mm up; the rim's height)
+      const v = new T.Vector3(); let inner = -Infinity, rim = 0;
+      o.traverse((m) => { const pos = m.isMesh && m.geometry.getAttribute("position"); if (!pos) return;
+        for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld); const rr = Math.hypot(v.x, v.z);
+          if (rr < 0.012) inner = Math.max(inner, v.y); if (rr > 0.022) rim = Math.max(rim, v.y); } });
+      ModelView.release(o);
+      return { views: r.views, matched: r.matched, size, floor: +(inner * 1000).toFixed(1), rim: +(rim * 1000).toFixed(1) };
+    })()`, 600000);
+    check("...shaped by matching its pictures too (WebGPU): a speckled cup 5 cm across and 4 cm high, which carving alone leaves solid, comes out hollow: its floor within 4 mm of where it is (4 mm up), its rim 4 cm high (within 3 mm), 5 cm across (within 3 mm)",
+      mc.skipped !== undefined || (mc.matched > 40 && mc.floor < 8 && near(mc.rim / 1000, 0.04, 3) && near(mc.size[0], 0.05, 3) && near(mc.size[2], 0.05, 3)), JSON.stringify(mc));
 
     // Built in the browser (model-mvs.js: COLMAP compiled for the browser, then each picture's depth on the graphics
     // card): a blotchy 12.7 x 10 x 13.2 cm stone on a speckled board, filmed from 28 places round it (640 x 480) ->
@@ -9985,61 +10037,169 @@ async function checkModelsIn(js) {
       pc.stop();
     }
 
+    // Built on an Android phone itself (the user, 2026-12-10: "Native COLMAP on Android"): the app's Photogrammetry plugin
+    // (PhotogrammetryPlugin.java: COLMAP + OpenMVS in the app) a stand-in here, as the app has it, making the 10 x 6 x 4
+    // box: offered as "This phone", its pictures handed over one by one (JPEGs), its progress shown, the model read from
+    // where the app wrote it and kept, its folder deleted after; a phone app without the tools doesn't offer it
+    const ph = await mjs(`(async () => {
+      const keep = { cap: window.Capacitor, build: window.ModelBuild };
+      const got = { images: [], finished: [], listeners: [] };
+      const obj = ${JSON.stringify(box.toString("latin1"))};
+      const fake = (ready) => ({
+        tools: async () => ({ ready, why: ready ? "" : "COLMAP and OpenMVS aren't in this build of the app for this phone's processor" }),
+        start: async () => ({ id: "0123456789ab" }),
+        addImage: async ({ id, name, data }) => { const b = atob(data); got.images.push({ id, name, jpeg: b.charCodeAt(0) === 0xff && b.charCodeAt(1) === 0xd8 }); },
+        build: async ({ id }) => {
+          for (const p of [0.3, 0.6, 0.9]) for (const l of got.listeners) l({ id, stage: "dense", progress: p, message: "OpenMVS: each picture's depth" });
+          return { ok: true, files: [{ name: "model.obj", path: "/data/user/0/com.handtracker.models/cache/photogrammetry/0123456789ab/dense/model.obj" }], images: got.images.length, registered: got.images.length, seconds: 600, upright: false };
+        },
+        finish: async ({ id }) => got.finished.push(id),
+        cancel: async () => {},
+        addListener: (ev, cb) => (got.listeners.push(cb), Promise.resolve({ remove: () => (got.listeners = got.listeners.filter((x) => x !== cb)) })),
+      });
+      const read = [];
+      const as = async (plugin) => {
+        window.Capacitor = { isNativePlatform: () => true, Plugins: { Photogrammetry: plugin }, convertFileSrc: (u) => (read.push(u), URL.createObjectURL(new Blob([obj]))) };
+        (0, eval)(await (await fetch("model-build.js", { cache: "no-store" })).text());
+      };
+      const shot = async (k) => {
+        const c = document.createElement("canvas");
+        c.width = 64; c.height = 48;
+        const g = c.getContext("2d");
+        g.fillStyle = "hsl(" + k * 80 + ",60%,50%)";
+        g.fillRect(0, 0, 64, 48);
+        return { blob: await new Promise((r) => c.toBlob(r, "image/jpeg", 0.9)), width: 64, height: 48 };
+      };
+      try {
+        await as(fake(false));
+        const without = (await ModelBuild.ways()).find((w) => w.id === "phone");
+        await as(fake(true));
+        const way = (await ModelBuild.ways()).find((w) => w.id === "phone");
+        const seen = [];
+        const r = await ModelBuild.build("phone", [await shot(0), await shot(1), await shot(2), await shot(3)], { onProgress: (p) => seen.push(p.stage) });
+        const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new THREE.Vector3()).toArray();
+        ModelView.release(o);
+        return { without, way, images: got.images, finished: got.finished, read, note: r.note, source: r.source, size: size.map((x) => +x.toFixed(3)), stages: [...new Set(seen)], listeners: got.listeners.length };
+      } finally {
+        window.Capacitor = keep.cap;
+        window.ModelBuild = keep.build;
+      }
+    })()`);
+    check("...built on an Android phone itself (its app's COLMAP + OpenMVS, a stand-in here): offered as \"This phone\", its 4 pictures handed over (JPEGs), its progress shown, the model read from where the app wrote it and kept (the box), its folder deleted after; a phone app without them shows why",
+      ph.way && ph.way.label === "This phone (COLMAP + OpenMVS, in the app)" && ph.way.ready && ph.without && !ph.without.ready && /aren't in this build/.test(ph.without.why) &&
+        ph.images.length === 4 && ph.images.every((i) => i.jpeg && i.id === "0123456789ab") && /^picture0001\.jpg$/.test(ph.images[0].name) &&
+        ph.read.length === 1 && /^file:\/\/\/data\/user\/0\/.*model\.obj$/.test(ph.read[0]) && ph.finished.includes("0123456789ab") && ph.source === "colmap" &&
+        /4 of 4 pictures used, on this phone, in 10 min\./.test(ph.note) && JSON.stringify([...ph.size].sort((x, y) => x - y)) === JSON.stringify([4, 6, 10]) &&
+        ["send", "dense"].every((s) => ph.stages.includes(s)) && ph.listeners === 0,
+      JSON.stringify(ph));
+
+    // Gaussian splats built on the phone (the user, 2026-12-10: "start on the phone splats", "Brush in the app", the
+    // result "Both"): the plugin a stand-in here, as the app has it, its "splats" (a 20 cm cube's surface on a table,
+    // made here) with COLMAP's cameras round it (24, upright: y down) read from where the app wrote them; a mesh made from
+    // the splats, stood, its table left out, the splats kept in the GLB with it (those round the cube) and drawn as
+    // splats in the viewer; the steps chosen reach the plugin
+    const sp = await mjs(`(async () => {
+      const keep = { cap: window.Capacitor, build: window.ModelBuild };
+      const got = { asked: null, finished: [] };
+      // the splats: 3D Gaussian splatting's PLY
+      const SH0 = 0.28209479177387814, pts = [];
+      const add = (p, c, s) => pts.push({ p, c, s });
+      for (let a = 0; a < 20; a++) for (let b = 0; b < 20; b++) {
+        const u = -0.095 + a * 0.01, v = -0.095 + b * 0.01;
+        add([u, -0.2, v], [0.9, 0.2, 0.2], [0.008, 0.008, 0.008]);
+        add([u, v - 0.1, -0.1], [0.2, 0.8, 0.2], [0.008, 0.008, 0.008]);
+        add([u, v - 0.1, 0.1], [0.2, 0.2, 0.9], [0.008, 0.008, 0.008]);
+        add([-0.1, u - 0.1, v], [0.9, 0.9, 0.2], [0.008, 0.008, 0.008]);
+        add([0.1, u - 0.1, v], [0.2, 0.9, 0.9], [0.008, 0.008, 0.008]);
+      }
+      for (let x = -0.45; x <= 0.45; x += 0.015) for (let z = -0.45; z <= 0.45; z += 0.015) {
+        if (Math.hypot(x, z) < 0.45 && (Math.abs(x) > 0.1 || Math.abs(z) > 0.1)) add([x, 0, z], [0.5, 0.5, 0.5], [0.01, 0.0008, 0.01]);
+      }
+      const props = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"];
+      const head = new TextEncoder().encode("ply\\nformat binary_little_endian 1.0\\nelement vertex " + pts.length + "\\n" + props.map((p) => "property float " + p).join("\\n") + "\\nend_header\\n");
+      const f = new Float32Array(pts.length * props.length);
+      pts.forEach((t, i) => f.set([...t.p, ...t.c.map((c) => (c - 0.5) / SH0), Math.log(0.95 / 0.05), ...t.s.map(Math.log), 1, 0, 0, 0], i * props.length));
+      const ply = new Uint8Array(head.length + f.byteLength);
+      ply.set(head);
+      ply.set(new Uint8Array(f.buffer), head.length);
+      // COLMAP's cameras.bin (one PINHOLE camera) and images.bin (24 pictures looking at the cube from round it)
+      const cams = new DataView(new ArrayBuffer(8 + 24 + 32));
+      cams.setBigUint64(0, 1n, true); cams.setInt32(8, 1, true); cams.setInt32(12, 1, true);
+      cams.setBigUint64(16, 160n, true); cams.setBigUint64(24, 120n, true);
+      [150, 150, 80, 60].forEach((v, k) => cams.setFloat64(32 + 8 * k, v, true));
+      const ims = new DataView(new ArrayBuffer(8 + 24 * (64 + 2 + 8)));
+      ims.setBigUint64(0, 24n, true);
+      let o = 8;
+      for (let k = 0; k < 24; k++) {
+        const ang = (k % 12) * Math.PI / 6, hgt = k < 12 ? -0.55 : -0.3, C = [Math.cos(ang), hgt, Math.sin(ang)], tgt = [0, -0.1, 0];
+        const nz = [0, 1, 2].map((i) => tgt[i] - C[i]), lz = Math.hypot(...nz), z = nz.map((x) => x / lz);
+        const xr = [1 * z[2] - 0 * z[1], 0 * z[0] - 0 * z[2], 0 * z[1] - 1 * z[0]], lx = Math.hypot(...xr), x = xr.map((v) => v / lx);
+        const y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+        const R = [...x, ...y, ...z], t = [0, 1, 2].map((r) => -(R[r * 3] * C[0] + R[r * 3 + 1] * C[1] + R[r * 3 + 2] * C[2]));
+        const tr = R[0] + R[4] + R[8];
+        let q;
+        if (tr > 0) { const s = Math.sqrt(tr + 1) * 2; q = [0.25 * s, (R[7] - R[5]) / s, (R[2] - R[6]) / s, (R[3] - R[1]) / s]; }
+        else if (R[0] > R[4] && R[0] > R[8]) { const s = Math.sqrt(1 + R[0] - R[4] - R[8]) * 2; q = [(R[7] - R[5]) / s, 0.25 * s, (R[1] + R[3]) / s, (R[2] + R[6]) / s]; }
+        else if (R[4] > R[8]) { const s = Math.sqrt(1 + R[4] - R[0] - R[8]) * 2; q = [(R[2] - R[6]) / s, (R[1] + R[3]) / s, 0.25 * s, (R[5] + R[7]) / s]; }
+        else { const s = Math.sqrt(1 + R[8] - R[0] - R[4]) * 2; q = [(R[3] - R[1]) / s, (R[2] + R[6]) / s, (R[5] + R[7]) / s, 0.25 * s]; }
+        ims.setUint32(o, k + 1, true);
+        q.forEach((v, i) => ims.setFloat64(o + 4 + 8 * i, v, true));
+        t.forEach((v, i) => ims.setFloat64(o + 36 + 8 * i, v, true));
+        ims.setUint32(o + 60, 1, true);
+        ims.setUint8(o + 64, 65); ims.setUint8(o + 65, 0);
+        ims.setBigUint64(o + 66, 0n, true);
+        o += 74;
+      }
+      const files = { "splats.ply": ply, "cameras.bin": new Uint8Array(cams.buffer), "images.bin": new Uint8Array(ims.buffer) };
+      const plugin = {
+        tools: async () => ({ ready: true, why: "", splats: true }),
+        start: async () => ({ id: "0123456789ab" }),
+        addImage: async () => {},
+        build: async ({ id, splats }) => {
+          got.asked = splats;
+          const at = "/data/user/0/com.handtracker.models/cache/photogrammetry/" + id;
+          return { ok: true, splats: at + "/splats/splats.ply", cameras: at + "/dense/sparse/0/cameras.bin", views: at + "/dense/sparse/0/images.bin", steps: splats, images: 4, registered: 4, seconds: 1800, upright: true };
+        },
+        finish: async ({ id }) => got.finished.push(id),
+        cancel: async () => {},
+        addListener: () => Promise.resolve({ remove: () => {} }),
+      };
+      window.Capacitor = { isNativePlatform: () => true, Plugins: { Photogrammetry: plugin }, convertFileSrc: (u) => URL.createObjectURL(new Blob([files[u.split("/").pop()]])) };
+      (0, eval)(await (await fetch("model-build.js", { cache: "no-store" })).text());
+      const shot = async (k) => {
+        const c = document.createElement("canvas");
+        c.width = 64; c.height = 48;
+        c.getContext("2d").fillRect(0, 0, 64, 48);
+        return { blob: await new Promise((r) => c.toBlob(r, "image/jpeg", 0.9)), width: 64, height: 48 };
+      };
+      try {
+        const way = (await ModelBuild.ways()).find((w) => w.id === "phone");
+        const r = await ModelBuild.build("phone", [await shot(0), await shot(1), await shot(2), await shot(3)], { splats: 5000 });
+        const o2 = await ModelView.load(r.glb);
+        let mesh = null, points = 0;
+        o2.traverse((x) => { if (x.isMesh) mesh = x; if (x.isPoints) points = x.geometry.getAttribute("position").count; });
+        const mb = new THREE.Box3().setFromBufferAttribute(mesh.geometry.getAttribute("position"));
+        const has = ModelSplat.has(o2);
+        ModelSplat.show(o2, "splats");
+        let drawn = false, meshShown = true;
+        o2.traverse((x) => { if (x.name === "splats (drawn)" && x.visible) drawn = true; if (x === mesh) meshShown = x.visible; });
+        ModelView.release(o2);
+        return { way, asked: got.asked, finished: got.finished, note: r.note, source: r.source, has, drawn, meshShown, points, total: pts.length, cube: 2000,
+          size: mb.getSize(new THREE.Vector3()).toArray().map((x) => +x.toFixed(3)), bottom: +mb.min.y.toFixed(3) };
+      } finally {
+        window.Capacitor = keep.cap;
+        window.ModelBuild = keep.build;
+      }
+    })()`, 240000);
+    check("...built as Gaussian splats on the phone (Brush in the app, a stand-in here: a 20 cm cube's splats on a table, 24 cameras): the steps chosen reach it, a mesh made from the splats (the cube, 20 cm a side, its table left out, standing on the origin), the splats kept in its GLB (those round the cube) and drawn as splats, the mesh hidden",
+      sp.way && sp.way.splats === true && sp.asked === 5000 && sp.finished.includes("0123456789ab") && sp.source === "colmap" && sp.has && sp.drawn && sp.meshShown === false &&
+        sp.points >= 0.9 * sp.cube && sp.points < 0.6 * sp.total && sp.size.every((x) => Math.abs(x - 0.2) < 0.04) && Math.abs(sp.bottom) < 0.01 &&
+        /4 of 4 pictures used, [\d,]+ splats \(5,000 steps\), on this phone, in 30 min\. The table it stood on was left out\./.test(sp.note),
+      JSON.stringify(sp));
+
     // Built through Cluster (model-cluster.js: "through Cluster otherwise", when no computer can be reached straight):
     // Cluster's real service, two devices simulated here (one keeps the job list; the other has COLMAP and OpenMVS, its
     // stand-in making a box as wide as there were pictures, in centimetres), offered as a way, its pictures zipped and
-    // ...and shaped by matching its pictures too, where there's WebGPU (the user, 2026-12-10: "why does using the mat
-    // still produce blobs?", then "Mat uses picture matching"): a cup (5 cm across, 4 cm high, its floor 4 mm up, speckled
-    // inside and out) on the mat, filmed from 30 to 70 degrees: carving alone can't see into it (no paper shows through
-    // it), so it came out solid; matched, its inside is empty down to its floor
-    const mc = await mjs(`(async () => {
-      if (!window.ModelMvs || ModelMvs.ready()) return { skipped: window.ModelMvs ? ModelMvs.ready() : "no ModelMvs" };
-      const T = THREE, W = 1280, H = 720, VIEWS = 90;
-      const L = ModelMat.layout(), dict = new AR.Dictionary("ARUCO_MIP_36h12"), PX = 10;
-      const mc = document.createElement("canvas"); mc.width = mc.height = L.mat * PX;
-      const g = mc.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, mc.width, mc.height);
-      for (const m of L.markers) {
-        const c = (L.marker / 8) * PX, code = dict.codeList[m.id];
-        g.fillStyle = "#000"; g.fillRect(m.x * PX, m.y * PX, L.marker * PX, L.marker * PX);
-        g.fillStyle = "#fff";
-        for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) if (code[y * 6 + x] === "1") g.fillRect(m.x * PX + (x + 1) * c, m.y * PX + (y + 1) * c, c, c);
-      }
-      const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-      renderer.setPixelRatio(1); renderer.setSize(W, H); renderer.outputEncoding = T.sRGBEncoding;
-      const scene = new T.Scene(); scene.background = new T.Color(0x6a7d8c);
-      const tex = new T.CanvasTexture(mc); tex.anisotropy = 16; tex.encoding = T.sRGBEncoding;
-      const mat = new T.Mesh(new T.PlaneGeometry(L.mat / 1000, L.mat / 1000), new T.MeshBasicMaterial({ map: tex })); mat.rotation.x = -Math.PI / 2; scene.add(mat);
-      const table = new T.Mesh(new T.PlaneGeometry(2, 2), new T.MeshBasicMaterial({ color: 0x8a6a4a })); table.rotation.x = -Math.PI / 2; table.position.y = -0.0005; scene.add(table);
-      const nc = document.createElement("canvas"); nc.width = 1024; nc.height = 512; const ng = nc.getContext("2d");
-      let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-      ng.fillStyle = "#b85a2a"; ng.fillRect(0, 0, 1024, 512);
-      for (let k = 0; k < 2500; k++) { ng.fillStyle = "hsl(" + Math.floor(rnd() * 360) + ", 60%, " + (25 + Math.floor(rnd() * 50)) + "%)"; ng.beginPath(); ng.arc(rnd() * 1024, rnd() * 512, 2 + rnd() * 6, 0, Math.PI * 2); ng.fill(); }
-      const nt = new T.CanvasTexture(nc); nt.encoding = T.sRGBEncoding; nt.anisotropy = 16;
-      const prof = [[0, 0], [0.025, 0], [0.025, 0.04], [0.022, 0.04], [0.022, 0.004], [0, 0.004]].map(([x, y]) => new T.Vector2(x, y));
-      scene.add(new T.Mesh(new T.LatheGeometry(prof, 96), new T.MeshBasicMaterial({ map: nt, side: T.DoubleSide })));
-      const camera = new T.PerspectiveCamera(50, W / H, 0.01, 10), shots = [];
-      for (let k = 0; k < VIEWS; k++) {
-        const az = (k / VIEWS) * Math.PI * 2, el = ([30, 45, 60, 70, 50][k % 5] * Math.PI) / 180;
-        camera.position.set(0.38 * Math.cos(el) * Math.sin(az), 0.38 * Math.sin(el), 0.38 * Math.cos(el) * Math.cos(az));
-        camera.lookAt(0, 0.015, 0);
-        renderer.render(scene, camera);
-        shots.push({ blob: await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.92)), width: W, height: H });
-      }
-      renderer.dispose();
-      const r = await ModelMat.build(shots);
-      const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new T.Vector3()).toArray();
-      o.updateMatrixWorld(true);
-      // (the highest surface within 12 mm of its middle: the floor, 4 mm up; the rim's height)
-      const v = new T.Vector3(); let inner = -Infinity, rim = 0;
-      o.traverse((m) => { const pos = m.isMesh && m.geometry.getAttribute("position"); if (!pos) return;
-        for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld); const rr = Math.hypot(v.x, v.z);
-          if (rr < 0.012) inner = Math.max(inner, v.y); if (rr > 0.022) rim = Math.max(rim, v.y); } });
-      ModelView.release(o);
-      return { views: r.views, matched: r.matched, size, floor: +(inner * 1000).toFixed(1), rim: +(rim * 1000).toFixed(1) };
-    })()`, 600000);
-    check("...shaped by matching its pictures too (WebGPU): a speckled cup 5 cm across and 4 cm high, which carving alone leaves solid, comes out hollow: its floor within 4 mm of where it is (4 mm up), its rim 4 cm high (within 3 mm), 5 cm across (within 3 mm)",
-      mc.skipped !== undefined || (mc.matched > 40 && mc.floor < 8 && near(mc.rim / 1000, 0.04, 3) && near(mc.size[0], 0.05, 3) && near(mc.size[2], 0.05, 3)), JSON.stringify(mc));
-
     // sent, built there, its model fetched back and kept at its real size (one picture came with its depth)
     const pyCmd = [process.env.PYTHON, "python", "python3"].find((c) => c && require("child_process").spawnSync(c, ["--version"]).status === 0);
     const clusterRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ht-model-cluster-"));
@@ -10310,62 +10470,6 @@ async function checkModelsIn(js) {
     viewerWin.destroy();
   }
 }
-
-    // Built on an Android phone itself (the user, 2026-12-10: "Native COLMAP on Android"): the app's Photogrammetry plugin
-    // (PhotogrammetryPlugin.java: COLMAP + OpenMVS in the app) a stand-in here, as the app has it, making the 10 x 6 x 4
-    // box: offered as "This phone", its pictures handed over one by one (JPEGs), its progress shown, the model read from
-    // where the app wrote it and kept, its folder deleted after; a phone app without the tools doesn't offer it
-    const ph = await mjs(`(async () => {
-      const keep = { cap: window.Capacitor, build: window.ModelBuild };
-      const got = { images: [], finished: [], listeners: [] };
-      const obj = ${JSON.stringify(box.toString("latin1"))};
-      const fake = (ready) => ({
-        tools: async () => ({ ready, why: ready ? "" : "COLMAP and OpenMVS aren't in this build of the app for this phone's processor" }),
-        start: async () => ({ id: "0123456789ab" }),
-        addImage: async ({ id, name, data }) => { const b = atob(data); got.images.push({ id, name, jpeg: b.charCodeAt(0) === 0xff && b.charCodeAt(1) === 0xd8 }); },
-        build: async ({ id }) => {
-          for (const p of [0.3, 0.6, 0.9]) for (const l of got.listeners) l({ id, stage: "dense", progress: p, message: "OpenMVS: each picture's depth" });
-          return { ok: true, files: [{ name: "model.obj", path: "/data/user/0/com.handtracker.models/cache/photogrammetry/0123456789ab/dense/model.obj" }], images: got.images.length, registered: got.images.length, seconds: 600, upright: false };
-        },
-        finish: async ({ id }) => got.finished.push(id),
-        cancel: async () => {},
-        addListener: (ev, cb) => (got.listeners.push(cb), Promise.resolve({ remove: () => (got.listeners = got.listeners.filter((x) => x !== cb)) })),
-      });
-      const read = [];
-      const as = async (plugin) => {
-        window.Capacitor = { isNativePlatform: () => true, Plugins: { Photogrammetry: plugin }, convertFileSrc: (u) => (read.push(u), URL.createObjectURL(new Blob([obj]))) };
-        (0, eval)(await (await fetch("model-build.js", { cache: "no-store" })).text());
-      };
-      const shot = async (k) => {
-        const c = document.createElement("canvas");
-        c.width = 64; c.height = 48;
-        const g = c.getContext("2d");
-        g.fillStyle = "hsl(" + k * 80 + ",60%,50%)";
-        g.fillRect(0, 0, 64, 48);
-        return { blob: await new Promise((r) => c.toBlob(r, "image/jpeg", 0.9)), width: 64, height: 48 };
-      };
-      try {
-        await as(fake(false));
-        const without = (await ModelBuild.ways()).find((w) => w.id === "phone");
-        await as(fake(true));
-        const way = (await ModelBuild.ways()).find((w) => w.id === "phone");
-        const seen = [];
-        const r = await ModelBuild.build("phone", [await shot(0), await shot(1), await shot(2), await shot(3)], { onProgress: (p) => seen.push(p.stage) });
-        const o = await ModelView.load(r.glb), size = ModelView.box(o).getSize(new THREE.Vector3()).toArray();
-        ModelView.release(o);
-        return { without, way, images: got.images, finished: got.finished, read, note: r.note, source: r.source, size: size.map((x) => +x.toFixed(3)), stages: [...new Set(seen)], listeners: got.listeners.length };
-      } finally {
-        window.Capacitor = keep.cap;
-        window.ModelBuild = keep.build;
-      }
-    })()`);
-    check("...built on an Android phone itself (its app's COLMAP + OpenMVS, a stand-in here): offered as \"This phone\", its 4 pictures handed over (JPEGs), its progress shown, the model read from where the app wrote it and kept (the box), its folder deleted after; a phone app without them shows why",
-      ph.way && ph.way.label === "This phone (COLMAP + OpenMVS, in the app)" && ph.way.ready && ph.without && !ph.without.ready && /aren't in this build/.test(ph.without.why) &&
-        ph.images.length === 4 && ph.images.every((i) => i.jpeg && i.id === "0123456789ab") && /^picture0001\.jpg$/.test(ph.images[0].name) &&
-        ph.read.length === 1 && /^file:\/\/\/data\/user\/0\/.*model\.obj$/.test(ph.read[0]) && ph.finished.includes("0123456789ab") && ph.source === "colmap" &&
-        /4 of 4 pictures used, on this phone, in 10 min\./.test(ph.note) && JSON.stringify([...ph.size].sort((x, y) => x - y)) === JSON.stringify([4, 6, 10]) &&
-        ["send", "dense"].every((s) => ph.stages.includes(s)) && ph.listeners === 0,
-      JSON.stringify(ph));
 
 async function checkViewer(jsonPath, files) {
   const win = new BrowserWindow({

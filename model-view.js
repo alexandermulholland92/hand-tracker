@@ -45,7 +45,9 @@
   function pointsVisible(object) {
     const T = global.THREE;
     object.traverse((o) => {
-      if (o.isPoints && o.material) {
+      // (a splat build's splats, model-splat.js: drawn as splats where a model's shown, else left out, not as dots)
+      if (o.isPoints && o.geometry && (o.geometry.getAttribute("_scale") || o.geometry.getAttribute("__scale"))) o.visible = false;
+      else if (o.isPoints && o.material) {
         o.material.size = Math.max(o.material.size || 1, 2.5);
         o.material.sizeAttenuation = false;
       } else if (o.isMesh) {
@@ -198,6 +200,8 @@
       }
       object = next;
       pointsVisible(object);
+      // (a splat build's splats drawn as splats, the way chosen last: ModelSplat.look)
+      if (global.ModelSplat && global.ModelSplat.has(object)) global.ModelSplat.show(object, global.ModelSplat.look());
       holder.add(object);
       frame();
       return object;

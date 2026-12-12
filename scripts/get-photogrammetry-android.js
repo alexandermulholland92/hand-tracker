@@ -6,6 +6,9 @@
 //   node scripts/get-photogrammetry-android.js          (got once: kept until a zip's checksum below changes)
 //   node scripts/get-photogrammetry-android.js <zip> <abi>   (a zip of the workflow's own, before it's published: tries)
 // Without them the app is built as before: "This phone (COLMAP + OpenMVS)" isn't offered.
+// Brush's trainer too (libbrush.so, 64-bit phones: Gaussian splats on the phone, the user 2026-12-10: "start on the
+// phone splats"), built by .github/workflows/brush-android.yml (branch brush-android), on the same pre-release.
+//   node scripts/get-photogrammetry-android.js <zip> <abi> brush   (its zip, before it's published)
 const crypto = require("crypto");
 const fs = require("fs");
 const https = require("https");
@@ -15,11 +18,13 @@ const { execFileSync } = require("child_process");
 const ROOT = path.join(__dirname, "..");
 const OUT = path.join(ROOT, "android", "app", "src", "photogrammetry", "jniLibs");
 const RELEASE = "https://github.com/alexandermulholland92/hand-tracker/releases/download/photogrammetry-tools-android-1";
-const ZIPS = [
-  { abi: "arm64-v8a", name: "photogrammetry-android-arm64-v8a.zip", sha256: "50d246467903073cb545ea7946425c03e6776357b4b797cedafcf4d105b80934" },
-  { abi: "armeabi-v7a", name: "photogrammetry-android-armeabi-v7a.zip", sha256: "7b04aa076af7a3c01057176cc3da54d8be9f4ecc00b776b481bb7eb77ad8e2d8" },
-];
 const LIBS = ["libcolmap.so", "libopenmvs.so", "libomp.so", "libc++_shared.so"];
+const BRUSH = ["libbrush.so"];
+const ZIPS = [
+  { abi: "arm64-v8a", name: "photogrammetry-android-arm64-v8a.zip", libs: LIBS, what: "COLMAP + OpenMVS", sha256: "50d246467903073cb545ea7946425c03e6776357b4b797cedafcf4d105b80934" },
+  { abi: "armeabi-v7a", name: "photogrammetry-android-armeabi-v7a.zip", libs: LIBS, what: "COLMAP + OpenMVS", sha256: "7b04aa076af7a3c01057176cc3da54d8be9f4ecc00b776b481bb7eb77ad8e2d8" },
+  { abi: "arm64-v8a", name: "brush-android-arm64-v8a.zip", libs: BRUSH, what: "Brush", stamp: "brush-arm64-v8a", sha256: "1cc996c3c7a677c44dc7feea6155abd0ea1c36eb3e9f4e3c438b541c3fb8f4ac" },
+];
 
 function get(url, hops = 5) {
   return new Promise((resolve, reject) => {
@@ -40,8 +45,9 @@ function get(url, hops = 5) {
   });
 }
 
-// One zip's libraries into its ABI's folder (only those four: its licences and notes stay out of the app's libraries).
-function unpack(zip, abi) {
+// One zip's libraries into its ABI's folder (only those: its licences and notes stay out of the app's libraries; the
+// folder's other libraries, another zip's, kept).
+function unpack(zip, abi, libs = LIBS) {
   const dir = path.join(OUT, abi);
   const tmp = `${dir}.part`;
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -49,43 +55,46 @@ function unpack(zip, abi) {
   const tar = process.platform === "win32" ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "unzip";
   if (process.platform === "win32") execFileSync(tar, ["-xf", zip, "-C", tmp], { stdio: "inherit" });
   else execFileSync("unzip", ["-q", "-o", zip, "-d", tmp], { stdio: "inherit" });
-  const missing = LIBS.filter((n) => !fs.existsSync(path.join(tmp, n)));
+  const missing = libs.filter((n) => !fs.existsSync(path.join(tmp, n)));
   if (missing.length) {
     fs.rmSync(tmp, { recursive: true, force: true });
     throw new Error(`${path.basename(zip)} has no ${missing.join(", ")}`);
   }
-  fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
-  for (const n of LIBS) fs.renameSync(path.join(tmp, n), path.join(dir, n));
+  for (const n of libs) {
+    fs.rmSync(path.join(dir, n), { force: true });
+    fs.renameSync(path.join(tmp, n), path.join(dir, n));
+  }
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
 (async () => {
   if (process.argv[2]) {
-    unpack(path.resolve(process.argv[2]), process.argv[3] || "arm64-v8a");
-    console.log(`COLMAP + OpenMVS for ${process.argv[3] || "arm64-v8a"} phones put in from ${process.argv[2]}.`);
+    const brush = process.argv[4] === "brush";
+    unpack(path.resolve(process.argv[2]), process.argv[3] || "arm64-v8a", brush ? BRUSH : LIBS);
+    console.log(`${brush ? "Brush" : "COLMAP + OpenMVS"} for ${process.argv[3] || "arm64-v8a"} phones put in from ${process.argv[2]}.`);
     return;
   }
   for (const z of ZIPS) {
     const dir = path.join(OUT, z.abi);
-    const stamp = path.join(OUT, `${z.abi}.sha256`); // (beside the ABI folders, not in one: only .so files go in those)
+    const stamp = path.join(OUT, `${z.stamp || z.abi}.sha256`); // (beside the ABI folders, not in one: only .so files go in those)
     if (!z.sha256) {
-      console.log(`COLMAP + OpenMVS for ${z.abi} phones: not published yet, so not in the app.`);
+      console.log(`${z.what} for ${z.abi} phones: not published yet, so not in the app.`);
       continue;
     }
-    if (fs.existsSync(stamp) && fs.readFileSync(stamp, "utf8").trim() === z.sha256 && LIBS.every((n) => fs.existsSync(path.join(dir, n)))) continue;
+    if (fs.existsSync(stamp) && fs.readFileSync(stamp, "utf8").trim() === z.sha256 && z.libs.every((n) => fs.existsSync(path.join(dir, n)))) continue;
     const data = await get(`${RELEASE}/${z.name}`);
     const sum = crypto.createHash("sha256").update(data).digest("hex");
     if (sum !== z.sha256) throw new Error(`${z.name} isn't the one published (its SHA-256 is ${sum}).`);
     const zip = path.join(OUT, z.name);
     fs.mkdirSync(OUT, { recursive: true });
     fs.writeFileSync(zip, data);
-    unpack(zip, z.abi);
+    unpack(zip, z.abi, z.libs);
     fs.rmSync(zip, { force: true });
     fs.writeFileSync(stamp, z.sha256);
-    console.log(`COLMAP + OpenMVS for ${z.abi} phones: in the app (${(data.length / 1048576).toFixed(1)} MB).`);
+    console.log(`${z.what} for ${z.abi} phones: in the app (${(data.length / 1048576).toFixed(1)} MB).`);
   }
 })().catch((e) => {
-  console.error(`COLMAP + OpenMVS for phones: ${e.message}`);
+  console.error(`3D tools for phones: ${e.message}`);
   process.exit(1);
 });

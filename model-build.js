@@ -18,7 +18,9 @@
  * when its pictures came with an OAK camera's depth (metresPerUnit), else set in 3D Models.
  *
  *   await ModelBuild.ways()   -> [{ id, label, ready, why }]
- *   await ModelBuild.build(id, shots, { mode, onProgress, onId })   -> { glb, source, metresPerUnit, note }
+ *   await ModelBuild.build(id, shots, { mode, onProgress, onId, splats })   -> { glb, source, metresPerUnit, note }
+ *                             (splats: on a phone, Gaussian splats trained this many steps, Brush's, a mesh made
+ *                             from them, both kept: model-splat.js)
  *   ModelBuild.cancel()
  */
 
@@ -44,10 +46,17 @@
       for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
       await capPg.addImage({ id, name, data: btoa(s) });
     },
-    build: async (id) => {
+    build: async (id, engine, splats = 0) => {
       try {
-        const r = await capPg.build({ id });
+        const r = await capPg.build({ id, splats });
         if (!r.ok) return r;
+        const read = async (path, what) => {
+          const res = await fetch(global.Capacitor.convertFileSrc(`file://${path}`));
+          if (!res.ok) throw new Error(`Couldn't read ${what} from the app (${res.status}).`);
+          return res.arrayBuffer();
+        };
+        // (a splat build: Brush's splats and COLMAP's cameras they were trained from)
+        if (r.splats) return { ...r, splats: await read(r.splats, "the splats"), cameras: await read(r.cameras, "COLMAP's cameras"), views: await read(r.views, "COLMAP's pictures' places") };
         const files = [];
         for (const f of r.files) {
           const res = await fetch(global.Capacitor.convertFileSrc(`file://${f.path}`));
@@ -103,7 +112,8 @@
     }
     if (phonePg) {
       const t = await phonePg.tools().catch(() => ({ ready: false, why: "the app couldn't say" }));
-      out.push({ id: "phone", label: "This phone (COLMAP + OpenMVS, in the app)", ready: !!t.ready, why: t.ready ? "" : t.why });
+      // (splats: Brush in the app too, 64-bit phones' builds)
+      out.push({ id: "phone", label: "This phone (COLMAP + OpenMVS, in the app)", ready: !!t.ready, why: t.ready ? "" : t.why, splats: !!t.splats });
     }
     // Another computer's COLMAP + OpenMVS, the pictures sent to it straight (model-remote.js: remote recording's saved
     // computers whose Hand Tracker builds models)
@@ -178,16 +188,17 @@
 
   // The built model stood up (COLMAP's up is its pictures' down: half a turn about x) with its bottom's middle at the
   // origin.
-  async function stand(glb, upright) {
+  async function stand(glb, upright, out = null) {
     const T = global.THREE;
     const rotation = upright ? [1, 0, 0, 0] : [0, 0, 0, 1];
     const turned = await global.ModelView.load(wrapGlb(glb, { rotation }));
     const box = global.ModelView.box(turned);
     global.ModelView.release(turned);
-    if (box.isEmpty()) return wrapGlb(glb, { rotation });
-    const c = box.getCenter(new T.Vector3());
+    const translation = box.isEmpty() ? [0, 0, 0] : (() => { const c = box.getCenter(new T.Vector3()); return [-c.x, -box.min.y, -c.z]; })();
+    // (out.matrix: where it moved what was in the GLB, for anything to be moved with it: a splat build's splats)
+    if (out) out.matrix = new T.Matrix4().compose(new T.Vector3(...translation), new T.Quaternion(...rotation), new T.Vector3(1, 1, 1));
     // (the translation is applied after the turn: the turned bounds' bottom middle moved to the origin)
-    return wrapGlb(glb, { rotation, translation: [-c.x, -box.min.y, -c.z] });
+    return wrapGlb(glb, { rotation, translation });
   }
 
   // The table (or board, or turntable) it was filmed on: the biggest flat surface facing roughly up with the rest of the
@@ -243,7 +254,7 @@
     return g;
   }
 
-  async function cutBase(glb, metresPerUnit, known = null) {
+  async function cutBase(glb, metresPerUnit, known = null, out = null) {
     const T = global.THREE;
     const object = await global.ModelView.load(glb);
     try {
@@ -461,6 +472,11 @@
       object.updateMatrixWorld(true);
       const box = global.ModelView.box(object), centre = box.getCenter(new T.Vector3());
       for (const mesh of meshes) mesh.geometry.translate(-centre.x, -box.min.y, -centre.z);
+      // (out: where it moved what was in the GLB (from where its nodes had it), and the model's bounds after)
+      if (out) {
+        out.matrix = new T.Matrix4().makeTranslation(-centre.x, -box.min.y, -centre.z).multiply(stand);
+        out.box = box.clone().translate(new T.Vector3(-centre.x, -box.min.y, -centre.z));
+      }
       return await global.ModelImport.toGlb(object);
     } finally {
       global.ModelView.release(object);
@@ -502,7 +518,41 @@
     };
   }
 
-  async function build(way, shots, { mode = "moves", onProgress = () => {}, onId } = {}) {
+  // A splat build (the phone's: Brush trained on COLMAP's pictures, the user, 2026-12-10, "start on the phone splats",
+  // the result "Both"): a mesh made from the splats (model-splat.js toMesh), stood and its table left out as a COLMAP
+  // build's is, and the splats themselves kept in its GLB, moved with it, only those round what's left.
+  async function fromSplats(r, onProgress, id) {
+    const S = global.ModelSplat, T = global.THREE;
+    onProgress({ id, stage: "splat-mesh", progress: 0.9, message: "Reading the splats…" });
+    const all = S.fromPly(r.splats), views = S.readColmap(r.cameras, r.views);
+    const mesh = await S.toMesh(all, views, {
+      onProgress: (f) => onProgress({ id, stage: "splat-mesh", progress: 0.9 + 0.08 * f, message: `Making a mesh from the splats: ${Math.round(f * 100)}%` }),
+      stopped: () => stopScan,
+    });
+    if (!mesh) throw new Error("No mesh could be made from the splats.");
+    const st = {}, stood = await stand(mesh, r.upright, st);
+    onProgress({ id, stage: "base", progress: 0.99, message: "Leaving out the table it stood on…" });
+    const ct = {}, cut = r.upright ? await cutBase(stood, null, null, ct).catch(() => null) : null;
+    const m = cut ? ct.matrix.clone().multiply(st.matrix) : st.matrix;
+    let box = cut ? ct.box : null;
+    if (!box) {
+      const o = await global.ModelView.load(stood);
+      box = global.ModelView.box(o);
+      global.ModelView.release(o);
+    }
+    // (the splats round the model: its bounds and a little more, none below the table)
+    const size = box.getSize(new T.Vector3()), pad = 0.04 * Math.max(size.x, size.y, size.z);
+    const keep = box.clone().expandByScalar(pad);
+    if (cut) keep.min.y = -0.25 * pad;
+    const splats = S.moved(all, m, keep);
+    const glb = S.attach(cut || stood, splats);
+    return {
+      glb, source: "colmap", metresPerUnit: null, splats: splats.n,
+      note: `${r.registered} of ${r.images} pictures used, ${splats.n.toLocaleString()} splats (${r.steps.toLocaleString()} steps), on this phone, in ${Math.round(r.seconds / 60) || 1} min.${cut ? " The table it stood on was left out." : ""}`,
+    };
+  }
+
+  async function build(way, shots, { mode = "moves", onProgress = () => {}, onId, splats = 0 } = {}) {
     if (way === "web") {
       stopScan = false;
       running = { way, id: "web" };
@@ -596,8 +646,10 @@
         if (s.depth && pg.addDepth) await pg.addDepth(id, n, { w: s.depth.w, h: s.depth.h, colourW: s.width, colourH: s.height }, new Uint8Array(s.depth.data.buffer, s.depth.data.byteOffset, s.depth.data.byteLength));
         onProgress({ id, stage: "send", progress: 0.02 * ((i + 1) / shots.length), message: `Handing over the pictures: ${i + 1} of ${shots.length}` });
       }
-      const r = await pg.build(id, way === "apple" ? "apple" : undefined);
+      if (splats && onPhone) stopScan = false;
+      const r = await pg.build(id, way === "apple" ? "apple" : undefined, onPhone ? splats : 0);
       if (!r.ok) throw new Error(r.error + (r.log ? ` (its log: ${r.log})` : ""));
+      if (r.splats) return await fromSplats(r, onProgress, id);
       const made = await fromColmap(r, onProgress, id);
       if (onPhone) return { ...made, note: made.note.replace(/ in (\d+) min\./, " on this phone, in $1 min.") };
       return way === "apple" ? { ...made, source: "object-capture", note: made.note.replace(/^(\d+) of \d+ pictures used/, "$1 pictures, Apple's Object Capture") } : made;
@@ -609,7 +661,7 @@
 
   function cancel() {
     if (running && ["scan", "mat", "web", "pc", "cluster"].includes(running.way)) stopScan = true;
-    else if (running && running.way === "phone" && phonePg) phonePg.cancel(running.id);
+    else if (running && running.way === "phone" && phonePg) (stopScan = true), phonePg.cancel(running.id);
     else if (running && desktop && desktop.photogrammetry && running.id !== "tools") desktop.photogrammetry.cancel(running.id);
   }
 

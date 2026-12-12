@@ -41,6 +41,8 @@
     scene.updateMatrixWorld(true);
     const out = [];
     scene.traverse((o) => {
+      // (a splat build's splats left out: the mesh made from them is the model in these formats; GLB and glTF keep them)
+      if (o.isPoints && o.geometry && (o.geometry.getAttribute("_scale") || o.geometry.getAttribute("__scale"))) return;
       if ((o.isMesh || o.isPoints) && o.geometry && o.geometry.getAttribute("position")) out.push(o);
     });
     return out;

@@ -35,14 +35,23 @@ import java.util.regex.Pattern;
  *   tools() -> { ready, why, threads }
  *   start() -> { id }                                    a build's folder (in the app's cache)
  *   addImage({ id, name, data (base64) }) -> {}          one picture (JPEG)
- *   build({ id }) -> { ok, files: [{ name, path }], images, registered, seconds, upright } | { ok: false, error, log }
+ *   build({ id, splats }) -> { ok, files: [{ name, path }], images, registered, seconds, upright } | { ok: false, error, log }
  *        (its files read by the page from their paths; "progress" events { id, stage, progress 0..1, message } meanwhile)
+ *        splats: Gaussian splats trained this many steps instead of OpenMVS's mesh (the user, 2026-12-10: "start on the
+ *        phone splats", "Brush in the app": Brush's trainer, libbrush.so, .github/workflows/brush-android.yml, on the
+ *        phone's graphics through Vulkan) -> { ok, splats (its PLY's path), cameras, views (COLMAP's cameras.bin and
+ *        images.bin, the splats' frame), steps, images, registered, seconds, upright }; the page makes the mesh
  *   cancel({ id }), finish({ id }) (its folder deleted)
  */
 @CapacitorPlugin(name = "Photogrammetry")
 public class PhotogrammetryPlugin extends Plugin {
     private static final int MAX_SIZE = 1600;      // (the pictures used up to this big, as on a computer)
     private static final int MODEL_FACES = 200000; // (the mesh: at most this many triangles)
+    // (Brush's pictures at most this big. On the LG Wing (Adreno 620), 2026-12-10: Brush's image-loss kernels, written
+    // for Apple's chips, took ~650 ms of each step, and at full size long enough for Android to reset the graphics
+    // ("Device is lost"); with them split into plain passes (.github/brush-split-ssim.py on branch brush-android) a step
+    // at 640 takes ~0.1 s: Quick ~8 min, Best ~50 min there)
+    private static final int SPLAT_SIZE = 640;
     private static final Pattern PLACED = Pattern.compile("Registered images:\\s*(\\d+)", Pattern.CASE_INSENSITIVE);
 
     private final Object lock = new Object();
@@ -60,6 +69,10 @@ public class PhotogrammetryPlugin extends Plugin {
 
     private File openmvs() {
         return new File(libs(), "libopenmvs.so");
+    }
+
+    private File brush() {
+        return new File(libs(), "libbrush.so");
     }
 
     private File root() {
@@ -93,6 +106,7 @@ public class PhotogrammetryPlugin extends Plugin {
         r.put("ready", ready);
         r.put("why", ready ? "" : "COLMAP and OpenMVS aren't in this build of the app for this phone's processor");
         r.put("threads", threads());
+        r.put("splats", ready && brush().isFile());
         call.resolve(r);
     }
 
@@ -161,6 +175,11 @@ public class PhotogrammetryPlugin extends Plugin {
             call.reject("No such build.");
             return;
         }
+        int steps = Math.max(0, call.getInt("splats", 0));
+        if (steps > 0 && !brush().isFile()) {
+            call.reject("Splats aren't in this build of the app for this phone's processor.");
+            return;
+        }
         synchronized (lock) {
             if (runningId != null) {
                 call.reject("A model is being built on this phone already.");
@@ -172,7 +191,7 @@ public class PhotogrammetryPlugin extends Plugin {
         new Thread(() -> {
             JSObject r;
             try {
-                r = run(id, d);
+                r = run(id, d, steps);
             } catch (Exception e) {
                 r = new JSObject();
                 r.put("ok", false);
@@ -216,6 +235,8 @@ public class PhotogrammetryPlugin extends Plugin {
         env.put("LD_LIBRARY_PATH", libs().getAbsolutePath());
         env.put("TMPDIR", getContext().getCacheDir().getAbsolutePath());
         env.put("HOME", d.getAbsolutePath());
+        // (Brush's compiled GPU kernels kept between builds: cubecl's cache, in the app's cache folder)
+        env.put("XDG_CACHE_HOME", getContext().getCacheDir().getAbsolutePath());
         Process p = pb.start();
         synchronized (lock) {
             running = p;
@@ -244,7 +265,7 @@ public class PhotogrammetryPlugin extends Plugin {
         return m.find() ? Integer.parseInt(m.group(1)) : 0;
     }
 
-    private JSObject run(String id, File d) throws Exception {
+    private JSObject run(String id, File d, int steps) throws Exception {
         long t0 = System.currentTimeMillis();
         String c = colmap().getAbsolutePath(), m = openmvs().getAbsolutePath(), T = String.valueOf(threads());
         File images = new File(d, "images");
@@ -314,6 +335,7 @@ public class PhotogrammetryPlugin extends Plugin {
         File use = upright ? aligned : best;
         exec(d, d, Arrays.asList(c, "image_undistorter", "--image_path", images.getAbsolutePath(), "--input_path", use.getAbsolutePath(),
                 "--output_path", dense.getAbsolutePath(), "--output_type", "COLMAP", "--max_image_size", String.valueOf(MAX_SIZE)), "COLMAP's undistorter", null);
+        if (steps > 0) return splats(id, d, dense, steps, count, most, upright, t0);
         List<String> P = Arrays.asList("--process-priority", "0", "--max-threads", T, "-w", dense.getAbsolutePath());
         say(id, "scene", 0.5, "OpenMVS: reading COLMAP's cameras…");
         exec(d, dense, with(Arrays.asList(m, "InterfaceCOLMAP", "-i", dense.getAbsolutePath(), "-o", new File(dense, "scene.mvs").getAbsolutePath(),
@@ -354,6 +376,86 @@ public class PhotogrammetryPlugin extends Plugin {
         r.put("registered", most);
         r.put("seconds", Math.round((System.currentTimeMillis() - t0) / 1000.0));
         r.put("upright", upright);
+        return r;
+    }
+
+    // Brush trained on the undistorted pictures and their cameras (dense: images/, sparse/), its splats exported once
+    // at the end. Its progress from its log (each "<step>/<steps>" it shows), else from the time it's taken.
+    private JSObject splats(String id, File d, File dense, int steps, int count, int most, boolean upright, long t0) throws Exception {
+        File sp = new File(dense, "sparse"), zero = new File(sp, "0");
+        // (Brush reads COLMAP's model from sparse/0 or sparse/: the undistorter writes it straight into sparse/)
+        if (!zero.isDirectory() && zero.mkdirs()) {
+            for (String n : new String[] {"cameras.bin", "images.bin", "points3D.bin"}) {
+                //noinspection ResultOfMethodCallIgnored
+                new File(sp, n).renameTo(new File(zero, n));
+            }
+        }
+        File out = new File(d, "splats");
+        //noinspection ResultOfMethodCallIgnored
+        out.mkdirs();
+        // (its snapshots every twentieth of the way: how far it's got, as it prints nothing; each older one deleted)
+        final Pattern iter = Pattern.compile("splats_0*(\\d+)\\.ply");
+        final boolean[] going = {true};
+        final long started = System.currentTimeMillis();
+        Thread watch = new Thread(() -> {
+            while (true) {
+                synchronized (going) {
+                    if (!going[0]) return;
+                    try {
+                        going.wait(5000);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    if (!going[0]) return;
+                }
+                File[] snaps = out.listFiles((dir, n) -> iter.matcher(n).matches());
+                if (snaps == null || snaps.length == 0) continue;
+                File last = null;
+                int at = 0;
+                for (File f : snaps) {
+                    Matcher m = iter.matcher(f.getName());
+                    if (m.matches() && Integer.parseInt(m.group(1)) >= at) {
+                        at = Integer.parseInt(m.group(1));
+                        last = f;
+                    }
+                }
+                for (File f : snaps) if (f != last) //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                long left = at > 0 ? (System.currentTimeMillis() - started) * (steps - at) / at / 60000 : -1;
+                say(id, "splats", 0.5 + 0.4 * Math.min(1.0, at / (double) steps), "Brush: training the splats: step " + Math.min(at, steps) + " of " + steps
+                        + (left >= 0 ? " (about " + Math.max(1, left) + " min left)" : ""));
+            }
+        }, "splat-progress");
+        watch.start();
+        say(id, "splats", 0.5, "Brush: training the splats (on this phone: keep it charging)…");
+        try {
+            exec(d, dense, Arrays.asList(brush().getAbsolutePath(), dense.getAbsolutePath(), "--total-train-iters", String.valueOf(steps),
+                    "--max-resolution", String.valueOf(SPLAT_SIZE), "--export-every", String.valueOf(Math.max(1, steps / 20)),
+                    "--export-path", out.getAbsolutePath(), "--export-name", "splats_{iter}.ply", "--eval-every", String.valueOf(steps * 10)), "Brush", null);
+        } finally {
+            synchronized (going) {
+                going[0] = false;
+                going.notifyAll();
+            }
+        }
+        File[] made = out.listFiles((dir, n) -> iter.matcher(n).matches());
+        if (made == null || made.length == 0) throw new Exception("Brush didn't write the splats.");
+        File ply = made[0];
+        for (File f : made) {
+            Matcher m = iter.matcher(f.getName()), b = iter.matcher(ply.getName());
+            if (m.matches() && b.matches() && Integer.parseInt(m.group(1)) > Integer.parseInt(b.group(1))) ply = f;
+        }
+        JSObject r = new JSObject();
+        r.put("ok", true);
+        r.put("splats", ply.getAbsolutePath());
+        r.put("cameras", new File(zero, "cameras.bin").getAbsolutePath());
+        r.put("views", new File(zero, "images.bin").getAbsolutePath());
+        r.put("steps", steps);
+        r.put("images", count);
+        r.put("registered", most);
+        r.put("seconds", Math.round((System.currentTimeMillis() - t0) / 1000.0));
+        r.put("upright", upright);
+        say(id, "splats", 0.9, "Splats trained.");
         return r;
     }
 

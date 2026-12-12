@@ -181,6 +181,7 @@
     $("viewEmpty").hidden = false;
     $("modelTitle").textContent = "";
     $("fitBtn").disabled = $("exportBtn").disabled = $("arBtn").disabled = true;
+    $("splatBtn").hidden = true;
     $("sizeRow").hidden = true;
     showExport(false);
     remember(LAST, null);
@@ -209,6 +210,8 @@
     $("viewEmpty").hidden = true;
     $("modelTitle").textContent = entry.name;
     $("fitBtn").disabled = $("exportBtn").disabled = false;
+    $("splatBtn").hidden = !(view && ModelSplat.has(view.object));
+    $("splatBtn").setAttribute("aria-pressed", String(ModelSplat.look() === "splats"));
     $("arBtn").disabled = !((entry.info && entry.info.triangles) > 0); // (AR shows surfaces: not a point cloud)
     if (!$("exportPanel").hidden) showExport(true); // (its formats: a point cloud has no STL or USDZ)
     showSize(entry);
@@ -238,6 +241,13 @@
   });
 
   $("fitBtn").addEventListener("click", () => view && view.frame());
+  // A splat build's model: its splats or the mesh made from them (kept for the next one)
+  $("splatBtn").addEventListener("click", () => {
+    const on = $("splatBtn").getAttribute("aria-pressed") !== "true";
+    ModelSplat.look(on ? "splats" : "mesh");
+    $("splatBtn").setAttribute("aria-pressed", String(on));
+    if (view && view.object) ModelSplat.show(view.object, on ? "splats" : "mesh");
+  });
   $("gridBtn").addEventListener("click", () => {
     const on = $("gridBtn").getAttribute("aria-pressed") !== "true";
     $("gridBtn").setAttribute("aria-pressed", String(on));
@@ -488,21 +498,30 @@
     here: "COLMAP and OpenMVS on this computer: about 20 to 30 minutes for 50 pictures. Its real size is measured when the pictures came with an OAK camera's depth; else set it afterwards.",
     scan: "Fuses the depth camera's depth pictures (an OAK-D's or a Kinect's): a minute or two, at its real size. Go round slowly, keeping the object in the middle, about half a metre away (a Kinect: 70 cm to a metre).",
     mat: "Stand the object on the printed marker mat (Marker mat (PDF)…, printed at 100%) and keep the whole mat in every picture; film all round from about 45°, then lower down. Its real size comes from the mat. Hollows (a cup's inside) come out filled.",
+    phone: "COLMAP and OpenMVS in this app, on this phone: about 15 to 25 minutes for 90 pictures. Set its real size afterwards.",
+    splats: "COLMAP, then Gaussian splats trained on this phone's graphics (Brush), and a mesh made from them: the splats look most like the real thing, the mesh is for saving and printing. Keep the phone charging; quick takes longer than a mesh, best much longer. Set its real size afterwards.",
     web: "COLMAP in this browser, then each picture's depth on its graphics card: a few minutes for 30 to 50 pictures. Set its real size afterwards.",
     cluster: "The pictures go through Cluster to a computer of yours with COLMAP and OpenMVS, which builds the model (about 20 to 30 minutes for 50 pictures), then it comes back here. Its real size is measured when the pictures came with a depth camera's depth; else set it afterwards.",
     apple: "Apple's Object Capture on this Mac: a few minutes to half an hour for 50 pictures (Apple silicon is quickest). Set its real size afterwards.",
     pc: "The pictures are sent to that computer, whose Hand Tracker builds the model with COLMAP and OpenMVS (about 20 to 30 minutes for 50 pictures), then it comes back here. Its real size is measured when the pictures came with a depth camera's depth; else set it afterwards.",
   };
+  let wayList = [];
   const showHint = () => {
     const way = $("buildWith").value;
-    $("buildHint").textContent = HINTS[way] || (/^pc:/.test(way) ? HINTS.pc : "");
+    // (splats: on a phone whose app has Brush)
+    const w = wayList.find((x) => x.id === way);
+    $("buildSplats").hidden = !(w && w.splats);
+    const splats = !$("buildSplats").hidden && Number($("buildSplats").value) > 0;
+    $("buildHint").textContent = splats ? HINTS.splats : HINTS[way] || (/^pc:/.test(way) ? HINTS.pc : "");
   };
+  $("buildSplats").addEventListener("change", showHint);
 
   // The ways to build here, the one chosen kept while it can be used (prefer: chosen instead when it can be).
   async function fillWays(prefer) {
     const sel = $("buildWith");
     const had = sel.value;
     const ways = await ModelBuild.ways();
+    wayList = ways;
     sel.innerHTML = "";
     for (const w of ways) {
       const o = new Option(w.label + (w.ready ? "" : ` (${w.why})`), w.id);
@@ -818,6 +837,7 @@
       }
       const r = await ModelBuild.build(way, shots, {
         mode: mode(),
+        splats: $("buildSplats").hidden ? 0 : Number($("buildSplats").value) || 0,
         onProgress: (p) => {
           $("buildProgress").value = p.progress || 0;
           said = p.message || "";
