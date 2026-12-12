@@ -1198,8 +1198,10 @@
     }
   }
   class CpuPose extends CpuSolution {
-    constructor() {
+    // base: the folder of MediaPipe Pose's files, where it isn't the app's own (far-hands.js: app-parts.js)
+    constructor({ base } = {}) {
       super("pose");
+      if (base) this.options.base = base;
     }
     results(r) {
       return r.pose ? { poseLandmarks: cpuPoints(r.pose.landmarks, 33, 4), poseWorldLandmarks: cpuPoints(r.pose.world, 33, 4) } : {};

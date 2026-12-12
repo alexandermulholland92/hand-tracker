@@ -68,10 +68,14 @@
     try {
       // Paths must be absolute: the worker resolves them relative to its own URL.
       const abs = (p) => new URL(p, global.location.href).href;
+      // (the reader's engine and its English: Hand Tracker's Android app downloads them the first time they're wanted,
+      // its APK smaller without them: app-parts.js; the user, 2026-12-12)
+      const part = (p) => (global.AppParts ? global.AppParts.path(`${p}/`).then((d) => d.slice(0, -1)) : Promise.resolve(p));
+      const corePath = await part(TESSERACT_PATHS.corePath), langPath = await part(TESSERACT_PATHS.langPath);
       worker = await global.Tesseract.createWorker("eng", 1, {
         workerPath: abs(TESSERACT_PATHS.workerPath),
-        corePath: abs(TESSERACT_PATHS.corePath),
-        langPath: abs(TESSERACT_PATHS.langPath),
+        corePath: abs(corePath),
+        langPath: abs(langPath),
         workerBlobURL: false,
         cacheMethod: "none",
         // The web bundle (Android app, website) ships the language data uncompressed,

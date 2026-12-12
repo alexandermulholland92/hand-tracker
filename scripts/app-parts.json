@@ -1,0 +1,57 @@
+{
+ "release": "app-parts-1",
+ "parts": [
+  {
+   "name": "video-converter",
+   "title": "the video converter",
+   "folders": [
+    "vendor/@ffmpeg/core/dist/umd/"
+   ],
+   "size": 10290131,
+   "sha256": "17130f73de0f3b7c3c0d9e77fb9c37b1623ec24d4e8d8053a822f588667a1e40",
+   "files": {
+    "vendor/@ffmpeg/core/dist/umd/ffmpeg-core.js": "b266ab5b952555881dd6310663986994a182acb2b7ff25cf10a25f7a37ac2b21",
+    "vendor/@ffmpeg/core/dist/umd/ffmpeg-core.wasm.json": "96fbb0e84d15c877a225b070e5860da9a5122fadf4a8936c1ee5c1ecfda59c37",
+    "vendor/@ffmpeg/core/dist/umd/ffmpeg-core.wasm.part1": "57d9498d49b15904dd4f3358531d59bc8d544b0c39ea703b61023f243b32b139",
+    "vendor/@ffmpeg/core/dist/umd/ffmpeg-core.wasm.part2": "6ed383364a232dc244cf570c116735eb2150a4d8d93607f6b731eeadcc19ae93"
+   }
+  },
+  {
+   "name": "readable-text",
+   "title": "readable text's reader",
+   "folders": [
+    "vendor/tesseract.js-core/",
+    "vendor/@tesseract.js-data/eng/4.0.0_best_int/"
+   ],
+   "size": 7295558,
+   "sha256": "8faddfa3ea7318c966a10ed204ce1e611650bf7039e9f6292e37688e9870606e",
+   "files": {
+    "vendor/tesseract.js-core/tesseract-core-lstm.wasm.js": "eef5f8b2f8e20e150680b20adaec4a60babafee3adbe8a94583c81fee46e8680",
+    "vendor/tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js": "861a536cf9ef8e63cb644d57bab39c388f37f7d6b6f60024b741c5f6b39a59b3",
+    "vendor/tesseract.js-core/tesseract-core-simd-lstm.wasm.js": "c58b46a4c796c0b8afccf77591d5b875b6896b45d402bbce8caa6f5362447b38",
+    "vendor/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata": "5dc5d8d640a212c9d6184921ba103b186f50e0fed9ee716c53e6b312b400d747"
+   }
+  },
+  {
+   "name": "far-hands",
+   "title": "far-away hands' body model",
+   "folders": [
+    "vendor/@mediapipe/pose/"
+   ],
+   "size": 8819535,
+   "sha256": "09e3104a8459eb3ffe301d13f653d431be6c2edfc1ad796f5d7d9a8be16f29fc",
+   "files": {
+    "vendor/@mediapipe/pose/pose.js": "fcb703afcce65d0a1c540f6a70c3bb45fc84521498c21a9d4160265dde648ab4",
+    "vendor/@mediapipe/pose/pose_landmark_lite.tflite": "f17bfbecadb61c3be1baa8b8d851cc6619c870a87167b32848ad20db306b9d61",
+    "vendor/@mediapipe/pose/pose_solution_packed_assets.data": "a63c614bef30d35947f13be361820b1e4e3bec9cfeebf4d11216a18373108e85",
+    "vendor/@mediapipe/pose/pose_solution_packed_assets_loader.js": "d7aa29b7d8e11b5c97a58d719e982dd15c2de72995d95112d60492b854840a36",
+    "vendor/@mediapipe/pose/pose_solution_simd_wasm_bin.data": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "vendor/@mediapipe/pose/pose_solution_simd_wasm_bin.js": "3983d1dca31d945d81abb70b18dd61f28ef4736e112463d7cfb1cbadef588127",
+    "vendor/@mediapipe/pose/pose_solution_simd_wasm_bin.wasm": "195a929430e2ce130b3efb82e64ba27c8e68cb0f6bad870b715688060ea6f7e2",
+    "vendor/@mediapipe/pose/pose_solution_wasm_bin.js": "3fcfd9574a04fcf4a0b9271b9b4429c6b9a70278300a5e54c45ddf2001e41422",
+    "vendor/@mediapipe/pose/pose_solution_wasm_bin.wasm": "a5589369289e1f1e007c106e8ffb26e85a5be762c6db9551ed36213f8f58378d",
+    "vendor/@mediapipe/pose/pose_web.binarypb": "dc8efd1c2d62007b34278467407fda5f70847f41310e0e39f0f59fc17b1d01f7"
+   }
+  }
+ ]
+}

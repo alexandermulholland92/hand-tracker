@@ -16,6 +16,10 @@ if (clusterBuild) {
 // com.antonkarpenko.ffmpegkit). scripts/build-android.js builds it after the 64-bit one, as Cluster32-<version>.apk.
 def cluster32 = project.hasProperty("cluster32")
 def clusterAbi = cluster32 ? "armeabi-v7a" : "arm64-v8a"
+// Hand Tracker for 64-bit ARM phones, or with -Pfull32 for 32-bit ARM ones: each with only its own phones' native
+// libraries (COLMAP and OpenMVS), to be smaller (the user, 2026-12-12: "optimize the code so that the apk for hand
+// tracker isn't so large"). scripts/build-android.js builds both: HandTracker-<version>.apk and HandTracker32-<version>.apk.
+def full32 = project.hasProperty("full32")
 // PhoneNative.java (src/cluster/phone-native) names the 64-bit build's ffmpeg-kit classes (com.arthenica.ffmpegkit); the
 // 32-bit build compiles a copy with only that package changed, written here (only when it differs, so it's compiled
 // again only then).
@@ -65,6 +69,9 @@ android {
     productFlavors {
         full {
             dimension "app"
+            ndk {
+                abiFilters full32 ? "armeabi-v7a" : "arm64-v8a"
+            }
         }
         mouse {
             dimension "app"
@@ -127,6 +134,9 @@ android {
         models.java.srcDirs += ["src/photogrammetry/java"]
         full.jniLibs.srcDirs += ["src/photogrammetry/jniLibs"]
         models.jniLibs.srcDirs += ["src/photogrammetry/jniLibs"]
+        // (Brush's trainer, for splats: among 3D Models' own libraries; Hand Tracker downloads it the first time it's
+        // wanted, to be smaller: PhotogrammetryPlugin.java; the user, 2026-12-12)
+        models.jniLibs.srcDirs += ["src/brush/jniLibs"]
         cluster.java.srcDirs += ["src/calls/java"]
         cluster.java.srcDirs += [phoneNativeJava]
         clustercall.java.srcDirs += ["src/calls/java"]

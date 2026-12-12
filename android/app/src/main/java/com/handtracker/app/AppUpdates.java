@@ -66,7 +66,11 @@ final class AppUpdates {
     // taken only when the new one isn't there). Cluster last: it's updated after the others, as
     // updating itself closes it.
     static final String[][] APPS = {
-            {"com.handtracker.app", "Hand Tracker", "HandTracker"},
+            // (on a phone or tablet that runs only 32-bit apps, Hand Tracker's own build for it, 2026-12-12:
+            // HandTracker32-*.apk; HandTracker-*.apk has only 64-bit phones' native libraries, to be smaller)
+            android.os.Build.SUPPORTED_64_BIT_ABIS.length == 0
+                    ? new String[] {"com.handtracker.app", "Hand Tracker", "HandTracker32"}
+                    : new String[] {"com.handtracker.app", "Hand Tracker", "HandTracker"},
             {"com.handtracker.mouse", "Hand Mouse", "HandMouse"},
             {"com.handtracker.remote", "Remote Recording", "RemoteRecording"},
             {"com.handtracker.converter", "Recording Converter", "RecordingConverter"},

@@ -44,9 +44,12 @@
     // Where there's no WebGL (which MediaPipe needs to take a picture), the same model runs on the
     // processor instead, as the hand models do (hand-tracker.js's MediaPipeOnProcessor).
     const cpu = global.MediaPipeOnProcessor && global.MediaPipeOnProcessor.needed() ? global.MediaPipeOnProcessor : null;
-    loading = (cpu || global.Pose ? Promise.resolve() : loadScript(`${POSE_PATH}pose.js`))
-      .then(async () => {
-        const model = cpu ? new cpu.Pose() : new global.Pose({ locateFile: (file) => `${POSE_PATH}${file}` });
+    // (its folder: Hand Tracker's Android app downloads it the first time far mode is on, its APK smaller without it:
+    // app-parts.js; the user, 2026-12-12)
+    loading = (global.AppParts ? global.AppParts.path(POSE_PATH) : Promise.resolve(POSE_PATH))
+      .then((dir) => (cpu || global.Pose ? dir : loadScript(`${dir}pose.js`).then(() => dir)))
+      .then(async (dir) => {
+        const model = cpu ? new cpu.Pose({ base: new URL(dir, global.location.href).href }) : new global.Pose({ locateFile: (file) => `${dir}${file}` });
         model.setOptions({
           modelComplexity: 0, // lite: fast, and wrists are all we need
           smoothLandmarks: false, // it only runs now and then, while no hand is tracked

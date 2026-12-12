@@ -24,8 +24,10 @@
 
 (function (global) {
   const FFMPEG_JS = "node_modules/@ffmpeg/ffmpeg/dist/umd/ffmpeg.js";
-  const CORE_JS = "node_modules/@ffmpeg/core/dist/umd/ffmpeg-core.js";
-  const CORE_WASM = "node_modules/@ffmpeg/core/dist/umd/ffmpeg-core.wasm";
+  // (the engine's folder: Hand Tracker's Android app downloads it the first time it's wanted, its APK smaller without
+  // it: app-parts.js; the user, 2026-12-12)
+  const CORE_DIR = "node_modules/@ffmpeg/core/dist/umd/";
+  const coreDir = () => (global.AppParts ? global.AppParts.path(CORE_DIR) : Promise.resolve(CORE_DIR));
   const EVEN = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
 
   let engine = null; // Promise<FFmpeg>
@@ -70,8 +72,9 @@
 
   // Websites can't host files over 25 MB, so the build splits the engine into parts
   // listed in ffmpeg-core.wasm.json and they're joined here. From source it's one file.
-  async function engineWasm() {
+  async function engineWasm(dir) {
     if (wasmBlobUrl) return wasmBlobUrl;
+    const CORE_WASM = `${dir}ffmpeg-core.wasm`;
     let parts = [CORE_WASM];
     try {
       const res = await fetch(`${CORE_WASM}.json`);
@@ -100,7 +103,8 @@
           if (log.length > 500) log.splice(0, 250);
           if (onLog) onLog(message);
         });
-        await ff.load({ coreURL: absolute(CORE_JS), wasmURL: await engineWasm() });
+        const dir = await coreDir();
+        await ff.load({ coreURL: absolute(`${dir}ffmpeg-core.js`), wasmURL: await engineWasm(dir) });
         return ff;
       })();
       engine.catch(() => (engine = null));

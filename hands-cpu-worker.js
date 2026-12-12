@@ -121,7 +121,8 @@ function models() {
       const session = async (bytes) => ort.InferenceSession.create(TfliteOnnx.convert(await bytes).model, HOW);
       if (kind === "pose") {
         const name = ["lite", "full", "heavy"][complexity];
-        return { detector: await session(packedModel(POSE, "pose", "pose_detection.tflite")), landmarks: await session(bytesOf(`${POSE}pose_landmark_${name}.tflite`)) };
+        const dir = options.base || POSE; // (where Hand Tracker's Android app keeps it once downloaded: app-parts.js)
+        return { detector: await session(packedModel(dir, "pose", "pose_detection.tflite")), landmarks: await session(bytesOf(`${dir}pose_landmark_${name}.tflite`)) };
       }
       const name = complexity === 1 ? "full" : "lite";
       const landmarkModel = TfliteOnnx.convert(await bytesOf(`${HANDS}hand_landmark_${name}.tflite`)).model; // (kept for the second worker)

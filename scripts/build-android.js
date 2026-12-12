@@ -23,7 +23,9 @@
  *    dist/RemoteRecording-<version>.apk, dist/RecordingConverter-<version>.apk,
  *    dist/Cluster-<version>.apk (Cluster: the "cluster" flavor, only its own few files with
  *    cluster.html as index.html, build-web.js --cluster, made as Hand Mouse is) and
- *    dist/Cluster32-<version>.apk (Cluster for 32-bit Android)
+ *    dist/Cluster32-<version>.apk (Cluster for 32-bit Android), dist/HandTracker32-<version>.apk (Hand Tracker for
+ *    32-bit Android: HandTracker-<version>.apk has only 64-bit phones' native libraries, to be smaller), each APK
+ *    packed afresh
  *
  * Needs Android Studio (or JAVA_HOME + ANDROID_HOME pointing at a JDK 17+ and an Android SDK).
  */
@@ -99,16 +101,28 @@ for (const [flavor, page] of [["remote", "/remote-recording.html"], ["converter"
   capConfig.server = { ...(capConfig.server || {}), appStartPath: page };
   fs.writeFileSync(path.join(assets, "capacitor.config.json"), JSON.stringify(capConfig, null, "\t"));
 }
+// Hand Tracker's APK without the big parts it doesn't always need (the user, 2026-12-12: "optimize the code so that the
+// apk for hand tracker isn't so large"): its video converter, readable text and far-away hands' body model, each
+// downloaded the first time it's wanted (app-parts.js, AppPartsPlugin.java) from the zips scripts/make-app-parts.js
+// made; a part whose files here differ from its zip's is kept in. (After the other apps' copies above: they keep them.)
+require("./make-app-parts").leaveOut(path.join(MAIN_ASSETS, "public"));
+// Each APK packed afresh: Gradle's quick re-packing of an APK it built before leaves the room of what it took out as
+// empty entries in it (61 MB of Hand Tracker's 206 MB on 2026-12-12; GitHub's builds, from scratch, had none).
+const fresh = (...flavors) => {
+  for (const flavor of flavors) fs.rmSync(path.join(ANDROID, "app", "build", "outputs", "apk", flavor), { recursive: true, force: true });
+};
 // Full path: some shells don't look in the current folder for commands.
 const gradlew = `"${path.join(ANDROID, isWin ? "gradlew.bat" : "gradlew")}"`;
 // (COLMAP + OpenMVS for Hand Tracker's and 3D Models' own builds on the phone: scripts/get-photogrammetry-android.js)
 run("node scripts/get-photogrammetry-android.js");
+fresh("full", "mouse", "remote", "converter", "models", "clustercall");
 run(`${gradlew} assembleFullDebug assembleMouseDebug assembleRemoteDebug assembleConverterDebug assembleModelsDebug assembleClustercallDebug`, ANDROID);
 // (on its own: only the Cluster app has Python, which Gradle adds to every app it builds in the same run; its own
 // Transmission first, built once: scripts/build-transmission-android.js, the NDK's)
 run("node scripts/build-transmission-android.js");
 // (and its own libtorrent, for a big download's pieces: scripts/build-libtorrent-android.js)
 run("node scripts/build-libtorrent-android.js");
+fresh("cluster");
 run(`${gradlew} assembleClusterDebug`, ANDROID);
 
 const version = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
@@ -125,8 +139,14 @@ copyApk("cluster", "Cluster");
 // 32-bit ARM (-Pcluster32: its own Python, ffmpeg-kit, Transmission and libtorrent, android/app/build.gradle).
 run("node scripts/build-transmission-android.js --abi armeabi-v7a");
 run("node scripts/build-libtorrent-android.js --abi armeabi-v7a");
+fresh("cluster");
 run(`${gradlew} assembleClusterDebug -Pcluster32`, ANDROID);
 copyApk("cluster", "Cluster32");
 for (const [flavor, name] of [["full", "HandTracker"], ["mouse", "HandMouse"], ["remote", "RemoteRecording"], ["converter", "RecordingConverter"], ["models", "3DModels"], ["clustercall", "ClusterCall"]]) {
   copyApk(flavor, name);
 }
+// Hand Tracker for 32-bit ARM phones and tablets (-Pfull32: their native libraries alone; the 64-bit one, copied above,
+// has only 64-bit phones'; the user, 2026-12-12), after it, as Gradle puts it in the same place.
+fresh("full");
+run(`${gradlew} assembleFullDebug -Pfull32`, ANDROID);
+copyApk("full", "HandTracker32");

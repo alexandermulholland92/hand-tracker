@@ -13,7 +13,9 @@
   // name, its files' name, its Linux package's name, whether it has the hand mouse, whether it uses the camera, and
   // the name of its Android app's own build for 32-bit phones and tablets, where its usual one is for 64-bit ones only
   const APPS = [
-    { name: "Hand Tracker", file: "HandTracker", deb: "hand-tracker", mouse: true, camera: true },
+    // (and for 32-bit phones and tablets on its own, 2026-12-12: HandTracker32-*.apk; its usual one has only 64-bit
+    // phones' native libraries, to be smaller)
+    { name: "Hand Tracker", file: "HandTracker", deb: "hand-tracker", mouse: true, camera: true, android32: "HandTracker32" },
     { name: "Hand Mouse", file: "HandMouse", deb: "hand-mouse", mouse: true, camera: true },
     { name: "Remote Recording", file: "RemoteRecording", deb: "remote-recording", mouse: false, camera: true },
     { name: "Recording Converter", file: "RecordingConverter", deb: "recording-converter", mouse: false, camera: false },

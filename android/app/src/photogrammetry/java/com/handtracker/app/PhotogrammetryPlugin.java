@@ -71,8 +71,40 @@ public class PhotogrammetryPlugin extends Plugin {
         return new File(libs(), "libopenmvs.so");
     }
 
-    private File brush() {
+    // Brush's trainer where it isn't one of the app's own libraries: Hand Tracker's APK leaves it out to be smaller (the
+    // user, 2026-12-12: "optimize the code so that the apk for hand tracker isn't so large"; 3D Models' has it), so a
+    // 64-bit phone downloads it the first time it builds splats, and keeps it (AppParts.java): the zip on the
+    // photogrammetry-tools-android-1 pre-release, its size and SHA-256 as scripts/get-photogrammetry-android.js has them
+    // (which checks these against its own). Android 10 on lets an app run no program from its own files, so there it's
+    // run through the system's loader (/system/bin/linker64), which loads it as a library is loaded.
+    static final String BRUSH_URL = "https://github.com/alexandermulholland92/hand-tracker/releases/download/photogrammetry-tools-android-1/brush-android-arm64-v8a.zip";
+    static final String BRUSH_SHA256 = "1cc996c3c7a677c44dc7feea6155abd0ea1c36eb3e9f4e3c438b541c3fb8f4ac";
+    static final long BRUSH_SIZE = 58353352L;
+    private static final String LINKER64 = "/system/bin/linker64";
+
+    private File brushHere() {
         return new File(libs(), "libbrush.so");
+    }
+
+    // Whether this phone can train splats: Brush is in the app, or it can be downloaded (a 64-bit ARM phone running the
+    // app's 64-bit build; Brush is built for those only).
+    private boolean splatsPossible() {
+        return brushHere().isFile()
+                || (android.os.Process.is64Bit() && Arrays.asList(android.os.Build.SUPPORTED_64_BIT_ABIS).contains("arm64-v8a") && new File(LINKER64).exists());
+    }
+
+    // How Brush is started: the app's own copy, else the downloaded one (downloaded now if it isn't here yet).
+    private List<String> brush(String id) throws Exception {
+        if (brushHere().isFile()) return new ArrayList<>(Arrays.asList(brushHere().getAbsolutePath()));
+        if (!AppParts.have(getContext(), "brush", BRUSH_SHA256)) say(id, "download", 0.0, "Downloading Brush's trainer (" + BRUSH_SIZE / 1048576 + " MB, the first time only)…");
+        File dir = AppParts.get(getContext(), "brush", BRUSH_URL, BRUSH_SHA256, BRUSH_SIZE, (got, size) ->
+                say(id, "download", 0.03 * got / (double) Math.max(1, size), "Downloading Brush's trainer: " + got / 1048576 + " of " + size / 1048576 + " MB (the first time only)…"));
+        File lib = new File(dir, "libbrush.so");
+        if (!lib.isFile()) throw new Exception("Brush's download has no libbrush.so.");
+        if (android.os.Build.VERSION.SDK_INT >= 29) return new ArrayList<>(Arrays.asList(LINKER64, lib.getAbsolutePath()));
+        //noinspection ResultOfMethodCallIgnored
+        lib.setExecutable(true, true);
+        return new ArrayList<>(Arrays.asList(lib.getAbsolutePath()));
     }
 
     private File root() {
@@ -106,7 +138,7 @@ public class PhotogrammetryPlugin extends Plugin {
         r.put("ready", ready);
         r.put("why", ready ? "" : "COLMAP and OpenMVS aren't in this build of the app for this phone's processor");
         r.put("threads", threads());
-        r.put("splats", ready && brush().isFile());
+        r.put("splats", ready && splatsPossible());
         call.resolve(r);
     }
 
@@ -176,7 +208,7 @@ public class PhotogrammetryPlugin extends Plugin {
             return;
         }
         int steps = Math.max(0, call.getInt("splats", 0));
-        if (steps > 0 && !brush().isFile()) {
+        if (steps > 0 && !splatsPossible()) {
             call.reject("Splats aren't in this build of the app for this phone's processor.");
             return;
         }
@@ -272,6 +304,8 @@ public class PhotogrammetryPlugin extends Plugin {
         String[] names = images.list();
         int count = names == null ? 0 : names.length;
         if (count < 3) throw new Exception("Too few pictures.");
+        // (Brush got first where it's downloaded: a phone that can't download it finds out before COLMAP's long steps)
+        List<String> brushCmd = steps > 0 ? brush(id) : null;
         String db = new File(d, "database.db").getAbsolutePath();
         File sparse = new File(d, "sparse"), dense = new File(d, "dense");
         //noinspection ResultOfMethodCallIgnored
@@ -335,7 +369,7 @@ public class PhotogrammetryPlugin extends Plugin {
         File use = upright ? aligned : best;
         exec(d, d, Arrays.asList(c, "image_undistorter", "--image_path", images.getAbsolutePath(), "--input_path", use.getAbsolutePath(),
                 "--output_path", dense.getAbsolutePath(), "--output_type", "COLMAP", "--max_image_size", String.valueOf(MAX_SIZE)), "COLMAP's undistorter", null);
-        if (steps > 0) return splats(id, d, dense, steps, count, most, upright, t0);
+        if (steps > 0) return splats(id, d, dense, steps, count, most, upright, t0, brushCmd);
         List<String> P = Arrays.asList("--process-priority", "0", "--max-threads", T, "-w", dense.getAbsolutePath());
         say(id, "scene", 0.5, "OpenMVS: reading COLMAP's cameras…");
         exec(d, dense, with(Arrays.asList(m, "InterfaceCOLMAP", "-i", dense.getAbsolutePath(), "-o", new File(dense, "scene.mvs").getAbsolutePath(),
@@ -381,7 +415,7 @@ public class PhotogrammetryPlugin extends Plugin {
 
     // Brush trained on the undistorted pictures and their cameras (dense: images/, sparse/), its splats exported once
     // at the end. Its progress from its log (each "<step>/<steps>" it shows), else from the time it's taken.
-    private JSObject splats(String id, File d, File dense, int steps, int count, int most, boolean upright, long t0) throws Exception {
+    private JSObject splats(String id, File d, File dense, int steps, int count, int most, boolean upright, long t0, List<String> brushCmd) throws Exception {
         File sp = new File(dense, "sparse"), zero = new File(sp, "0");
         // (Brush reads COLMAP's model from sparse/0 or sparse/: the undistorter writes it straight into sparse/)
         if (!zero.isDirectory() && zero.mkdirs()) {
@@ -429,9 +463,11 @@ public class PhotogrammetryPlugin extends Plugin {
         watch.start();
         say(id, "splats", 0.5, "Brush: training the splats (on this phone: keep it charging)…");
         try {
-            exec(d, dense, Arrays.asList(brush().getAbsolutePath(), dense.getAbsolutePath(), "--total-train-iters", String.valueOf(steps),
+            List<String> args = new ArrayList<>(brushCmd);
+            args.addAll(Arrays.asList(dense.getAbsolutePath(), "--total-train-iters", String.valueOf(steps),
                     "--max-resolution", String.valueOf(SPLAT_SIZE), "--export-every", String.valueOf(Math.max(1, steps / 20)),
-                    "--export-path", out.getAbsolutePath(), "--export-name", "splats_{iter}.ply", "--eval-every", String.valueOf(steps * 10)), "Brush", null);
+                    "--export-path", out.getAbsolutePath(), "--export-name", "splats_{iter}.ply", "--eval-every", String.valueOf(steps * 10)));
+            exec(d, dense, args, "Brush", null);
         } finally {
             synchronized (going) {
                 going[0] = false;

@@ -104,6 +104,8 @@ app/src/play/assets
 app/src/cluster/jniLibs
 # (COLMAP + OpenMVS for phones: got by scripts/get-photogrammetry-android.js)
 app/src/photogrammetry/jniLibs
+# (Brush, 3D Models' own: scripts/get-photogrammetry-android.js)
+app/src/brush/jniLibs
 
 # Generated Config files
 app/src/main/assets/capacitor.config.json

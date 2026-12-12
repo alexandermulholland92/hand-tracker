@@ -2654,10 +2654,10 @@ async function checkWebsiteDownloads(js) {
   }
   const s = out.site || {};
   const each = (file, deb) => [`Windows=${file}-1.2.3-portable.exe`, `Mac (Apple chip)=${file}-1.2.3-mac-arm64.dmg`, `Mac (Intel)=${file}-1.2.3-mac-x64.dmg`, `Linux=${deb}_1.2.3_amd64.deb`, `Raspberry Pi=${deb}_1.2.3_arm64.deb`, `Android=${file}-1.2.3.apk`, `iPhone=${file}-1.2.3-ios-unsigned.ipa`];
-  // (Cluster: its 32-bit Android build after its usual one)
-  const cluster = each("Cluster", "hand-tracker-cluster");
-  cluster.splice(cluster.indexOf("Android=Cluster-1.2.3.apk") + 1, 0, "Android (32-bit)=Cluster32-1.2.3.apk");
-  const files = [...each("HandTracker", "hand-tracker"), ...each("HandMouse", "hand-mouse"), ...each("RemoteRecording", "remote-recording"), ...each("RecordingConverter", "recording-converter"),
+  // (Hand Tracker and Cluster: their 32-bit Android builds after their usual ones)
+  const with32 = (list, file) => (list.splice(list.indexOf(`Android=${file}-1.2.3.apk`) + 1, 0, `Android (32-bit)=${file}32-1.2.3.apk`), list);
+  const cluster = with32(each("Cluster", "hand-tracker-cluster"), "Cluster");
+  const files = [...with32(each("HandTracker", "hand-tracker"), "HandTracker"), ...each("HandMouse", "hand-mouse"), ...each("RemoteRecording", "remote-recording"), ...each("RecordingConverter", "recording-converter"),
     ...each("3DModels", "3d-models"), ...cluster, ...each("ClusterCall", "cluster-call"), "Chrome, Edge=HandTracker-1.2.3-chrome-extension.zip"];
   const shown = (p, title, again, words) => p && p.open && p.menuClosed && p.dialog && p.closed && p.title === title && p.again === again && words.every((w) => p.steps.includes(w));
   check("The website's Download menu (not in the app): each app's file for each device on the Latest build release, named with the website's version (just the release's page without one); picking one shows how to install it on that device",

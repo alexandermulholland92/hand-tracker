@@ -49,6 +49,9 @@ public class MainActivity extends BridgeActivity {
         }
         // (Hand Tracker's Cluster page, at the top of its own: your devices running Cluster's service, as Cluster has them)
         if (full || models) registerPlugin(ClusterPlugin.class);
+        // (the parts Hand Tracker's APK leaves out to be smaller, downloaded the first time they're wanted: app-parts.js;
+        // the user, 2026-12-12)
+        if (full) registerPlugin(AppPartsPlugin.class);
         // 3D Models' own AR with ARCore (src/ar: Hand Tracker's and 3D Models', so by name): models in the room, scans
         // with depth
         if (full || models) {
