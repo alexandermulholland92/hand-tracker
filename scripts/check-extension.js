@@ -62,7 +62,9 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>Extension test page</t
       "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
       ...(fake ? [`--use-file-for-fake-video-capture=${fake}`] : []),
       "--no-first-run", "--no-default-browser-check", "--window-size=1280,900",
-      ...(process.env.CI ? ["--no-sandbox"] : []), // (GitHub's Linux runners don't allow Chrome's sandbox)
+      // GitHub's Linux runners don't allow Chrome's sandbox, and have no graphics card: WebGL (which MediaPipe
+      // needs) is Chrome's software one there, SwiftShader, which Chrome 159 no longer turns to by itself.
+      ...(process.env.CI ? ["--no-sandbox", "--enable-unsafe-swiftshader"] : []),
     ],
     defaultViewport: null,
   });
@@ -77,6 +79,9 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>Extension test page</t
     const errors = [];
     control.on("console", (m) => m.type() === "error" && errors.push(m.text()));
     control.on("pageerror", (e) => errors.push(String(e.message || e)));
+    // A dialog stops the page's scripts until it's closed (MediaPipe shows one when it can't get WebGL), and the
+    // checks would wait three minutes for it and fail without saying why: it's an error, and it's closed.
+    control.on("dialog", (d) => { errors.push(`dialog: ${d.message()}`); d.dismiss().catch(() => {}); });
     await control.goto(`chrome-extension://${id}/control.html`);
     let fps = 0;
     for (let i = 0; i < 60 && fps < MIN_FPS; i++) {
