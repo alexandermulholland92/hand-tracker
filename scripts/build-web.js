@@ -32,7 +32,7 @@ const OUT = arg("--out") ? path.resolve(arg("--out")) : path.join(ROOT, "www");
 const APP_FILES = [
   "index.html", "favicon.png", "apple-touch-icon.png", "og-image.png", "privacy.html", "privacy-hand-tracker.html", "view-zoom.js", "viewer.html", "camera-tile.html", "camera-tile.js", "camera-roles.js", "imu-body.js", "multi-camera.js",
   "app.js", "viewer.js", "mobile-bridge.js", "export-ui.js", "motion-import.js", "mcap.js",
-  "hand-tracker.js", "far-hands.js", "robot-motion.js", "hand-3d.js",
+  "hand-tracker.js", "hands-cpu-worker.js", "tflite-onnx.js", "far-hands.js", "robot-motion.js", "hand-3d.js",
   "video-recorder.js", "readable-text.js", "motion-export.js", "pc-control.js", "oak-source.js", "ops-sessions.js", "rig-live.js", "rig-ble.js", "timing-check.js", "motion-video.js",
   "natnet-parse.js", "stage-overlay.js", "remote-core.js", "phone-link-protocol.js", "phone-link-ui.js", "remote-record-ui.js", "remote.html", "remote-launcher.js", "remote-client.html", "remote-client.js", "bt-link-client.js", "custom-gestures.js", "gestures.js", "phone-control.html", "phone-control.js", "qr-code.js", "video-native.js",
   "video-formats.js", "video-convert.js", "video-origin.js", "video-sync.js", "video-queue.js", "multi-video.js",
@@ -59,7 +59,7 @@ const APP_FILES = [
 // the hand browser's pointer (web-pc.js, iPhone).
 const HAND_MOUSE = process.argv.includes("--hand-mouse");
 const HAND_MOUSE_FILES = [
-  "favicon.png", "apple-touch-icon.png", "hand-mouse.js", "hand-tracker.js", "custom-gestures.js", "gestures.js", "phone-link-protocol.js", "hid-core.js", "mobile-bridge.js",
+  "favicon.png", "apple-touch-icon.png", "hand-mouse.js", "hand-tracker.js", "hands-cpu-worker.js", "tflite-onnx.js", "custom-gestures.js", "gestures.js", "phone-link-protocol.js", "hid-core.js", "mobile-bridge.js",
   "pc-control.js", "phone-link-ui.js", "phone-control.html", "phone-control.js", "web-pc.js", "qr-code.js",
   "theme.css", "appearance.js", // (the look: 2026-11-28)
 ];
@@ -74,7 +74,9 @@ const PLAY_LEFT_OUT = ["remote-core.js", "ops-sessions.js", "rig-live.js"];
 const CLUSTER_FILES = ["favicon.png", "apple-touch-icon.png", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "theme.css", "appearance.js",
   // (its Call tab: all of Cluster Call, in a frame; 2026-11-29)
   "cluster-call.html", "cluster-call-page.js", "cluster-call-outside.js", "screen-modes.js"];
-const HAND_MOUSE_LIBRARIES = (list) => list.filter((rel) => rel.startsWith("node_modules/@mediapipe/hands/") || rel === "node_modules/@mediapipe/drawing_utils/drawing_utils.js");
+// (with ONNX Runtime's WebAssembly build: the hands found on the processor where there's no WebGL, hands-cpu-worker.js)
+const HAND_MOUSE_LIBRARIES = (list) => list.filter((rel) => rel.startsWith("node_modules/@mediapipe/hands/") || rel === "node_modules/@mediapipe/drawing_utils/drawing_utils.js" ||
+  rel.startsWith("node_modules/onnxruntime-web/dist/"));
 
 const LIBRARY_FILES = [
   // MediaPipe Hands: loader, wasm builds, packed assets and both models.
@@ -91,6 +93,7 @@ const LIBRARY_FILES = [
   "node_modules/fzstd/umd/index.js",
   "node_modules/three/build/three.min.js",
   "node_modules/three/examples/js/controls/OrbitControls.js",
+  "node_modules/three/examples/js/renderers/Projector.js", // (the 3D hands drawn without WebGL: hand-3d.js)
   // 3D Models (models.html): three.js's model loaders, its GLB writer, and fflate (zips, and FBX's packed parts).
   ...["GLTFLoader", "OBJLoader", "MTLLoader", "PLYLoader", "STLLoader", "FBXLoader"].map((n) => `node_modules/three/examples/js/loaders/${n}.js`),
   ...["GLTFExporter", "STLExporter", "USDZExporter"].map((n) => `node_modules/three/examples/js/exporters/${n}.js`),
@@ -103,8 +106,9 @@ const LIBRARY_FILES = [
   ...fs.readdirSync(path.join(ROOT, "node_modules/colmap-wasm/dist")).filter((f) => /\.js$/.test(f)).map((f) => `node_modules/colmap-wasm/dist/${f}`),
   ...fs.readdirSync(path.join(ROOT, "node_modules/colmap-wasm/wasm")).filter((f) => /\.(mjs|wasm)$/.test(f)).map((f) => `node_modules/colmap-wasm/wasm/${f}`),
   // Sentry mode's object finder and second look (object-finder.js, second-look.js, loaded only when
-  // they're wanted): ONNX Runtime's WebAssembly build, its SIMD one only (every browser and Android
-  // WebView of the last few years has SIMD). Their models are downloaded the first time.
+  // they're wanted), and hand tracking where there's no WebGL (hands-cpu-worker.js): ONNX Runtime's
+  // WebAssembly build, its SIMD one only (every browser and Android WebView of the last few years has
+  // SIMD). The finders' models are downloaded the first time; the hands' are MediaPipe's own, above.
   "node_modules/onnxruntime-web/dist/ort.wasm.min.js",
   "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs",
   "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm",

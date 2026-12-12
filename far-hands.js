@@ -41,9 +41,12 @@
 
   function load() {
     if (loading) return loading;
-    loading = (global.Pose ? Promise.resolve() : loadScript(`${POSE_PATH}pose.js`))
+    // Where there's no WebGL (which MediaPipe needs to take a picture), the same model runs on the
+    // processor instead, as the hand models do (hand-tracker.js's MediaPipeOnProcessor).
+    const cpu = global.MediaPipeOnProcessor && global.MediaPipeOnProcessor.needed() ? global.MediaPipeOnProcessor : null;
+    loading = (cpu || global.Pose ? Promise.resolve() : loadScript(`${POSE_PATH}pose.js`))
       .then(async () => {
-        const model = new global.Pose({ locateFile: (file) => `${POSE_PATH}${file}` });
+        const model = cpu ? new cpu.Pose() : new global.Pose({ locateFile: (file) => `${POSE_PATH}${file}` });
         model.setOptions({
           modelComplexity: 0, // lite: fast, and wrists are all we need
           smoothLandmarks: false, // it only runs now and then, while no hand is tracked

@@ -87,6 +87,13 @@ extension's copy of MediaPipe Hands is modified: in `hands_solution_wasm_bin.js`
 `craftInvokerFunction`, `__emval_get_method_caller`) are replaced by `scripts/build-extension.js`
 with equivalents that don't evaluate code from text, which Chrome extensions may not do.
 
+Where a browser has no WebGL (which MediaPipe needs to take a picture), MediaPipe Hands' own palm
+detection and hand landmark models (`palm_detection_full.tflite` / `_lite`, from its packed assets, and
+`hand_landmark_full.tflite` / `_lite`), and for far-away hands MediaPipe Pose's (`pose_detection.tflite`,
+from its packed assets, and `pose_landmark_lite.tflite`), are converted to ONNX models as they load
+(`tflite-onnx.js`: the same weights, their float16 values made float32) and run by ONNX Runtime Web
+(below), in MediaPipe Hands' and Pose's own steps (`hands-cpu-worker.js`).
+
 A Kinect's bodies use MediaPipe Tasks Vision (`@mediapipe/tasks-vision`, installed from npm) and
 its pose and face landmarkers (`models/pose_landmarker_lite.task`, `models/face_landmarker.task`,
 as published by Google), both by Google under the Apache License 2.0.
@@ -100,7 +107,8 @@ the first time an OAK camera starts) are MediaPipe's palm detection (v0.8.5) and
 ## ONNX Runtime Web
 
 `onnxruntime-web` (installed from npm; its WebAssembly build: `ort.wasm.min.js`,
-`ort-wasm-simd-threaded.mjs` and `.wasm`), by Microsoft, runs Sentry mode's object finder and second look. MIT licence.
+`ort-wasm-simd-threaded.mjs` and `.wasm`), by Microsoft, runs Sentry mode's object finder and second look,
+and MediaPipe Hands' and Pose's models where there's no WebGL. MIT licence.
 
 ```
 MIT License

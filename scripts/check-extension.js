@@ -9,7 +9,8 @@
  *    appears and follows the hand, a quick index-finger curl clicks, a middle-finger curl
  *    right-clicks; clicking into a box and typing types there;
  *  - Alt+Shift+M's message turns the hand mouse on and off;
- *  - a page Chrome keeps from extensions says so on the control page.
+ *  - a page Chrome keeps from extensions says so on the control page;
+ *  - in a Chrome without WebGL, the control page finds hands on the processor, with no dialog.
  *
  *   CHROME=path/to/chrome-for-testing PUPPETEER=path/to/puppeteer-core node scripts/check-extension.js
  *   (both: npx @puppeteer/browsers install chrome@stable; npm install puppeteer-core)
@@ -31,6 +32,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Frames a second the tracking must reach: GitHub's runners have no graphics card (Chrome draws
 // WebGL in software there, and MediaPipe runs at about 2 a second), so there it only has to run.
 const MIN_FPS = process.env.CI ? 1 : 5;
+// (and on the processor, where there's no WebGL: slower, and on GitHub's runners shared with the rest)
+const MIN_CPU_FPS = process.env.CI ? 1 : 2;
 
 // The test page: a box to type into at the top, and below it one big button (wherever the
 // pointer is, a click lands on it), logging what reaches it.
@@ -174,8 +177,51 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>Extension test page</t
     check("Check run finished without crashing", false, err.stack || String(err));
   } finally {
     await browser.close().catch(() => {});
-    server.close();
     fs.rmSync(profile, { recursive: true, force: true });
+  }
+
+  // Chrome without WebGL (graphics acceleration off, or no graphics card it can use: from Chrome 159 it no
+  // longer turns to its software WebGL by itself), where MediaPipe can't run: the control page finds hands
+  // on the processor instead (hands-cpu-worker.js), with no dialog.
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-ext-nogl-"));
+  const noGl = await puppeteer.launch({
+    executablePath: process.env.CHROME,
+    headless: process.env.HEADFUL ? false : true,
+    userDataDir: bare,
+    args: [
+      `--disable-extensions-except=${ext}`, `--load-extension=${ext}`,
+      "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
+      ...(fake ? [`--use-file-for-fake-video-capture=${fake}`] : []),
+      "--no-first-run", "--no-default-browser-check", "--window-size=1280,900", "--disable-gpu",
+      ...(process.env.CI ? ["--no-sandbox"] : []),
+    ],
+    defaultViewport: null,
+  });
+  try {
+    const sw = await noGl.waitForTarget((t) => t.type() === "service_worker" && /background\.js$/.test(t.url()), { timeout: 20000 });
+    const control = await noGl.newPage();
+    const errors = [];
+    control.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    control.on("pageerror", (e) => errors.push(String(e.message || e)));
+    control.on("dialog", (d) => { errors.push(`dialog: ${d.message()}`); d.dismiss().catch(() => {}); });
+    await control.goto(`chrome-extension://${new URL(sw.url()).host}/control.html`);
+    let fps = 0;
+    for (let i = 0; i < 90 && fps < MIN_CPU_FPS; i++) {
+      await sleep(500);
+      fps = await control.evaluate(() => HandTracker.getFPS());
+    }
+    const state = await control.evaluate(() => {
+      const c = document.createElement("canvas");
+      return { webgl: !!(c.getContext("webgl2") || c.getContext("webgl")), processor: HandTracker._mediaPipe().processor };
+    });
+    check("Without WebGL, the control page tracks the camera on the processor, with no dialog", !state.webgl && state.processor === true && fps >= MIN_CPU_FPS && !errors.length,
+      `${fps} fps; ${JSON.stringify(state)}; errors: ${JSON.stringify(errors.slice(0, 3))}`);
+  } catch (err) {
+    check("The check without WebGL finished without crashing", false, err.stack || String(err));
+  } finally {
+    await noGl.close().catch(() => {});
+    server.close();
+    fs.rmSync(bare, { recursive: true, force: true });
   }
   const failed = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - failed}/${results.length} checks passed.`);

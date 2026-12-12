@@ -1083,7 +1083,8 @@
   }
 
   async function createHands() {
-    const h = new global.Hands({
+    processorHands = !hasWebGL();
+    const h = processorHands ? new CpuHands() : new global.Hands({
       locateFile: (file) => `${HANDS_ASSET_PATH}${file}`,
     });
     h.setOptions({
@@ -1103,6 +1104,109 @@
     handsFailures = 0;
     if (old) Promise.resolve().then(() => old.close()).catch(() => {});
   }
+
+  // ---------- hands without WebGL ----------
+  // MediaPipe takes its pictures only through WebGL. In a browser with none (Chrome with "Use graphics
+  // acceleration when available" off, or no graphics card it can use: from Chrome 159 it no longer turns to
+  // its own software WebGL there), hand tracking found nothing, and MediaPipe's "Failed to create WebGL
+  // canvas context" dialog came back on every frame. There, MediaPipe's own models run on the processor
+  // instead, in MediaPipe's own steps (hands-cpu-worker.js, in ONNX Runtime's WebAssembly build): the same
+  // hands, more slowly. CpuHands, and CpuPose for far-away hands' body model (far-hands.js, through
+  // MediaPipeOnProcessor), are that worker with MediaPipe Hands' and Pose's own methods and results.
+  let processorHands = false; // the hands are being found on the processor (no WebGL)
+  function hasWebGL() {
+    try {
+      const c = document.createElement("canvas");
+      const gl = c.getContext("webgl2") || c.getContext("webgl");
+      if (!gl) return false;
+      const ext = gl.getExtension("WEBGL_lose_context");
+      if (ext) ext.loseContext(); // (given back at once: browsers allow only so many)
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  class CpuSolution {
+    constructor(kind) {
+      this.kind = kind; // "hands" or "pose"
+      this.options = {};
+      this.listener = null;
+      this.worker = null;
+      this.calls = new Map();
+      this.ids = 0;
+    }
+    call(msg, transfer = []) {
+      if (!this.worker) {
+        this.worker = new Worker("hands-cpu-worker.js");
+        this.worker.onmessage = (e) => {
+          const c = this.calls.get(e.data.id);
+          if (!c) return;
+          this.calls.delete(e.data.id);
+          if (e.data.ok) c.resolve(e.data);
+          else c.reject(new Error(e.data.error));
+        };
+        this.worker.onerror = (e) => this.fail(new Error(`MediaPipe on the processor stopped: ${e.message || "its worker failed"}`));
+      }
+      const id = ++this.ids;
+      return new Promise((resolve, reject) => {
+        this.calls.set(id, { resolve, reject });
+        this.worker.postMessage({ ...msg, kind: this.kind, id }, transfer);
+      });
+    }
+    fail(err) {
+      for (const c of this.calls.values()) c.reject(err);
+      this.calls.clear();
+    }
+    setOptions(options) {
+      Object.assign(this.options, options);
+      this.call({ type: "options", options: this.options }).catch(() => {});
+    }
+    onResults(listener) {
+      this.listener = listener;
+    }
+    initialize() {
+      return this.call({ type: "load" });
+    }
+    reset() {
+      this.call({ type: "reset" }).catch(() => {});
+    }
+    async send({ image }, time = performance.now()) {
+      const bitmap = await createImageBitmap(image);
+      const r = await this.call({ type: "frame", bitmap, time }, [bitmap]);
+      if (this.listener) this.listener({ image, ...this.results(r) });
+    }
+    close() {
+      if (this.worker) this.worker.terminate();
+      this.worker = null;
+      this.fail(new Error("closed"));
+    }
+  }
+  // Points as MediaPipe gives them: x, y, z (and a body's visibility) each.
+  const cpuPoints = (a, n, each) => Array.from({ length: n }, (_, i) =>
+    (each > 3 ? { x: a[each * i], y: a[each * i + 1], z: a[each * i + 2], visibility: a[each * i + 3] } : { x: a[each * i], y: a[each * i + 1], z: a[each * i + 2] }));
+  class CpuHands extends CpuSolution {
+    constructor() {
+      super("hands");
+    }
+    results(r) {
+      return {
+        multiHandLandmarks: r.hands.map((h) => cpuPoints(h.landmarks, 21, 3)),
+        multiHandWorldLandmarks: r.hands.map((h) => cpuPoints(h.world, 21, 3)),
+        multiHandedness: r.hands.map((h) => ({ index: h.index, score: h.score, label: h.label })),
+      };
+    }
+  }
+  class CpuPose extends CpuSolution {
+    constructor() {
+      super("pose");
+    }
+    results(r) {
+      return r.pose ? { poseLandmarks: cpuPoints(r.pose.landmarks, 33, 4), poseWorldLandmarks: cpuPoints(r.pose.world, 33, 4) } : {};
+    }
+  }
+  // (far-hands.js: whether MediaPipe has to run on the processor here, and its body model there)
+  global.MediaPipeOnProcessor = { needed: () => !hasWebGL(), Pose: CpuPose };
 
   function rebuildHands() {
     if (!rebuilding) {
@@ -1936,7 +2040,7 @@
     // Feed MediaPipe-shaped results directly (replaying data, automated checks).
     _processResults: onResults,
     // MediaPipe's health, and a way to lose its WebGL context on purpose (automated checks).
-    _mediaPipe: () => ({ rebuilds: handsRebuilds, lost: handsGl.lost(), contexts: handsGl.count }),
+    _mediaPipe: () => ({ rebuilds: handsRebuilds, lost: handsGl.lost(), contexts: handsGl.count, processor: processorHands }),
     _loseMediaPipeContext: () => handsGl.lose(),
   };
 })(window);

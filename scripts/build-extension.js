@@ -41,7 +41,28 @@ copy("hand-tracker.js", "hand-tracker.js", (s) => {
   if (out === s) throw new Error("hand-tracker.js no longer names node_modules/@mediapipe/hands/: update build-extension.js");
   return out;
 });
-for (const f of ["gestures.js", "pc-control.js", "web-pc.js", "LICENSE", "THIRD_PARTY_NOTICES.md"]) copy(f, f);
+for (const f of ["gestures.js", "pc-control.js", "web-pc.js", "tflite-onnx.js", "LICENSE", "THIRD_PARTY_NOTICES.md"]) copy(f, f);
+// Hand tracking where Chrome has no WebGL (hand-tracker.js's CpuHands): its worker, MediaPipe's models in
+// ONNX Runtime's WebAssembly build (no code made from text in it, which an extension may not run).
+// (MediaPipe Pose's path in it is for far-away hands, which the extension doesn't have: it never asks
+// for a body there, and Pose's files aren't in it.)
+const ORT = ["ort.wasm.min.js", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"];
+copy("hands-cpu-worker.js", "hands-cpu-worker.js", (s) => {
+  const out = s
+    .replace(/node_modules\/@mediapipe\/hands\//g, "vendor/mediapipe-hands/")
+    .replace(/node_modules\/@mediapipe\/pose\//g, "vendor/mediapipe-pose/")
+    .replace(/node_modules\/onnxruntime-web\/dist\//g, "vendor/onnxruntime-web/");
+  if (/node_modules\//.test(out) || !out.includes("vendor/onnxruntime-web/ort.wasm.min.js")) throw new Error("hands-cpu-worker.js names its libraries differently now: update build-extension.js");
+  return out;
+});
+for (const f of ORT) {
+  if (f.endsWith(".js") || f.endsWith(".mjs")) {
+    copy(`node_modules/onnxruntime-web/dist/${f}`, `vendor/onnxruntime-web/${f}`, (s) => {
+      if (/new Function|[^\w.]eval\(|[^\w.$]Function\(/.test(s)) throw new Error(`${f} makes code from text, which an extension may not run: update build-extension.js`);
+      return s;
+    });
+  } else copy(`node_modules/onnxruntime-web/dist/${f}`, `vendor/onnxruntime-web/${f}`);
+}
 // (the app's looks, Appearance on the control page: 2026-11-28)
 for (const f of ["theme.css", "appearance.js"]) copy(f, f);
 const hands = "node_modules/@mediapipe/hands";

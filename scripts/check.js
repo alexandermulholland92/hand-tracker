@@ -195,6 +195,7 @@ const STEPS = [
   ["duplicate-hands", [], checkDuplicateHands],
   ["minimized", [], checkMinimized],
   ["webgl-loss", [], checkWebGLLoss],
+  ["no-webgl", [], () => checkNoWebGL()],
   ["console", [], checkConsole], // what the page logged as errors in the checks before
   ["video-files", [], checkVideoFilesStep],
   ["several-videos", [], ({ win, js }) => checkSeveralVideos(win, js)],
@@ -2961,6 +2962,58 @@ async function checkWebGLLoss({ js, consoleErrors, framesIn }) {
   check("MediaPipe whose graphics (WebGL) context is lost is started again, and tracking carries on (also after a reset)",
     mpBefore.contexts > 0 && !mpBefore.lost && mpAfter.rebuilds === mpBefore.rebuilds + 1 && !mpAfter.lost && lossFrames > 20 && resetFrames > 20,
     JSON.stringify({ before: mpBefore, after: mpAfter, framesAfterLoss: lossFrames, framesAfterReset: resetFrames }));
+}
+
+// Without WebGL (Chrome with "Use graphics acceleration when available" off, or no graphics card it can use: from
+// Chrome 159 it no longer turns to its own software WebGL there) MediaPipe can't run: it showed a dialog on every
+// frame and found no hands, and the 3D view's WebGL stopped the page starting. The page (as the website, in a
+// window with no WebGL) starts, tracks the camera on the processor (hands-cpu-worker.js: MediaPipe's own models),
+// draws the 3D view on a 2D canvas, and runs far-away hands' body model on the processor too.
+async function checkNoWebGL() {
+  const errors = [];
+  let win = null, out = {};
+  try {
+    win = new BrowserWindow({ show: false, width: 1100, height: 800, webPreferences: { partition: "check-no-webgl", backgroundThrottling: false, webgl: false } });
+    win.webContents.on("console-message", (...args) => {
+      const d = args[0] && typeof args[0].message === "string" ? args[0] : { level: args[1], message: args[2] };
+      if (d.level === "error" || d.level === 3) errors.push(d.message);
+    });
+    await win.loadFile(path.join(__dirname, "..", "index.html"));
+    out = await withLimit(win.webContents.executeJavaScript(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const c = document.createElement("canvas");
+      const webgl = !!(c.getContext("webgl2") || c.getContext("webgl"));
+      for (let i = 0; i < 120 && !(window.HandTracker && HandTracker.getFPS() > 0); i++) await sleep(500);
+      let frames = 0;
+      HandTracker.onHandLandmarks(() => frames++);
+      await sleep(4000);
+      const tracked = frames;
+      // (the 3D view: a 2D canvas with more than its background drawn on it)
+      const view = Hand3D.getCanvas(), g = view.getContext("2d");
+      let drawn = 0;
+      if (g) {
+        const px = g.getImageData(0, 0, view.width, view.height).data;
+        for (let i = 0; i < px.length; i += 4) if (px[i] !== px[0] || px[i + 1] !== px[1] || px[i + 2] !== px[2]) drawn++;
+      }
+      // (far-away hands: the body model, on the test camera's picture with no one in it)
+      HandTracker.setFarMode({ enabled: true });
+      await FarHands.load();
+      const body = await FarHands.detect(HandTracker.getFrameImage());
+      frames = 0;
+      await sleep(3000);
+      HandTracker.setFarMode({ enabled: false });
+      return { webgl, processor: HandTracker._mediaPipe().processor, tracked, drawn, view2d: !!g, farReady: FarHands.isReady(), body, farFrames: frames,
+        mediaPipePose: typeof Pose !== "undefined" };
+    })()`, true), "the page without WebGL");
+  } catch (err) {
+    out.error = String((err && err.stack) || err);
+  } finally {
+    if (win && !win.isDestroyed()) win.destroy();
+  }
+  check("Without WebGL the page starts and finds hands on the processor (MediaPipe's models, with no dialog), far-away hands' body too, and draws its 3D view on a 2D canvas",
+    out.webgl === false && out.processor === true && out.tracked >= 4 && out.view2d && out.drawn > 0 && out.farReady && out.body === null && out.farFrames >= 2 &&
+      out.mediaPipePose === false && !errors.length,
+    JSON.stringify({ ...out, errors: errors.slice(0, 3) }));
 }
 
 // The page logged no errors in the checks before (ones a lost WebGL context makes are expected).
