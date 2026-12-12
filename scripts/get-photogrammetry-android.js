@@ -6,13 +6,11 @@
 //   node scripts/get-photogrammetry-android.js          (got once: kept until a zip's checksum below changes)
 //   node scripts/get-photogrammetry-android.js <zip> <abi>   (a zip of the workflow's own, before it's published: tries)
 // Without them the app is built as before: "This phone (COLMAP + OpenMVS)" isn't offered.
-// Brush's trainer too (libbrush.so, 64-bit phones: Gaussian splats on the phone, the user 2026-12-10: "start on the
-// phone splats"), built by .github/workflows/brush-android.yml (branch brush-android), on the same pre-release.
-//   node scripts/get-photogrammetry-android.js <zip> <abi> brush   (its zip, before it's published)
-// Brush goes in 3D Models' libraries only (android/app/src/brush/jniLibs): Hand Tracker's APK leaves it out to be
-// smaller and a phone downloads this same zip the first time it builds splats (the user, 2026-12-12: "optimize the code
-// so that the apk for hand tracker isn't so large"), so PhotogrammetryPlugin.java names its address, size and SHA-256
-// too: checked here against these.
+// Brush's trainer (libbrush.so, 64-bit phones: Gaussian splats on the phone, the user 2026-12-10: "start on the phone
+// splats"), built by .github/workflows/brush-android.yml (branch brush-android), is on the same pre-release but in no
+// app: a phone downloads its zip the first time it builds splats (the user, 2026-12-12: "optimize the code so that the
+// apk for hand tracker isn't so large", "have 3d builder download brush"; Google Play's Hand Tracker trains none), so
+// BrushTrainer.java names its address, size and SHA-256: checked here against these.
 const crypto = require("crypto");
 const fs = require("fs");
 const https = require("https");
@@ -21,15 +19,14 @@ const { execFileSync } = require("child_process");
 
 const ROOT = path.join(__dirname, "..");
 const OUT = path.join(ROOT, "android", "app", "src", "photogrammetry", "jniLibs");
-const BRUSH_OUT = path.join(ROOT, "android", "app", "src", "brush", "jniLibs");
 const RELEASE = "https://github.com/alexandermulholland92/hand-tracker/releases/download/photogrammetry-tools-android-1";
 const LIBS = ["libcolmap.so", "libopenmvs.so", "libomp.so", "libc++_shared.so"];
-const BRUSH = ["libbrush.so"];
 const ZIPS = [
   { abi: "arm64-v8a", name: "photogrammetry-android-arm64-v8a.zip", libs: LIBS, what: "COLMAP + OpenMVS", sha256: "50d246467903073cb545ea7946425c03e6776357b4b797cedafcf4d105b80934" },
   { abi: "armeabi-v7a", name: "photogrammetry-android-armeabi-v7a.zip", libs: LIBS, what: "COLMAP + OpenMVS", sha256: "7b04aa076af7a3c01057176cc3da54d8be9f4ecc00b776b481bb7eb77ad8e2d8" },
-  { abi: "arm64-v8a", name: "brush-android-arm64-v8a.zip", libs: BRUSH, what: "Brush", stamp: "brush-arm64-v8a", out: BRUSH_OUT, size: 58353352, sha256: "1cc996c3c7a677c44dc7feea6155abd0ea1c36eb3e9f4e3c438b541c3fb8f4ac" },
 ];
+// Brush's (the phone's own download: BrushTrainer.java)
+const BRUSH_ZIP = { name: "brush-android-arm64-v8a.zip", size: 58353352, sha256: "1cc996c3c7a677c44dc7feea6155abd0ea1c36eb3e9f4e3c438b541c3fb8f4ac" };
 
 function get(url, hops = 5) {
   return new Promise((resolve, reject) => {
@@ -52,8 +49,8 @@ function get(url, hops = 5) {
 
 // One zip's libraries into its ABI's folder (only those: its licences and notes stay out of the app's libraries; the
 // folder's other libraries, another zip's, kept).
-function unpack(zip, abi, libs = LIBS, out = OUT) {
-  const dir = path.join(out, abi);
+function unpack(zip, abi, libs = LIBS) {
+  const dir = path.join(OUT, abi);
   const tmp = `${dir}.part`;
   fs.rmSync(tmp, { recursive: true, force: true });
   fs.mkdirSync(tmp, { recursive: true });
@@ -75,32 +72,24 @@ function unpack(zip, abi, libs = LIBS, out = OUT) {
 
 (async () => {
   if (process.argv[2]) {
-    const brush = process.argv[4] === "brush";
-    unpack(path.resolve(process.argv[2]), process.argv[3] || "arm64-v8a", brush ? BRUSH : LIBS, brush ? BRUSH_OUT : OUT);
-    console.log(`${brush ? "Brush" : "COLMAP + OpenMVS"} for ${process.argv[3] || "arm64-v8a"} phones put in from ${process.argv[2]}.`);
+    unpack(path.resolve(process.argv[2]), process.argv[3] || "arm64-v8a");
+    console.log(`COLMAP + OpenMVS for ${process.argv[3] || "arm64-v8a"} phones put in from ${process.argv[2]}.`);
     return;
   }
-  // (the app's own download of Brush named as here: PhotogrammetryPlugin.java)
+  // (the phone's own download of Brush named as here: BrushTrainer.java)
   {
-    const z = ZIPS.find((x) => x.what === "Brush");
-    const java = fs.readFileSync(path.join(ROOT, "android", "app", "src", "photogrammetry", "java", "com", "handtracker", "app", "PhotogrammetryPlugin.java"), "utf8");
-    if (!java.includes(`"${RELEASE}/${z.name}"`) || !java.includes(`"${z.sha256}"`) || !java.includes(`${z.size}L`))
-      throw new Error("PhotogrammetryPlugin.java's BRUSH_URL, BRUSH_SHA256 and BRUSH_SIZE aren't Brush's zip here: make them the same.");
+    const java = fs.readFileSync(path.join(ROOT, "android", "app", "src", "splats", "java", "com", "handtracker", "app", "BrushTrainer.java"), "utf8");
+    if (!java.includes(`"${RELEASE}/${BRUSH_ZIP.name}"`) || !java.includes(`"${BRUSH_ZIP.sha256}"`) || !java.includes(`${BRUSH_ZIP.size}L`))
+      throw new Error("BrushTrainer.java's URL, SHA256 and SIZE aren't Brush's zip here: make them the same.");
   }
-  // (Brush was in the photogrammetry libraries, which Hand Tracker has too, until 2026-12-12: moved to 3D Models' own)
-  for (const n of BRUSH) {
-    const old = path.join(OUT, "arm64-v8a", n), now = path.join(BRUSH_OUT, "arm64-v8a", n);
-    if (!fs.existsSync(old)) continue;
-    fs.mkdirSync(path.dirname(now), { recursive: true });
-    if (!fs.existsSync(now)) fs.renameSync(old, now);
-    else fs.rmSync(old, { force: true });
-    const stamp = path.join(OUT, "brush-arm64-v8a.sha256");
-    if (fs.existsSync(stamp)) fs.renameSync(stamp, path.join(BRUSH_OUT, "brush-arm64-v8a.sha256"));
-  }
+  // (Brush was among the photogrammetry libraries, which Google Play's Hand Tracker has too now, until 2026-12-12, then
+  // for a few hours in 3D Models' own (android/app/src/brush): in no app now)
+  fs.rmSync(path.join(OUT, "arm64-v8a", "libbrush.so"), { force: true });
+  fs.rmSync(path.join(OUT, "brush-arm64-v8a.sha256"), { force: true });
+  fs.rmSync(path.join(ROOT, "android", "app", "src", "brush"), { recursive: true, force: true });
   for (const z of ZIPS) {
-    const out = z.out || OUT;
-    const dir = path.join(out, z.abi);
-    const stamp = path.join(out, `${z.stamp || z.abi}.sha256`); // (beside the ABI folders, not in one: only .so files go in those)
+    const dir = path.join(OUT, z.abi);
+    const stamp = path.join(OUT, `${z.abi}.sha256`); // (beside the ABI folders, not in one: only .so files go in those)
     if (!z.sha256) {
       console.log(`${z.what} for ${z.abi} phones: not published yet, so not in the app.`);
       continue;
@@ -109,10 +98,10 @@ function unpack(zip, abi, libs = LIBS, out = OUT) {
     const data = await get(`${RELEASE}/${z.name}`);
     const sum = crypto.createHash("sha256").update(data).digest("hex");
     if (sum !== z.sha256) throw new Error(`${z.name} isn't the one published (its SHA-256 is ${sum}).`);
-    const zip = path.join(out, z.name);
-    fs.mkdirSync(out, { recursive: true });
+    const zip = path.join(OUT, z.name);
+    fs.mkdirSync(OUT, { recursive: true });
     fs.writeFileSync(zip, data);
-    unpack(zip, z.abi, z.libs, out);
+    unpack(zip, z.abi, z.libs);
     fs.rmSync(zip, { force: true });
     fs.writeFileSync(stamp, z.sha256);
     console.log(`${z.what} for ${z.abi} phones: in the app (${(data.length / 1048576).toFixed(1)} MB).`);

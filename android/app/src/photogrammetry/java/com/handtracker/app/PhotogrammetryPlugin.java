@@ -31,15 +31,17 @@ import java.util.regex.Pattern;
  * Their Android builds (.github/workflows/android-photogrammetry.yml: libcolmap.so, libopenmvs.so, with the NDK's
  * libomp.so and libc++_shared.so) are in the app as its native libraries (src/photogrammetry/jniLibs), so Android
  * unpacks them where it lets programs run (nativeLibraryDir: an app's own files can't be run, Android 10 on). Hand
- * Tracker and 3D Models have it (registered by name in MainActivity), on 64- and 32-bit ARM phones.
- *   tools() -> { ready, why, threads }
+ * Tracker (Google Play's too: the user, 2026-12-12, "Have the play builder build 3d models too") and 3D Models have it
+ * (registered by name in MainActivity), on 64- and 32-bit ARM phones.
+ *   tools() -> { ready, why, threads, splats (whether it can train splats here) }
  *   start() -> { id }                                    a build's folder (in the app's cache)
  *   addImage({ id, name, data (base64) }) -> {}          one picture (JPEG)
  *   build({ id, splats }) -> { ok, files: [{ name, path }], images, registered, seconds, upright } | { ok: false, error, log }
  *        (its files read by the page from their paths; "progress" events { id, stage, progress 0..1, message } meanwhile)
  *        splats: Gaussian splats trained this many steps instead of OpenMVS's mesh (the user, 2026-12-10: "start on the
  *        phone splats", "Brush in the app": Brush's trainer, libbrush.so, .github/workflows/brush-android.yml, on the
- *        phone's graphics through Vulkan) -> { ok, splats (its PLY's path), cameras, views (COLMAP's cameras.bin and
+ *        phone's graphics through Vulkan; downloaded the first time, BrushTrainer.java; none in Google Play's Hand
+ *        Tracker) -> { ok, splats (its PLY's path), cameras, views (COLMAP's cameras.bin and
  *        images.bin, the splats' frame), steps, images, registered, seconds, upright }; the page makes the mesh
  *   cancel({ id }), finish({ id }) (its folder deleted)
  */
@@ -71,40 +73,17 @@ public class PhotogrammetryPlugin extends Plugin {
         return new File(libs(), "libopenmvs.so");
     }
 
-    // Brush's trainer where it isn't one of the app's own libraries: Hand Tracker's APK leaves it out to be smaller (the
-    // user, 2026-12-12: "optimize the code so that the apk for hand tracker isn't so large"; 3D Models' has it), so a
-    // 64-bit phone downloads it the first time it builds splats, and keeps it (AppParts.java): the zip on the
-    // photogrammetry-tools-android-1 pre-release, its size and SHA-256 as scripts/get-photogrammetry-android.js has them
-    // (which checks these against its own). Android 10 on lets an app run no program from its own files, so there it's
-    // run through the system's loader (/system/bin/linker64), which loads it as a library is loaded.
-    static final String BRUSH_URL = "https://github.com/alexandermulholland92/hand-tracker/releases/download/photogrammetry-tools-android-1/brush-android-arm64-v8a.zip";
-    static final String BRUSH_SHA256 = "1cc996c3c7a677c44dc7feea6155abd0ea1c36eb3e9f4e3c438b541c3fb8f4ac";
-    static final long BRUSH_SIZE = 58353352L;
-    private static final String LINKER64 = "/system/bin/linker64";
-
-    private File brushHere() {
-        return new File(libs(), "libbrush.so");
-    }
-
-    // Whether this phone can train splats: Brush is in the app, or it can be downloaded (a 64-bit ARM phone running the
-    // app's 64-bit build; Brush is built for those only).
+    // Whether this phone can train splats (Brush's trainer, BrushTrainer.java: downloaded the first time it's wanted, on
+    // 64-bit ARM phones; none in Google Play's Hand Tracker).
     private boolean splatsPossible() {
-        return brushHere().isFile()
-                || (android.os.Process.is64Bit() && Arrays.asList(android.os.Build.SUPPORTED_64_BIT_ABIS).contains("arm64-v8a") && new File(LINKER64).exists());
+        return BrushTrainer.possible();
     }
 
-    // How Brush is started: the app's own copy, else the downloaded one (downloaded now if it isn't here yet).
+    // How Brush is started (downloaded now, the first time).
     private List<String> brush(String id) throws Exception {
-        if (brushHere().isFile()) return new ArrayList<>(Arrays.asList(brushHere().getAbsolutePath()));
-        if (!AppParts.have(getContext(), "brush", BRUSH_SHA256)) say(id, "download", 0.0, "Downloading Brush's trainer (" + BRUSH_SIZE / 1048576 + " MB, the first time only)…");
-        File dir = AppParts.get(getContext(), "brush", BRUSH_URL, BRUSH_SHA256, BRUSH_SIZE, (got, size) ->
+        if (!BrushTrainer.here(getContext())) say(id, "download", 0.0, "Downloading Brush's trainer (" + BrushTrainer.SIZE / 1048576 + " MB, the first time only)…");
+        return BrushTrainer.command(getContext(), (got, size) ->
                 say(id, "download", 0.03 * got / (double) Math.max(1, size), "Downloading Brush's trainer: " + got / 1048576 + " of " + size / 1048576 + " MB (the first time only)…"));
-        File lib = new File(dir, "libbrush.so");
-        if (!lib.isFile()) throw new Exception("Brush's download has no libbrush.so.");
-        if (android.os.Build.VERSION.SDK_INT >= 29) return new ArrayList<>(Arrays.asList(LINKER64, lib.getAbsolutePath()));
-        //noinspection ResultOfMethodCallIgnored
-        lib.setExecutable(true, true);
-        return new ArrayList<>(Arrays.asList(lib.getAbsolutePath()));
     }
 
     private File root() {

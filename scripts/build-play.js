@@ -3,13 +3,18 @@
  * Play-ready, as Hand Mouse was): its Android App Bundle (.aab), unsigned, for you to sign with your own upload key
  * (jarsigner) and upload. From android/app/build.gradle's "play" flavor: Hand Tracker itself (com.handtracker.app),
  * without its hidden dashboard features (Capture Sessions and Live Rigs: build-web.js --play, and their sign-in window
- * left out of its manifest). The APKs you install yourself (npm run android:apk) keep them.
+ * left out of its manifest). The APKs you install yourself (npm run android:apk) keep them. It builds 3D models on the
+ * phone as they do, with COLMAP and OpenMVS (the user, 2026-12-12: "Have the play builder build 3d models too"), but
+ * trains no splats: Google Play lets an app download no native code but from Google Play itself, and Brush's trainer is
+ * downloaded the first time it's wanted ("No splats on Play").
  *   npm run android:aab   -> dist/HandTracker-<version>-unsigned.aab
  *
  * 1. assembles www/ (build-web.js) and copies it into the Android project (cap sync android): Capacitor's settings and
  *    its plugins' Android parts
  * 2. assembles Google Play's web files into android/app/src/play/assets (build-web.js --play), with those settings
- * 3. runs Gradle's bundlePlayRelease with Android Studio's JDK and your Android SDK, and copies the bundle to dist/
+ * 3. gets COLMAP and OpenMVS for phones (scripts/get-photogrammetry-android.js)
+ * 4. runs Gradle's bundlePlayRelease with Android Studio's JDK and your Android SDK, checks the bundle's native
+ *    libraries (COLMAP and OpenMVS for 64- and 32-bit phones, and no Brush), and copies it to dist/
  *
  * Build it from what's committed (a clean copy: git worktree), so nothing unfinished in this folder goes to Google Play.
  * Needs Android Studio (or JAVA_HOME + ANDROID_HOME pointing at a JDK 17+ and an Android SDK).
@@ -58,11 +63,33 @@ for (const f of ["remote-core.js", "ops-sessions.js", "rig-live.js"]) {
   if (fs.existsSync(path.join(PLAY_ASSETS, "public", f))) throw new Error(`${f} is in Google Play's web files`);
 }
 
+// (COLMAP + OpenMVS: its 3D models built on the phone)
+run("node scripts/get-photogrammetry-android.js");
+
 const gradlew = `"${path.join(ANDROID, isWin ? "gradlew.bat" : "gradlew")}"`;
 run(`${gradlew} bundlePlayRelease`, ANDROID);
 
 const version = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
 const aab = path.join(ANDROID, "app", "build", "outputs", "bundle", "playRelease", "app-play-release.aab");
+// The bundle's files' names (its zip's central directory).
+function namesIn(zip) {
+  const b = fs.readFileSync(zip);
+  let end = b.length - 22;
+  while (end >= 0 && b.readUInt32LE(end) !== 0x06054b50) end--;
+  if (end < 0) throw new Error(`${zip} isn't a zip`);
+  const names = [];
+  for (let p = b.readUInt32LE(end + 16), k = b.readUInt16LE(end + 10); k > 0; k--) {
+    const n = b.readUInt16LE(p + 28);
+    names.push(b.toString("utf8", p + 46, p + 46 + n));
+    p += 46 + n + b.readUInt16LE(p + 30) + b.readUInt16LE(p + 32);
+  }
+  return names;
+}
+const libs = namesIn(aab).filter((n) => n.startsWith("base/lib/"));
+for (const abi of ["arm64-v8a", "armeabi-v7a"]) {
+  for (const lib of ["libcolmap.so", "libopenmvs.so"]) if (!libs.includes(`base/lib/${abi}/${lib}`)) throw new Error(`The bundle has no ${lib} for ${abi} phones.`);
+}
+if (libs.some((n) => n.endsWith("/libbrush.so"))) throw new Error("The bundle has Brush's trainer in it: Google Play's Hand Tracker trains no splats.");
 const out = path.join(ROOT, "dist", `HandTracker-${version}-unsigned.aab`);
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.copyFileSync(aab, out);

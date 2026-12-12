@@ -129,14 +129,21 @@ android {
         models.java.srcDirs += ["src/ar/java"]
         // COLMAP + OpenMVS on the phone itself (src/photogrammetry: PhotogrammetryPlugin, and their Android builds as its
         // native libraries, got by scripts/get-photogrammetry-android.js; the user, 2026-12-10: "Native COLMAP on Android"):
-        // Hand Tracker's and 3D Models'
+        // Hand Tracker's, 3D Models' and Google Play's Hand Tracker's (the user, 2026-12-12: "Have the play builder build
+        // 3d models too")
         full.java.srcDirs += ["src/photogrammetry/java"]
         models.java.srcDirs += ["src/photogrammetry/java"]
+        play.java.srcDirs += ["src/photogrammetry/java"]
         full.jniLibs.srcDirs += ["src/photogrammetry/jniLibs"]
         models.jniLibs.srcDirs += ["src/photogrammetry/jniLibs"]
-        // (Brush's trainer, for splats: among 3D Models' own libraries; Hand Tracker downloads it the first time it's
-        // wanted, to be smaller: PhotogrammetryPlugin.java; the user, 2026-12-12)
-        models.jniLibs.srcDirs += ["src/brush/jniLibs"]
+        play.jniLibs.srcDirs += ["src/photogrammetry/jniLibs"]
+        // (...and Brush's trainer, for splats, in no APK: downloaded the first time it's wanted, src/splats's
+        // BrushTrainer.java; the user, 2026-12-12: "optimize the code so that the apk for hand tracker isn't so large",
+        // "have 3d builder download brush". Google Play lets an app download no native code but from Google Play itself,
+        // so Google Play's Hand Tracker has its own BrushTrainer.java, src/play/java's, which trains none: "No splats on
+        // Play")
+        full.java.srcDirs += ["src/splats/java"]
+        models.java.srcDirs += ["src/splats/java"]
         cluster.java.srcDirs += ["src/calls/java"]
         cluster.java.srcDirs += [phoneNativeJava]
         clustercall.java.srcDirs += ["src/calls/java"]

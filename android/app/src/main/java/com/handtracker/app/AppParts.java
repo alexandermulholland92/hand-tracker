@@ -22,7 +22,7 @@ import java.util.zip.ZipInputStream;
  * Each is a zip on one of the project's GitHub releases whose size and SHA-256 the app knows: checked as it comes, then
  * unpacked into a folder of its own (files/app-parts/<name>-<its SHA-256's first 12>/), an older one of the same name
  * deleted then. Its files are left read-only.
- * Used by AppPartsPlugin.java (the page's parts: app-parts.js) and PhotogrammetryPlugin.java (Brush's trainer).
+ * Used by AppPartsPlugin.java (the page's parts: app-parts.js) and BrushTrainer.java (Brush's trainer, for splats).
  */
 final class AppParts {
     interface Progress {
