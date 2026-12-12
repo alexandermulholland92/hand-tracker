@@ -51,7 +51,7 @@ const APP_FILES = [
   "kinect-view.js", "kinect-source.js", "body-tracker.js",
   "camera-settings.js", "annotate-core.js", "annotate-ui.js", "take-names.js", "download-menu.js",
   // (3D Models: photogrammetry's and scanning apps' models, looked around and shown with the live hands; 2026-12-01)
-  "models.html", "models.js", "model-library.js", "model-import.js", "model-view.js", "model-splat.js", "model-place.js", "model-export.js", "take-3d.js",
+  "models.html", "models.js", "model-library.js", "model-import.js", "soft-3d.js", "model-view.js", "model-splat.js", "model-place.js", "model-export.js", "take-3d.js",
   "model-capture.js", "model-build.js", "model-depth.js", "model-scan.js", "model-mat.js", "model-mvs.js", "model-remote.js", "model-cluster.js", "model-ar.js",
 ];
 
@@ -93,7 +93,6 @@ const LIBRARY_FILES = [
   "node_modules/fzstd/umd/index.js",
   "node_modules/three/build/three.min.js",
   "node_modules/three/examples/js/controls/OrbitControls.js",
-  "node_modules/three/examples/js/renderers/Projector.js", // (the 3D hands drawn without WebGL: hand-3d.js)
   // 3D Models (models.html): three.js's model loaders, its GLB writer, and fflate (zips, and FBX's packed parts).
   ...["GLTFLoader", "OBJLoader", "MTLLoader", "PLYLoader", "STLLoader", "FBXLoader"].map((n) => `node_modules/three/examples/js/loaders/${n}.js`),
   ...["GLTFExporter", "STLExporter", "USDZExporter"].map((n) => `node_modules/three/examples/js/exporters/${n}.js`),

@@ -4,7 +4,9 @@
  * on Linux, where the Kinect's own tracking (Microsoft's SDK, Windows only) isn't there: MediaPipe's
  * pose landmarker finds each person in the picture (body-finder-worker.js), and the Kinect's depth
  * puts each joint where it is, in millimetres. On Windows the Kinect's SDK finds the bodies itself
- * and this only draws them.
+ * and this only draws them. Where the computer has no WebGL (which MediaPipe's tasks take their pictures
+ * through), the same models run on the processor instead (hands-cpu-worker.js, kind "bodies"), with the
+ * same results.
  *
  *   const bt = BodyTracker.create({ people: 1 });       // the worker starts loading the model
  *   await bt.detect(image, t, { people, faces, poses }) // -> { poses, faces } (MediaPipe's) or null (busy);
@@ -87,11 +89,27 @@
     return bodies;
   }
 
+  // Whether this browser has WebGL (MediaPipe's tasks need it: without it, the processor's worker).
+  function hasWebGL() {
+    try {
+      const c = document.createElement("canvas");
+      const gl = c.getContext("webgl2") || c.getContext("webgl");
+      const lose = gl && gl.getExtension("WEBGL_lose_context");
+      if (lose) lose.loseContext(); // (given back at once: browsers allow only so many)
+      return !!gl;
+    } catch {
+      return false;
+    }
+  }
+
   function create(opts = {}) {
     let worker = null, busy = false, nextId = 0, failed = "";
     const waiting = new Map();
+    const cpu = !hasWebGL();
+    // (the processor's worker takes the same messages with a type and kind)
+    const send = (msg, transfer) => worker.postMessage(cpu ? { ...msg, type: msg.load ? "load" : "frame", kind: "bodies", time: msg.t } : msg, transfer || []);
     const start = () => {
-      worker = new Worker("body-finder-worker.js");
+      worker = new Worker(cpu ? "hands-cpu-worker.js" : "body-finder-worker.js");
       worker.onmessage = (e) => {
         const { id, ok, poses, faces, shapeNames, error } = e.data || {};
         const done = waiting.get(id);
@@ -101,7 +119,7 @@
         if (done) done(ok ? { poses: poses || [], faces: faces || [] } : null);
       };
       worker.onerror = (e) => (failed = (e && e.message) || "the body model stopped");
-      worker.postMessage({ id: nextId++, load: true, people: opts.people || 1 });
+      send({ id: nextId++, load: true, people: opts.people || 1 });
     };
     start();
     return {
@@ -113,13 +131,14 @@
           const bitmap = await createImageBitmap(image);
           const id = nextId++;
           const got = new Promise((r) => waiting.set(id, r));
-          worker.postMessage({ id, bitmap, t, people, faces, poses }, [bitmap]);
+          send({ id, bitmap, t, people, faces, poses }, [bitmap]);
           return await got;
         } finally {
           busy = false;
         }
       },
       error: () => failed,
+      onProcessor: () => cpu,
       close() {
         if (worker) worker.terminate();
         worker = null;

@@ -2969,6 +2969,38 @@ async function checkWebGLLoss({ js, consoleErrors, framesIn }) {
 // frame and found no hands, and the 3D view's WebGL stopped the page starting. The page (as the website, in a
 // window with no WebGL) starts, tracks the camera on the processor (hands-cpu-worker.js: MediaPipe's own models),
 // draws the 3D view on a 2D canvas, and runs far-away hands' body model on the processor too.
+// A person drawn standing in a 640 x 480 picture (shirt, trousers, a face), close enough for their face to be
+// found too: their eyes at (0.448, 0.258) and (0.552, 0.258), their nose's tip at (0.5, 0.36).
+const DRAWN_PERSON = `(() => {
+  const W = 640, H = 480, c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const g = c.getContext("2d"), bg = g.createLinearGradient(0, 0, 0, H), skin = "#e0ac8a", shade = "#c48a68";
+  bg.addColorStop(0, "#d8d2c8");
+  bg.addColorStop(1, "#a89f92");
+  g.fillStyle = bg;
+  g.fillRect(0, 0, W, H);
+  g.translate(W / 2, H * 0.12);
+  g.scale(3, 3);
+  const limb = (x0, y0, x1, y1, w, col) => { g.strokeStyle = col; g.lineWidth = w; g.lineCap = "round"; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); };
+  const blobs = (col, ...e) => { g.fillStyle = col; g.beginPath(); for (const [x, y, rx, ry] of e) { g.moveTo(x + rx, y); g.ellipse(x, y, rx, ry, 0, 0, 7); } g.fill(); };
+  limb(-22, 215, -30, 330, 34, "#2b3242"); limb(-30, 330, -32, 420, 30, "#2b3242"); limb(22, 215, 30, 330, 34, "#2b3242"); limb(30, 330, 32, 420, 30, "#2b3242");
+  limb(-55, 95, -75, 170, 26, "#3a6ea5"); limb(-75, 170, -82, 235, 20, skin); limb(55, 95, 75, 170, 26, "#3a6ea5"); limb(75, 170, 82, 235, 20, skin);
+  blobs(skin, [-83, 245, 11, 15], [83, 245, 11, 15]);
+  g.fillStyle = "#3a6ea5"; g.beginPath(); g.moveTo(-60, 85); g.quadraticCurveTo(0, 70, 60, 85); g.lineTo(48, 225); g.lineTo(-48, 225); g.closePath(); g.fill();
+  g.fillStyle = skin; g.fillRect(-12, 55, 24, 25);
+  const face = g.createRadialGradient(-8, 20, 5, 0, 28, 42);
+  face.addColorStop(0, "#efc3a3");
+  face.addColorStop(1, shade);
+  g.fillStyle = face; g.beginPath(); g.ellipse(0, 28, 30, 38, 0, 0, 7); g.fill();
+  g.fillStyle = "#3b2618"; g.beginPath(); g.ellipse(0, 2, 32, 20, 0, Math.PI, 2 * Math.PI); g.fill();
+  blobs("#fff", [-11, 22, 6, 3.5], [11, 22, 6, 3.5]);
+  blobs("#3d2a1c", [-11, 22, 2.8, 2.8], [11, 22, 2.8, 2.8]);
+  limb(-17, 14, -5, 13, 2.5, "#3b2618"); limb(5, 13, 17, 14, 2.5, "#3b2618"); limb(0, 24, -3, 36, 2, shade); limb(-3, 37, 3, 38, 2, shade);
+  blobs("#b5524f", [0, 48, 9, 3.5]);
+  return c;
+})()`;
+
 async function checkNoWebGL() {
   const errors = [];
   let win = null, out = {};
@@ -3005,6 +3037,51 @@ async function checkNoWebGL() {
       return { webgl, processor: HandTracker._mediaPipe().processor, tracked, drawn, view2d: !!g, farReady: FarHands.isReady(), body, farFrames: frames,
         mediaPipePose: typeof Pose !== "undefined" };
     })()`, true), "the page without WebGL");
+    // 3D Models there (soft-3d.js): a model shown in the viewer, and its picture for the library
+    await win.loadFile(path.join(__dirname, "..", "models.html"));
+    out.models = await withLimit(win.webContents.executeJavaScript(`(async () => {
+      const T = THREE;
+      const box = new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshStandardMaterial({ color: 0xcc4422, roughness: 1, metalness: 0 }));
+      const holder = document.createElement("div");
+      holder.style.cssText = "position:fixed;left:0;top:0;width:320px;height:240px;z-index:99";
+      document.body.appendChild(holder);
+      const view = ModelView.create(holder, { grid: true });
+      await view.show(box);
+      await new Promise((r) => setTimeout(r, 600));
+      const c = view.renderer.domElement, g = c.getContext("2d");
+      const reddish = (px) => { let n = 0; for (let i = 0; i < px.length; i += 4) if (px[i] - px[i + 2] > 60 && px[i + 3] > 200) n++; return n; };
+      const shown = g ? reddish(g.getImageData(0, 0, c.width, c.height).data) : 0;
+      const img = new Image();
+      img.src = ModelView.picture(box, 64);
+      await img.decode().catch(() => {});
+      const t = document.createElement("canvas");
+      t.width = t.height = 64;
+      const tg = t.getContext("2d");
+      if (img.width) tg.drawImage(img, 0, 0);
+      const pictured = reddish(tg.getImageData(0, 0, 64, 64).data);
+      const soft = !!view.renderer.isSoft;
+      view.dispose();
+      holder.remove();
+      return { soft, shown, pictured, of: c.width * c.height };
+    })()`, true), "3D Models without WebGL");
+    // A Kinect tile's body and face finder there (body-tracker.js: MediaPipe's pose and face landmarkers' models on
+    // the processor, hands-cpu-worker.js): a drawn person, their body and face found where they're drawn
+    out.bodies = await withLimit(win.webContents.executeJavaScript(`(async () => {
+      await new Promise((ok, no) => document.head.appendChild(Object.assign(document.createElement("script"), { src: "body-tracker.js", onload: ok, onerror: no })));
+      const picture = ${DRAWN_PERSON};
+      const bt = BodyTracker.create({ people: 1 });
+      let r = null;
+      for (let i = 0; i < 600 && !r && !bt.error(); i++) {
+        r = await bt.detect(picture, 1000 + 33 * i, { people: 1, faces: 1, poses: true });
+        if (!r) await new Promise((s) => setTimeout(s, 100));
+      }
+      const out = { processor: bt.onProcessor(), error: bt.error() || null, poses: r ? r.poses.length : null, faces: r ? r.faces.length : null };
+      if (r && r.poses[0]) out.nose = r.poses[0].landmarks[0].slice(0, 2);
+      const f = r && r.faces[0];
+      if (f) Object.assign(out, { eyes: [f.points.rightEye, f.points.leftEye], tip: f.points.nose, rotation: f.rotation, shapes: f.shapes.length, names: BodyTracker.shapes().length });
+      bt.close();
+      return out;
+    })()`, true), "the body finder without WebGL");
   } catch (err) {
     out.error = String((err && err.stack) || err);
   } finally {
@@ -3013,7 +3090,15 @@ async function checkNoWebGL() {
   check("Without WebGL the page starts and finds hands on the processor (MediaPipe's models, with no dialog), far-away hands' body too, and draws its 3D view on a 2D canvas",
     out.webgl === false && out.processor === true && out.tracked >= 4 && out.view2d && out.drawn > 0 && out.farReady && out.body === null && out.farFrames >= 2 &&
       out.mediaPipePose === false && !errors.length,
-    JSON.stringify({ ...out, errors: errors.slice(0, 3) }));
+    JSON.stringify({ ...out, models: undefined, bodies: undefined, errors: errors.slice(0, 3) }));
+  const m = out.models || {};
+  check("...and 3D Models shows a model there, drawn on the processor (soft-3d.js), and makes its picture for the library",
+    m.soft === true && m.shown > 0.05 * m.of && m.pictured > 400 && !errors.length, JSON.stringify({ ...m, error: out.error, errors: errors.slice(0, 3) }));
+  const b = out.bodies || {}, near = (p, x, y, d) => !!p && Math.abs(p[0] - x) < d && Math.abs(p[1] - y) < d;
+  check("...and a Kinect tile's body and face finder works there, on the processor (MediaPipe's pose and face landmarkers' models): a drawn person's body, face, which way it looks and its 52 expression scores",
+    b.processor === true && !b.error && b.poses === 1 && near(b.nose, 0.5, 0.3, 0.04) && b.faces === 1 && near(b.eyes[0], 0.448, 0.258, 0.02) && near(b.eyes[1], 0.552, 0.258, 0.02) &&
+      near(b.tip, 0.5, 0.36, 0.03) && b.rotation.every((v) => Number.isFinite(v) && Math.abs(v) < 30) && b.shapes === 52 && b.names === 52 && !errors.length,
+    JSON.stringify({ ...b, error: b.error || out.error, errors: errors.slice(0, 3) }));
 }
 
 // The page logged no errors in the checks before (ones a lost WebGL context makes are expected).

@@ -1,26 +1,30 @@
 /**
- * tflite-onnx.js — MediaPipe's hand and body-pose models (.tflite) made into ONNX models, in the browser,
+ * tflite-onnx.js — MediaPipe's hand, body-pose and face models (.tflite) made into ONNX models, in the browser,
  * for hands-cpu-worker.js. Where a browser has no WebGL (Chrome with "Use graphics acceleration when
  * available" off, or no graphics card it can use: from Chrome 159 it no longer turns to its own software
  * WebGL there), MediaPipe can't take a picture at all (its pictures only go in through WebGL), so the
  * same models run in ONNX Runtime's WebAssembly build instead, on the processor.
  *
- * It knows what MediaPipe's palm detection, hand landmark, pose detection and pose landmark models are
- * made of, and nothing more (anything else stops it, saying what): CONV_2D, DEPTHWISE_CONV_2D, PRELU, ADD,
- * MAX_POOL_2D, PAD, RESIZE_BILINEAR, DEPTH_TO_SPACE, RESHAPE, CONCATENATION, MEAN, FULLY_CONNECTED,
- * LOGISTIC, and DEQUANTIZE and DENSIFY of their float16 weights (made float32 here, and the pose
- * detector's sparse ones whole). Pictures are channels first inside (NCHW): the model's input
- * is "input", [1, 3, H, W] (RGB planes); its outputs are the .tflite's, by name and shape.
+ * It knows what MediaPipe's palm detection, hand landmark, pose detection and pose landmark models, and its
+ * face landmarker's face detection, face landmark and expression (blendshape) models, are made of, and nothing
+ * more (anything else stops it, saying what): CONV_2D, DEPTHWISE_CONV_2D, PRELU, RELU, ADD, SUB, MUL, DIV,
+ * SQUARED_DIFFERENCE, NEG, SQRT, RSQRT, MAX_POOL_2D, PAD, RESIZE_BILINEAR, DEPTH_TO_SPACE, RESHAPE, TRANSPOSE,
+ * STRIDED_SLICE, CONCATENATION, MEAN, SUM, FULLY_CONNECTED, LOGISTIC, and DEQUANTIZE and DENSIFY of their
+ * float16 weights (made float32 here, and the pose detector's sparse ones whole). Pictures are channels first
+ * inside (NCHW): a model that takes a picture takes "input", [1, 3, H, W] (RGB planes); one that takes
+ * anything else (the expression model's points) takes "input" as the .tflite does. Its outputs are the
+ * .tflite's, by name and shape.
  *
  *   TfliteOnnx.convert(bytes) -> { model: Uint8Array (the ONNX model), input: "input",
- *                                  inputShape: [1, 3, H, W], outputs: { name: shape, ... } }
+ *                                  inputShape: [1, 3, H, W] (or the .tflite's own), outputs: { name: shape, ... } }
  */
 (function (root) {
   "use strict";
 
   // The .tflite's operations (schema.fbs's BuiltinOperator) and tensor types (TensorType) known here.
   const OP = { ADD: 0, CONCATENATION: 2, CONV_2D: 3, DEPTHWISE_CONV_2D: 4, DEPTH_TO_SPACE: 5, DEQUANTIZE: 6, FULLY_CONNECTED: 9,
-    LOGISTIC: 14, MAX_POOL_2D: 17, RESHAPE: 22, RESIZE_BILINEAR: 23, PAD: 34, MEAN: 40, PRELU: 54, DENSIFY: 124 };
+    LOGISTIC: 14, MAX_POOL_2D: 17, MUL: 18, RELU: 19, RESHAPE: 22, RESIZE_BILINEAR: 23, PAD: 34, TRANSPOSE: 39, MEAN: 40, SUB: 41, DIV: 42,
+    STRIDED_SLICE: 45, PRELU: 54, NEG: 59, SUM: 74, SQRT: 75, RSQRT: 76, SQUARED_DIFFERENCE: 99, DENSIFY: 124 };
   const FLOAT32 = 0, FLOAT16 = 1, INT32 = 2;
 
   // ---------- the .tflite, read (a FlatBuffer: TensorFlow Lite's schema.fbs) ----------
@@ -305,6 +309,9 @@
       if (!v.asPlain) v.asPlain = add("Transpose", [v.name], { perm: [0, 2, 3, 1] });
       return v.asPlain;
     }
+    // Whether a constant can go against a picture held channels first: a picture of its own, or a value per
+    // channel (or one value).
+    const fitsNchw = (id) => shapeOf(id).length === 4 || shapeOf(id).slice(0, -1).every((d) => d === 1);
     // A constant against a picture held channels first.
     function constNchw(id) {
       const data = constOf(id), shape = shapeOf(id);
@@ -331,9 +338,39 @@
     }
 
     const input = sg.ints(1);
-    if (input.length !== 1 || shapeOf(input[0]).length !== 4) throw new Error("the .tflite doesn't take one picture");
-    const inShape = shapeOf(input[0]);
-    set(input[0], "input", true);
+    if (input.length !== 1) throw new Error("the .tflite doesn't take one input");
+    const inShape = shapeOf(input[0]), picture = inShape.length === 4;
+    set(input[0], "input", picture);
+
+    // Two values element by element (TensorFlow Lite broadcasts as ONNX does): channels first where one's a
+    // picture held that way (and the other a picture too, or a constant that fits), as they are otherwise.
+    function pair(a, b) {
+      const ca = consts.has(a), cb = consts.has(b);
+      if (ca && cb) throw new Error(`${tensors[a].name}: an operation on two constants`);
+      if (ca || cb) {
+        const [x, c] = ca ? [b, a] : [a, b];
+        if (shapeOf(x).length === 4 && value(x).nchw && fitsNchw(c)) return { names: ca ? [constNchw(c), value(x).name] : [value(x).name, constNchw(c)], nchw: true };
+        const k = init(`const ${c}`, shapeOf(c), constOf(c));
+        return { names: ca ? [k, plain(x)] : [plain(x), k], nchw: false };
+      }
+      if (shapeOf(a).length === 4 && shapeOf(b).length === 4 && (value(a).nchw || value(b).nchw)) return { names: [nchw(a), nchw(b)], nchw: true };
+      return { names: [plain(a), plain(b)], nchw: false };
+    }
+    // An operation on one value, in whichever order it's held.
+    const unary = (id, op) => {
+      const v = value(id);
+      return { name: add(op, [v.name]), nchw: v.nchw };
+    };
+    // A reduction (ReduceMean or ReduceSum: their axes an attribute in this opset, or an input) over axes of id.
+    function reduce(op, id, axes, keep) {
+      const x = shapeOf(id), v = value(id);
+      const run = (name, ax, keepdims) => (op === "ReduceSum" ? add(op, [name, int64s(`axes ${ax}`, ax)], { keepdims }) : add(op, [name], { axes: ax, keepdims }));
+      // (a picture held channels first, its dimensions kept: the same dimensions, channels first)
+      if (x.length === 4 && v.nchw && keep) return { name: run(v.name, axes.map((a) => [0, 2, 3, 1][a]), 1), nchw: true };
+      // (over the whole picture: what's left, a value per channel, is in the same order either way)
+      if (x.length === 4 && !keep && axes.length === 2 && axes.includes(1) && axes.includes(2)) return { name: run(nchw(id), [2, 3], 0), nchw: false };
+      return { name: run(plain(id), axes, keep ? 1 : 0), nchw: false };
+    }
 
     for (const op of sg.tables(3)) {
       const code = codes[op.uint32(0)];
@@ -369,18 +406,59 @@
         case OP.PRELU:
           set(out, add("PRelu", [nchw(ins[0]), constNchw(ins[1])]), true);
           break;
-        case OP.ADD: {
+        case OP.ADD:
+        case OP.SUB:
+        case OP.MUL:
+        case OP.DIV: {
           const fn = o ? o.int8(0) : 0;
-          const [a, b] = ins;
-          if (consts.has(a) || consts.has(b)) {
-            const [x, c] = consts.has(a) ? [b, a] : [a, b];
-            if (shapeOf(x).length === 4) set(out, activation(add("Add", [nchw(x), constNchw(c)]), fn), true);
-            else set(out, activation(add("Add", [plain(x), init(`const ${c}`, shapeOf(c), constOf(c))]), fn), false);
-          } else if (shapeOf(a).length === 4 && shapeOf(b).length === 4) {
-            set(out, activation(add("Add", [nchw(a), nchw(b)]), fn), true);
-          } else {
-            set(out, activation(add("Add", [plain(a), plain(b)]), fn), false);
+          const p = pair(ins[0], ins[1]);
+          const name = { [OP.ADD]: "Add", [OP.SUB]: "Sub", [OP.MUL]: "Mul", [OP.DIV]: "Div" }[code];
+          set(out, activation(add(name, p.names), fn), p.nchw);
+          break;
+        }
+        case OP.SQUARED_DIFFERENCE: {
+          const p = pair(ins[0], ins[1]), d = add("Sub", p.names);
+          set(out, add("Mul", [d, d]), p.nchw);
+          break;
+        }
+        case OP.NEG:
+        case OP.SQRT:
+        case OP.RELU: {
+          const y = unary(ins[0], code === OP.NEG ? "Neg" : code === OP.SQRT ? "Sqrt" : "Relu");
+          set(out, y.name, y.nchw);
+          break;
+        }
+        case OP.RSQRT: {
+          const y = unary(ins[0], "Sqrt");
+          set(out, add("Reciprocal", [y.name]), y.nchw);
+          break;
+        }
+        case OP.TRANSPOSE: {
+          const perm = Array.from(constOf(ins[1])), v = value(ins[0]);
+          // (from a picture held channels first: the two turns as one)
+          const p = v.nchw ? perm.map((d) => [0, 2, 3, 1][d]) : perm;
+          set(out, add("Transpose", [v.name], { perm: p }), false);
+          break;
+        }
+        case OP.STRIDED_SLICE: {
+          const x = shapeOf(ins[0]), begin = constOf(ins[1]), end = constOf(ins[2]), step = constOf(ins[3]);
+          const beginMask = o ? o.int32(0) : 0, endMask = o ? o.int32(1) : 0, shrink = o ? o.int32(4) : 0, offset = o ? o.bool(5) : false;
+          if (o && (o.int32(2) || o.int32(3))) throw new Error("the .tflite has a strided slice of a kind this converter doesn't know (ellipsis or new axis)");
+          const starts = [], ends = [], axes = [], steps = [];
+          for (let i = 0; i < begin.length; i++) {
+            const n = x[i], cut = shrink & (1 << i), st = cut ? 1 : step[i] || 1, wrap = (v) => (v < 0 ? v + n : v);
+            // (a dimension shrunk away: the one at begin, whatever its masks say)
+            const b = beginMask & (1 << i) && !cut ? (st > 0 ? 0 : n - 1) : wrap(begin[i]);
+            const e = cut ? b + 1 : endMask & (1 << i) ? (st > 0 ? n : -n - 1) : offset ? b + end[i] : wrap(end[i]);
+            starts.push(b);
+            ends.push(e);
+            axes.push(i);
+            steps.push(st);
           }
+          const key = `${starts}|${ends}|${steps}`;
+          const y = add("Slice", [plain(ins[0]), int64s(`starts ${key}`, starts), int64s(`ends ${key}`, ends), int64s(`axes ${axes}`, axes), int64s(`steps ${key}`, steps)]);
+          // (its shrunk dimensions dropped: the .tflite's own shape)
+          set(out, add("Reshape", [y, int64s(`shape ${shapeOf(out)}`, shapeOf(out))]), false);
           break;
         }
         case OP.MAX_POOL_2D: {
@@ -427,16 +505,12 @@
           }
           break;
         }
-        case OP.MEAN: {
+        case OP.MEAN:
+        case OP.SUM: {
           const x = shapeOf(ins[0]);
           const axes = Array.from(constOf(ins[1]), (a) => (a < 0 ? a + x.length : a));
-          const keep = o ? o.bool(0) : false;
-          if (x.length === 4 && !keep && axes.length === 2 && axes.includes(1) && axes.includes(2)) {
-            // over the whole picture: what's left (a value per channel) is in the same order either way
-            set(out, add("ReduceMean", [nchw(ins[0])], { axes: [2, 3], keepdims: 0 }), false);
-          } else {
-            set(out, add("ReduceMean", [plain(ins[0])], { axes, keepdims: keep ? 1 : 0 }), false);
-          }
+          const y = reduce(code === OP.MEAN ? "ReduceMean" : "ReduceSum", ins[0], axes, o ? o.bool(0) : false);
+          set(out, y.name, y.nchw);
           break;
         }
         case OP.FULLY_CONNECTED: {
@@ -464,7 +538,7 @@
       add("Identity", [plain(id)], {}, name);
       outputs[name] = shapeOf(id);
     }
-    const inputShape = [inShape[0], inShape[3], inShape[1], inShape[2]];
+    const inputShape = picture ? [inShape[0], inShape[3], inShape[1], inShape[2]] : inShape;
     const graph = new Proto();
     for (const n of nodes) graph.message(1, n);
     graph.string(2, "mediapipe");

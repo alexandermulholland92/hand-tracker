@@ -124,126 +124,9 @@
   // ---------- drawn without WebGL ----------
   // Where the browser has no WebGL (Chrome with "Use graphics acceleration when available" off, or no graphics card
   // it can use: from Chrome 159 it no longer turns to its own software WebGL there), three.js's WebGLRenderer can't
-  // start, and the page stopped there. There the same scene is drawn on a 2D canvas instead: its triangles flat,
-  // lit as three.js's SVGRenderer lights them, back to front (three.js's Projector, loaded only then), at most
-  // 20 times a second and less when that takes long (the processor tracks the hands there too).
-  const PROJECTOR = "node_modules/three/examples/js/renderers/Projector.js";
-
-  function webglWorks() {
-    try {
-      const c = document.createElement("canvas");
-      const gl = c.getContext("webgl2") || c.getContext("webgl");
-      const lose = gl && gl.getExtension("WEBGL_lose_context");
-      if (lose) lose.loseContext();
-      return !!gl;
-    } catch {
-      return false;
-    }
-  }
-
-  function loadScript(src) {
-    return new Promise((resolve, reject) => {
-      const s = document.createElement("script");
-      s.src = src;
-      s.onload = resolve;
-      s.onerror = () => reject(new Error(`${src.split("/").pop()} couldn't be loaded`));
-      document.head.appendChild(s);
-    });
-  }
-
-  class FlatRenderer {
-    constructor(T) {
-      this.T = T;
-      this.domElement = document.createElement("canvas");
-      this.g = this.domElement.getContext("2d");
-      this.ratio = 1;
-      this.width = 1;
-      this.height = 1;
-      this.next = 0; // (when it may draw again)
-      this.color = new T.Color();
-      this.diffuse = new T.Color();
-      this.ambient = new T.Color();
-      this.toLight = new T.Vector3();
-      this.projector = null;
-      (T.Projector ? Promise.resolve() : loadScript(PROJECTOR))
-        .then(() => (this.projector = new T.Projector()))
-        .catch((err) => console.warn("3D view:", err.message || err));
-    }
-    setPixelRatio(ratio) {
-      this.ratio = ratio || 1;
-      this.setSize(this.width, this.height);
-    }
-    setSize(width, height) {
-      Object.assign(this, { width, height });
-      const c = this.domElement;
-      c.width = Math.max(1, Math.round(width * this.ratio));
-      c.height = Math.max(1, Math.round(height * this.ratio));
-      c.style.width = `${width}px`;
-      c.style.height = `${height}px`;
-    }
-    render(scene, camera) {
-      const start = performance.now();
-      if (!this.projector || start < this.next) return;
-      const T = this.T, g = this.g, W = this.domElement.width, H = this.domElement.height, hw = W / 2, hh = H / 2;
-      const x = (p) => (p.x + 1) * hw, y = (p) => (1 - p.y) * hh;
-      g.setTransform(1, 0, 0, 1, 0, 0);
-      g.globalAlpha = 1;
-      if (scene.background && scene.background.isColor) {
-        g.fillStyle = scene.background.getStyle();
-        g.fillRect(0, 0, W, H);
-      } else g.clearRect(0, 0, W, H);
-      const data = this.projector.projectScene(scene, camera, true, true);
-      this.ambient.setRGB(0, 0, 0);
-      const lights = [];
-      for (const light of data.lights) {
-        if (light.isAmbientLight) this.ambient.add(light.color);
-        else if (light.isDirectionalLight) lights.push(light);
-      }
-      for (const e of data.elements) {
-        const m = e.material;
-        if (!m || m.opacity === 0) continue;
-        g.globalAlpha = m.transparent ? m.opacity : 1;
-        if (e instanceof T.RenderableLine) {
-          g.strokeStyle = (m.vertexColors ? e.vertexColors[0] : m.color).getStyle();
-          g.lineWidth = this.ratio;
-          g.beginPath();
-          g.moveTo(x(e.v1.positionScreen), y(e.v1.positionScreen));
-          g.lineTo(x(e.v2.positionScreen), y(e.v2.positionScreen));
-          g.stroke();
-        } else if (e instanceof T.RenderableFace) {
-          const a = e.v1.positionScreen, b = e.v2.positionScreen, c = e.v3.positionScreen;
-          if (Math.abs(a.z) > 1 || Math.abs(b.z) > 1 || Math.abs(c.z) > 1) continue;
-          const color = this.color;
-          if (m.isMeshLambertMaterial || m.isMeshPhongMaterial || m.isMeshStandardMaterial) {
-            this.diffuse.copy(m.color);
-            if (m.vertexColors) this.diffuse.multiply(e.color);
-            color.copy(this.ambient);
-            for (const light of lights) {
-              const amount = e.normalModel.dot(this.toLight.setFromMatrixPosition(light.matrixWorld).normalize()) * light.intensity;
-              if (amount > 0) color.r += light.color.r * amount, color.g += light.color.g * amount, color.b += light.color.b * amount;
-            }
-            color.multiply(this.diffuse);
-            if (m.emissive) color.add(m.emissive);
-          } else {
-            if (m.color) color.copy(m.color);
-            else color.setRGB(1, 1, 1);
-            if (m.vertexColors) color.multiply(e.color);
-          }
-          g.fillStyle = g.strokeStyle = color.getStyle();
-          g.lineWidth = 0.5 * this.ratio; // (its edges too: no hairline gaps between the triangles)
-          g.beginPath();
-          g.moveTo(x(a), y(a));
-          g.lineTo(x(b), y(b));
-          g.lineTo(x(c), y(c));
-          g.closePath();
-          g.fill();
-          g.stroke();
-        }
-      }
-      g.globalAlpha = 1;
-      this.next = start + Math.max(50, 3 * (performance.now() - start));
-    }
-  }
+  // start, and the page stopped there. There the same scene is drawn on the processor (soft-3d.js, as the 3D Models
+  // viewer is there: nearer things hiding further ones, a placed model's pictures on it), for at most a quarter of
+  // the time and 20 times a second (the processor tracks the hands there too).
 
   let observer = null;
   function init(container) {
@@ -270,8 +153,8 @@
 
     // preserveDrawingBuffer keeps the last frame readable so the video
     // recorder can composite this canvas at any time.
-    renderer = webglWorks() ? new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }) : new FlatRenderer(T);
-    renderer.setPixelRatio(Math.min(global.devicePixelRatio || 1, 2));
+    renderer = global.Soft3D.webgl() ? new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }) : new global.Soft3D.Renderer({ share: 0.25 });
+    renderer.setPixelRatio(renderer.isSoft ? 1 : Math.min(global.devicePixelRatio || 1, 2));
     renderer.setSize(width, height);
     containerEl.innerHTML = "";
     containerEl.appendChild(renderer.domElement);

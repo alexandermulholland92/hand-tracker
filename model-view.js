@@ -86,12 +86,22 @@
     return { middle, radius };
   }
 
+  // three.js's WebGLRenderer, or where the browser has no WebGL (Chrome with graphics acceleration off, or no graphics
+  // card it can use: from Chrome 159 it no longer turns to its own software WebGL there), the same drawn on the
+  // processor (soft-3d.js; the user, 2026-12-12: "make them work without it too").
+  function renderer3d(opts) {
+    const T = global.THREE;
+    if (global.Soft3D && !global.Soft3D.webgl()) return new global.Soft3D.Renderer(opts);
+    return new T.WebGLRenderer(opts);
+  }
+
   function picture(object, size = 256) {
     const T = global.THREE;
     let renderer = null;
     try {
-      // (no picture, rather than no model, where 3D can't be had: WebGL turned off for the page)
-      renderer = new T.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+      // (no picture, rather than no model, where 3D can't be had at all; on the processor drawn twice the size and
+      // made smaller, for smooth edges)
+      renderer = renderer3d({ antialias: true, alpha: true, preserveDrawingBuffer: true, supersample: 2 });
       renderer.setSize(size, size);
       renderer.outputEncoding = T.sRGBEncoding;
       const scene = new T.Scene();
@@ -124,8 +134,9 @@
     lights(scene);
     const camera = new T.PerspectiveCamera(40, 1, 0.01, 1000);
     camera.position.set(0, 0.5, 2);
-    const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-    renderer.setPixelRatio(Math.min(global.devicePixelRatio || 1, 2));
+    const renderer = renderer3d({ antialias: true, preserveDrawingBuffer: true });
+    // (on the processor a pixel for each of the page's: each drawn pixel takes time there)
+    renderer.setPixelRatio(renderer.isSoft ? 1 : Math.min(global.devicePixelRatio || 1, 2));
     renderer.outputEncoding = T.sRGBEncoding;
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
