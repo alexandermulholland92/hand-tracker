@@ -21,8 +21,8 @@ def patch(rel, old, new):
 
 
 kern = "crates/brush-render/src/kernels/project_forward.rs"
-patch(kern, "    #[comptime] camera_model: CameraModel,\n) {\n",
-      "    #[comptime] camera_model: CameraModel,\n    #[comptime] debug_stages: bool,\n) {\n")
+patch(kern, "    #[comptime] camera_model: CameraModel,\n",
+      "    #[comptime] camera_model: CameraModel,\n    #[comptime] debug_stages: bool,\n")
 patch(kern, "    opacities[global_gid as usize] = 0.0f32;\n",
       "    opacities[global_gid as usize] = 0.0f32;\n    if debug_stages {\n        max_radius[global_gid as usize] = -1.0f32;\n    }\n")
 p = root / kern
@@ -48,10 +48,28 @@ def probe(after, writes):
 
 probe("    let global_gid = ABSOLUTE_POS as u32;\n",
       [(0, "u.total_splats as f32"), (1, "u.img_w as f32"), (2, "u.img_h as f32"), (3, "transforms[0]"),
-       (4, "raw_opacities[0]")] + [(i, "-7777.0f32") for i in range(5, 16)])
+       (4, "raw_opacities[0]")] + [(i, "-7777.0f32") for i in range(5, 30)])
 probe("    let mean_c = read_mean_viewspace(transforms, base, u);\n",
       [(5, "mean_c.x()"), (6, "mean_c.y()"), (7, "mean_c.z()")])
 probe("    let scale = read_scale(transforms, base, u.log_scale_offset);\n", [(8, "scale.x()")])
+# 16-17 its other two sizes, 18 the log-size offset, 19-21 the bit test on each size (1 = a real number), 22 its
+# second size worked out again on its own, 23 the bit test on that; the sizes' bits into intersect_counts 0-3
+patch(kern, "    let scale = read_scale(transforms, base, u.log_scale_offset);\n",
+      "    let scale = read_scale(transforms, base, u.log_scale_offset);\n"
+      "    if debug_stages {\n        if global_gid == 0u32 {\n"
+      "            depths[16] = scale.y(); depths[17] = scale.z(); depths[18] = u.log_scale_offset;\n"
+      "            depths[19] = select(is_finite_f32(scale.x()), 1.0f32, 0.0f32);\n"
+      "            depths[20] = select(is_finite_f32(scale.y()), 1.0f32, 0.0f32);\n"
+      "            depths[21] = select(is_finite_f32(scale.z()), 1.0f32, 0.0f32);\n"
+      "            let e8 = f32::exp(transforms[base + 8] + u.log_scale_offset);\n"
+      "            depths[22] = e8; depths[23] = select(is_finite_f32(e8), 1.0f32, 0.0f32);\n"
+      "            intersect_counts[0] = u32::reinterpret(scale.x()); intersect_counts[1] = u32::reinterpret(scale.y());\n"
+      "            intersect_counts[2] = u32::reinterpret(scale.z()); intersect_counts[3] = u32::reinterpret(e8);\n"
+      "        }\n    }\n")
+# 24-26 its 2D shape, 27-29 the bit test on each of those
+probe("    let (cov, filter_comp) = compensate_cov2d(raw_cov, mip_splatting);\n",
+      [(24, "cov.c00"), (25, "cov.c11"), (26, "cov.c01"), (27, "select(is_finite_f32(cov.c00), 1.0f32, 0.0f32)"),
+       (28, "select(is_finite_f32(cov.c11), 1.0f32, 0.0f32)"), (29, "select(is_finite_f32(cov.c01), 1.0f32, 0.0f32)")])
 probe("    let qnorm_sq = quat_unorm.dot(quat_unorm);\n", [(9, "qnorm_sq")])
 probe("    let opac = floor.opac * filter_comp;\n", [(10, "opac")])
 probe("    let (mean2d_x, mean2d_y) = project(mean_c, u.pinhole_params, camera_model);\n",
@@ -60,8 +78,8 @@ probe("    let (ex, ey) = compute_bbox_extent(conic, power_threshold);\n", [(13,
 probe("    let bb = get_tile_bbox(mean2d_x, mean2d_y, ex, ey, u.tile_bw, u.tile_bh);\n", [(15, "1.0f32")])
 
 ren = "crates/brush-render/src/render.rs"
-patch(ren, "                bwd_info,\n                camera.camera_model,\n            );\n",
-      "                bwd_info,\n                camera.camera_model,\n                std::env::var(\"BRUSH_DEBUG_PROJECT\").is_ok(),\n            );\n")
+patch(ren, "                bwd_info,\n                camera.camera_model,\n",
+      "                bwd_info,\n                camera.camera_model,\n                std::env::var(\"BRUSH_DEBUG_PROJECT\").is_ok(),\n")
 patch(ren, """            let tp = TransactionPrimitive::<Self>::new(
                 vec![],
                 vec![],
@@ -85,7 +103,8 @@ patch(ren, """            let tp = TransactionPrimitive::<Self>::new(
                     *exits.entry((-*v).round() as i32).or_insert(0usize) += 1;
                 }
                 eprintln!(
-                    "brush debug: GPU allows {} storage buffers per step (cubecl's count, one kept back), subgroups {}-{}; {} splats, image {:?}: opacity>0 {}, tiles>0 {} (sum {}), radius>0 {}; num_visible {:?}, num_intersections {:?}; exits (0 = never started, 1 = started, 2.. = exit number) {:?}; first opacities {:?}, splat 0 probe {:?}; first splat on the GPU {:?}, raw opacities {:?}",
+                    "brush debug: finite way {}; GPU allows {} storage buffers per step (cubecl's count, one kept back), subgroups {}-{}; {} splats, image {:?}: opacity>0 {}, tiles>0 {} (sum {}), radius>0 {}; num_visible {:?}, num_intersections {:?}; exits (0 = never started, 1 = started, 2.. = exit number) {:?}; first opacities {:?}, splat 0 probe {:?}, its sizes' bits {:?}; first splat on the GPU {:?}, raw opacities {:?}",
+                    brush_finite_way(),
                     client.properties().hardware.max_bindings,
                     client.properties().hardware.plane_size_min,
                     client.properties().hardware.plane_size_max,
@@ -99,7 +118,8 @@ patch(ren, """            let tp = TransactionPrimitive::<Self>::new(
                     ni,
                     exits,
                     &opac[..opac.len().min(4)],
-                    &depth[..depth.len().min(16)],
+                    &depth[..depth.len().min(30)],
+                    counts.iter().take(4).map(|v| format!("{v:08x}")).collect::<Vec<_>>(),
                     &tr[..tr.len().min(10)],
                     &raw_op[..raw_op.len().min(3)],
                 );

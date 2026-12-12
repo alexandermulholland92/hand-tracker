@@ -8,7 +8,7 @@ name: Brush for Android
 on:
   push:
     branches: [brush-android]
-    paths: [".github/workflows/brush-android.yml", ".github/brush-no-subgroups.py", ".github/brush-split-ssim.py", ".github/brush-atomic-choice.py", ".github/brush-debug-project.py"]
+    paths: [".github/workflows/brush-android.yml", ".github/brush-no-subgroups.py", ".github/brush-split-ssim.py", ".github/brush-atomic-choice.py", ".github/brush-debug-project.py", ".github/brush-finite-check.py"]
   workflow_dispatch:
 
 permissions:
@@ -44,6 +44,8 @@ jobs:
         run: python3 ours/.github/brush-split-ssim.py brush
       - name: The backward pass's way of adding gradients choosable (BRUSH_ATOMIC=float|cas|xchg; exchanges without float atomics)
         run: python3 ours/.github/brush-atomic-choice.py brush
+      - name: A splat's size checked on its log sizes, not by bit-testing exp()'s results (the Wing's Adreno 620 called every size "not a number")
+        run: python3 ours/.github/brush-finite-check.py brush
       - name: BRUSH_DEBUG_PROJECT=1 prints what the projection step saw (the Wing saw no splats)
         run: python3 ours/.github/brush-debug-project.py brush
       - name: Rust for Android
@@ -128,6 +130,7 @@ jobs:
           python3 ours/.github/brush-no-subgroups.py brush
           python3 ours/.github/brush-split-ssim.py brush
           python3 ours/.github/brush-atomic-choice.py brush
+          python3 ours/.github/brush-finite-check.py brush
           python3 ours/.github/brush-debug-project.py brush
       - name: Rust
         run: |
