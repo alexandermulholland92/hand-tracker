@@ -47,6 +47,7 @@
 
   let worker = null;
   let workerState = "idle"; // idle | starting | ready | failed
+  let retryAt = 0; // (when its files' download failed, as on a phone that's offline: when it's tried again)
   let busy = false;
   let lastScan = 0;
   let lastScanMs = 0; // how long the previous scan took; slow devices (phones) scan less often
@@ -71,7 +72,17 @@
       // (the reader's engine and its English: Hand Tracker's Android app downloads them the first time they're wanted,
       // its APK smaller without them: app-parts.js; the user, 2026-12-12)
       const part = (p) => (global.AppParts ? global.AppParts.path(`${p}/`).then((d) => d.slice(0, -1)) : Promise.resolve(p));
-      const corePath = await part(TESSERACT_PATHS.corePath), langPath = await part(TESSERACT_PATHS.langPath);
+      let corePath, langPath;
+      try {
+        corePath = await part(TESSERACT_PATHS.corePath);
+        langPath = await part(TESSERACT_PATHS.langPath);
+      } catch (err) {
+        // (not downloaded: tried again in a minute, rather than not until the app's started again)
+        workerState = "failed";
+        retryAt = performance.now() + 60000;
+        console.warn("readable-text: its reader couldn't be downloaded:", err);
+        return;
+      }
       worker = await global.Tesseract.createWorker("eng", 1, {
         workerPath: abs(TESSERACT_PATHS.workerPath),
         corePath: abs(corePath),
@@ -229,6 +240,10 @@
     const height = canvas.height;
     if (!width || !height) return;
 
+    if (workerState === "failed" && retryAt && performance.now() >= retryAt) {
+      retryAt = 0;
+      workerState = "idle";
+    }
     if (workerState === "idle") startWorker();
     // Keep OCR to at most about a third of one core, however slow the device is — except
     // just after the last scan found something that might be text: then up to two
