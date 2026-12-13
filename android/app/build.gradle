@@ -114,7 +114,7 @@ android {
             dimension "app"
             // Google Play's own count of its uploads (each upload needs a higher one; the user, 2026-12-02: 2 for the
             // second bundle). The APKs installed yourself keep defaultConfig's.
-            versionCode 2
+            versionCode 3
         }
     }
     sourceSets {

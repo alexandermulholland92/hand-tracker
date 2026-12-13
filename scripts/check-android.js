@@ -1001,7 +1001,7 @@ async function checkTrackerPages() {
 }
 
 // The plant namer (a beta: plant-namer.js) on a phone: its model and names downloaded by the app's own request (Capacitor's
-// CapacitorHttp, stood in for by fake-capacitor.js from the checks' cache, which this fills from the plant-models-2
+// CapacitorHttp, stood in for by fake-capacitor.js from the checks' cache, which this fills from the plant-models-3
 // release once, checked) and kept in the app's storage; it runs from the APK's bundle (its worker's ONNX Runtime from
 // vendor/); a photo it never trained on (CC0, iNaturalist: Pacific poison oak) named; Name it fills the screen with
 // Back camera in its bar (the fake camera isn't a back one: it says so), names the picture, and closes back to the page.

@@ -1,6 +1,6 @@
 /**
- * plant-namer-worker.js — plant-namer.js's worker: the plant and fungus namer's model (YOLO11n-cls
- * trained for this app on iNaturalist's open photos: plants2, sentry-models.js's "plants") by ONNX
+ * plant-namer-worker.js — plant-namer.js's worker: the plant and fungus namer's model (YOLO11s-cls
+ * trained for this app on iNaturalist's open photos: plants3, sentry-models.js's "plants") by ONNX
  * Runtime's WebAssembly build (MIT), in a worker of its own: off the page's thread, and away from the
  * hand tracker's MediaPipe (each expects its WebAssembly runtime to be the only one).
  *

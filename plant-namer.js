@@ -2,20 +2,20 @@
  * plant-namer.js — the plant and fungus namer, a beta (the user, 2026-11-29: "put it into the app for
  * testing purposes", then "make it public but with the testing note / Call it beta": behind More
  * settings' "Plant namer (beta)", off unless turned on, in the apps and on the website): it names the
- * plant or fungus in a picture, or at a spot in it, as iNaturalist does. Its model (plant run 2,
- * 2026-12-08: YOLO11n-cls trained for this app, from plant run 1's, on iNaturalist's open photos of
+ * plant or fungus in a picture, or at a spot in it, as iNaturalist does. Its model (plant run 3,
+ * 2026-12-13: YOLO11s-cls trained for this app, taught by plant run 2's, on iNaturalist's open photos of
  * 10,250 western-US plants and fungi) is downloaded the first time it's wanted and checked
- * (sentry-models.js's "plants", 58.8 MB, and "plantNames", its names), and runs in a worker of its own
+ * (sentry-models.js's "plants", 74.5 MB, and "plantNames", its names), and runs in a worker of its own
  * (plant-namer-worker.js).
  *
  * It looks at a square: the middle (as tall as the picture's shorter side), or around a spot
  * clicked or tapped (half that). Bay Area sightings count for more (the user's choice of species,
  * 2026-11-25): each kind's share is weighed by (its sightings / its training photos) ^ 0.75, a Bay
  * Area sighting counting ten times one elsewhere in California (plantNames' weights; chosen on the
- * validation photos: tools/plants_answer.py). It answers with the species when its share is 0.43 or
- * more, else the genus (0.61), else the family (0.75), else it isn't sure: each right 9 times in 10
+ * validation photos: tools/plants_answer.py). It answers with the species when its share is 0.34 or
+ * more, else the genus (0.60), else the family (0.83), else it isn't sure: each right 9 times in 10
  * on validation, as common as each kind is in the Bay Area. On the test photos, counted that way:
- * its first guess right 72% of the time, its five 89%, a species it names 90% (66% of photos). It
+ * its first guess right 80% of the time, its five 93%, a species it names 90% (83% of photos). It
  * shows its five likeliest species beside. It never says whether anything is safe to eat.
  *
  *   PlantNamer.prepare(now)             // downloaded (once) and loaded, if it isn't; tried again a minute after it fails
