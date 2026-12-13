@@ -20,6 +20,9 @@
   * { box-sizing: border-box; }
   body { margin: 0; font-size: 15px; line-height: 1.45; }
   main { max-width: 960px; margin: 0 auto; padding: 14px 16px 40px; }
+  /* In Cluster's Camera rigs tab: the device settings page alone, in the device's card (remote-client.js, ?in=cluster) */
+  html.embedded { background: transparent; min-height: 0; }
+  html.embedded main { max-width: none; padding: 1px 0 4px; }
   a { color: var(--accent); }
   #back { margin: 0 0 6px; font-size: 14px; }
   h1 { font-size: 20px; font-weight: 650; letter-spacing: -0.01em; margin: 2px 0 4px; color: var(--text-strong); }

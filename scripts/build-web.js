@@ -73,7 +73,9 @@ const PLAY = process.argv.includes("--play");
 const PLAY_LEFT_OUT = ["remote-core.js", "ops-sessions.js", "rig-live.js"];
 const CLUSTER_FILES = ["favicon.png", "apple-touch-icon.png", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "theme.css", "appearance.js",
   // (its Call tab: all of Cluster Call, in a frame; 2026-11-29)
-  "cluster-call.html", "cluster-call-page.js", "cluster-call-outside.js", "screen-modes.js"];
+  "cluster-call.html", "cluster-call-page.js", "cluster-call-outside.js", "screen-modes.js",
+  // (a camera rig's device settings, Remote Recording's page, in the rig's card; 2026-12-12)
+  "remote-client.html", "remote-client.js", "bt-link-client.js", "view-zoom.js", "plant-namer-ui.js"];
 // (with ONNX Runtime's WebAssembly build: the hands found on the processor where there's no WebGL, hands-cpu-worker.js)
 const HAND_MOUSE_LIBRARIES = (list) => list.filter((rel) => rel.startsWith("node_modules/@mediapipe/hands/") || rel === "node_modules/@mediapipe/drawing_utils/drawing_utils.js" ||
   rel.startsWith("node_modules/onnxruntime-web/dist/"));

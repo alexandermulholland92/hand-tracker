@@ -94,7 +94,9 @@ KEEP_EVENTS = 60
 # beside this file; a copy of the code run as it is (dev, or --simulate) serves them from the folder
 # they're in, two up.
 PAGE_FILES = ("cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "favicon.png", "apple-touch-icon.png",
-              "theme.css", "appearance.js")
+              "theme.css", "appearance.js",
+              # (a camera rig's device settings: Remote Recording's page, in the rig's card, 2026-12-12)
+              "remote-client.html", "remote-client.js", "bt-link-client.js", "screen-modes.js", "view-zoom.js", "plant-namer-ui.js")
 PAGE_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".png": "image/png", ".css": "text/css; charset=utf-8"}
 RELAY_MAX = 32 << 20  # (a piece of a file going to another Pi through this one: the jobs take up to 16 MB)
 RELAY_CONNECT_S = 6
@@ -1033,7 +1035,11 @@ class Node:
         if name.endswith(".html"):
             # (how the page knows it came from a Pi: cluster.js asks this Pi, and the others through it)
             data = data.replace(b"<head>", b'<head>\n<meta name="ht-cluster-page" content="%s" />' % html.escape(self.name).encode("utf-8"), 1)
-            extra.update({"Content-Security-Policy": "frame-ancestors 'none'", "X-Frame-Options": "DENY"})
+            # (Remote Recording's device settings page only in this device's own Cluster page: a rig's card)
+            if name == "remote-client.html":
+                extra.update({"Content-Security-Policy": "frame-ancestors 'self'", "X-Frame-Options": "SAMEORIGIN"})
+            else:
+                extra.update({"Content-Security-Policy": "frame-ancestors 'none'", "X-Frame-Options": "DENY"})
         return self.send_bytes(h, 200, data, PAGE_TYPES.get(os.path.splitext(name)[1], "application/octet-stream"), extra)
 
     def relay_target(self, to):
@@ -1116,6 +1122,8 @@ class Node:
                 h.close_connection = True
             if res.getheader("Content-Disposition"):
                 h.send_header("Content-Disposition", res.getheader("Content-Disposition"))
+            if res.getheader("X-HT-Rig"):  # (Hand Tracker's own answer: modules/rig.py's route_page)
+                h.send_header("X-HT-Rig", res.getheader("X-HT-Rig"))
             h.send_header("Cache-Control", "no-store")
             h.send_header("X-Content-Type-Options", "nosniff")
             h.end_headers()
@@ -1257,7 +1265,7 @@ class WebHandler(Handler):
     def end_headers(self):
         if self.cors:
             self.send_header("Access-Control-Allow-Origin", self.cors)
-            self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
+            self.send_header("Access-Control-Expose-Headers", "Content-Disposition, X-HT-Rig")
             self.send_header("Vary", "Origin")
         super().end_headers()
 

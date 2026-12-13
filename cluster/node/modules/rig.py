@@ -7,16 +7,22 @@ Start or Restart Hand Tracker, and Sentry on or off.
 updates.py asks busy() (recording or saving: an update waits) and restarts Hand Tracker after an
 update with restart_after(), turning Sentry back on if it was on.
 
+Hand Tracker's device settings page (Remote Recording's, in a rig's card on the Cluster page's Camera rigs tab) asks
+Hand Tracker here through this service in a browser and on hand-tracker.com: route_page.
+
 On a Windows PC in the cluster: Hand Tracker's own app there (whatever put it in), through its remote recording
 server as on a Pi; Cluster doesn't install or start it there.
 """
 
+import http.client
 import json
 import os
+import re
 import struct
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 TITLE = "Camera rig"
@@ -221,6 +227,11 @@ def status(node):
     st = _now["state"]
     inst = installed(node)
     out = {"installed": inst, "answering": st is not None}
+    # (the port its remote recording answers on, for the device settings page in its card on the Cluster page)
+    base = ht_base(node)
+    port = urllib.parse.urlsplit(base).port if base else None
+    if port:
+        out["port"] = port
     warn = []
     if st is None and WINDOWS:
         running = app_process(node)
@@ -303,6 +314,71 @@ def act_sentry(node, args):
     if code == 200:
         return {"ok": True, "message": "Sentry %s." % ("on" if on else "off")}
     return {"ok": False, "error": "Couldn't turn Sentry %s: %s" % ("on" if on else "off", (answer or {}).get("error") if isinstance(answer, dict) else answer)}
+
+
+# ----- the device settings page, in a rig's card -----
+# Remote Recording's device settings page in a rig's card on the Cluster page (the user, 2026-12-12: the ⚙ on a Camera
+# rigs card opens "the device settings page from remote recording in the card for the device"), in a browser and on
+# hand-tracker.com, which can't reach Hand Tracker here by themselves (the apps' pages do): its requests, GET or POST
+# /api/rig/page?path=<its request>, passed on to Hand Tracker here as they are, and the answer back as it comes (a take's
+# piece is megabytes), marked X-HT-Rig: 1. An answer without that mark is this service's own, saying why it couldn't ask.
+# Only the page's own requests (as electron/remote-record.js's RIG_PATH writes them): its state, its Wi-Fi networks, its
+# takes and a take's pieces, its graphs, and its commands.
+PAGE_GET = re.compile(r"/api/(state|wifi|takes|history\?span=(1h|24h|7d)(&after=\d{1,15})?|take\?f=[A-Za-z0-9%._~!*'()-]{1,800}&at=\d{1,12})")
+PAGE_POST = ("/api/command",)
+PAGE_BODY_MOST = 8192  # (a command: Hand Tracker's own most, electron/main.js rigRequest)
+PAGE_WAIT_S = 30
+
+
+def route_page(node, h, q):
+    path = str(q.get("path") or "")
+    post = h.command == "POST"
+    try:
+        n = int(h.headers.get("Content-Length") or 0)
+    except ValueError:
+        n = -1
+    if n < 0 or n > PAGE_BODY_MOST:
+        h.close_connection = True
+        return node.send(h, 413, {"error": "Too long."})
+    body = h.rfile.read(n) if n else b""
+    if not (path in PAGE_POST if post else PAGE_GET.fullmatch(path)):
+        return node.send(h, 400, {"error": "That isn't a request of the device settings page."})
+    base = ht_base(node)
+    if not base:
+        return node.send(h, 503, {"error": "This device has no Tailscale address yet."})
+    to = urllib.parse.urlsplit(base)
+    conn = http.client.HTTPConnection(to.hostname, to.port or HT_PORT, timeout=PAGE_WAIT_S)
+    try:
+        conn.request(h.command, path, body=body if post else None, headers={"Content-Type": "application/json"} if post else {})
+        res = conn.getresponse()
+    except (OSError, http.client.HTTPException) as e:
+        conn.close()
+        return node.send(h, 502, {"error": "Hand Tracker isn't answering here (%s)" % e})
+    try:
+        h.send_response(res.status)
+        h.send_header("Content-Type", res.getheader("Content-Type") or "application/octet-stream")
+        length = res.getheader("Content-Length")
+        if length is not None:
+            h.send_header("Content-Length", length)
+        else:
+            h.send_header("Connection", "close")
+            h.close_connection = True
+        h.send_header("Cache-Control", "no-store")
+        h.send_header("X-Content-Type-Options", "nosniff")
+        h.send_header("X-HT-Rig", "1")
+        h.end_headers()
+        while True:
+            chunk = res.read(1 << 16)
+            if not chunk:
+                break
+            h.wfile.write(chunk)
+    except (OSError, http.client.HTTPException):
+        h.close_connection = True  # (the page asks again)
+    finally:
+        conn.close()
+
+
+ROUTES = {"GET /api/rig/page": route_page, "POST /api/rig/page": route_page}
 
 
 ACTIONS = {

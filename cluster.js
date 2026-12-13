@@ -194,6 +194,27 @@
       website: !!site,
       served: site ? site.served : meta.content,
       list,
+      // A request of a rig's device settings page (in its card) to Hand Tracker on that device, passed on by the device's
+      // Cluster service (cluster/node/modules/rig.py: /api/rig/page?path=…), its answer as it came: X-HT-Rig: 1 when it's
+      // Hand Tracker's own, otherwise the service's, saying why it couldn't ask (why).
+      rig: async ({ target, path, method = "GET", body = null }) => {
+        const headers = { "X-HT-Cluster": "1" };
+        if (target && target !== SELF) headers["X-HT-Cluster-To"] = target;
+        if (body != null) headers["Content-Type"] = "application/json";
+        const r = await fetch(`${BASE}/api/rig/page?path=${encodeURIComponent(path)}`, { method, headers, body: body == null ? undefined : body, cache: "no-store", credentials: "omit" });
+        const bytes = new Uint8Array(await r.arrayBuffer());
+        const handTracker = r.headers.get("X-HT-Rig") === "1";
+        let why = "";
+        if (!handTracker) {
+          try {
+            why = String(JSON.parse(new TextDecoder().decode(bytes)).error || "");
+          } catch {}
+          // (a device whose service is from before this: it updates itself)
+          if (r.status === 404 && (!why || /^not found/i.test(why))) why = "its Cluster service is from before this page (it updates itself)";
+          why = why || `its Cluster service answered ${r.status}`;
+        }
+        return { status: r.status, type: r.headers.get("Content-Type") || "", bytes, handTracker, why };
+      },
       settings: ({ target, module, on, key, value }) => post(target, "/api/settings", { module, ...(typeof on === "boolean" ? { on } : {}), ...(key !== undefined ? { key, value } : {}) }),
       action: ({ target, module, action, args }) => post(target, "/api/action", { module, action, args: args || {} }),
       forget: async (name) => {
@@ -757,7 +778,8 @@
     return box;
   }
 
-  function header(pi, { files = false } = {}) {
+  // rig: a Camera rigs card's, whose ⚙ opens that device's own device settings (rigSettings) in place of its modules
+  function header(pi, { files = false, rig = false } = {}) {
     const node = pi.node || {};
     const health = mod(node, "health");
     const model = health && health.status && health.status.model ? health.status.model.replace(/ Model B| Rev [\d.]+/g, "") : "";
@@ -776,6 +798,10 @@
         refresh();
       };
       top.append(forget);
+      if (rig && rigFrames.has(pi.name)) top.append(rigGear(pi)); // (its device settings still open: closed here)
+    } else if (rig) {
+      const r = mod(node, "rig");
+      if (r && r.on) top.append(rigGear(pi)); // (only with its camera rig module on: in a browser, its device settings go through it)
     } else {
       const gear = el("button", { textContent: open.has(pi.name) ? "⚙ Close" : "⚙", title: "This device's modules and settings" });
       gear.onclick = () => {
@@ -802,8 +828,95 @@
     return card;
   }
 
+  // ---------- a camera rig's device settings: Remote Recording's own page, in the rig's card ----------
+  // (the user, 2026-12-12: the ⚙ on a Camera rigs card opens "the device settings page from remote recording in the card
+  // for the device", inside the card) remote-client.html?rig=<its address>:47821&in=cluster in a frame there: its
+  // device settings page alone, reaching Hand Tracker on the device as Remote Recording does in this app (its bridge),
+  // or, in a browser and on hand-tracker.com, through the device's Cluster service (window.clusterRig below). The cards
+  // are drawn again every few seconds: a rig's card is kept and only what's around its frame drawn again, since a frame
+  // taken out of the page and put back starts again (renderRigs).
+  const HT_PORT = 47821; // (Hand Tracker's remote recording: cluster/node/modules/rig.py's)
+  const rigFrames = new Map(); // device name -> the frame's box, while its ⚙ is open
+  const rigCards = new Map(); // device name -> its card on the Camera rigs tab
+  // (its address as Cluster reaches it, which in a browser may have the Cluster service's port, with Hand Tracker's port:
+  // as its rig module says, else 47821)
+  function rigAddress(pi) {
+    let host = String(pi.target || "");
+    if (host.startsWith("[")) host = host.replace(/\](:\d+)?$/, "]");
+    else if ((host.match(/:/g) || []).length > 1) host = `[${host}]`; // (an IPv6 address)
+    else host = host.replace(/:\d+$/, "");
+    const rig = mod(pi.node, "rig");
+    const port = rig && rig.status && Number(rig.status.port);
+    return `${host}:${Number.isInteger(port) && port > 0 && port < 65536 ? port : HT_PORT}`;
+  }
+  function rigSettings(pi) {
+    const frame = el("iframe", {
+      className: "rigFrame",
+      title: `${pi.name}'s device settings`,
+      src: `remote-client.html?rig=${encodeURIComponent(rigAddress(pi))}&in=cluster&name=${encodeURIComponent(pi.name)}`,
+    });
+    return el("div", { className: "rigSettings" }, frame);
+  }
+  function rigGear(pi) {
+    const isOpen = rigFrames.has(pi.name);
+    const gear = el("button", { textContent: isOpen ? "⚙ Close" : "⚙", title: "Its device settings (Remote Recording's): takes, video, Wi-Fi, restarting it" });
+    gear.onclick = () => {
+      if (rigFrames.has(pi.name)) {
+        rigFrames.get(pi.name).remove();
+        rigFrames.delete(pi.name);
+      } else rigFrames.set(pi.name, rigSettings(pi));
+      render();
+    };
+    return gear;
+  }
+  // In a browser and on hand-tracker.com: a rig's device settings page's request to Hand Tracker on that device, by the
+  // device's name (its address as last listed), through its Cluster service (api.rig) -> { status, type, bytes,
+  // handTracker, why }.
+  if (api && api.rig) {
+    window.clusterRig = ({ name, path, method, body } = {}) => {
+      const pi = ((data && data.nodes) || []).find((p) => p.name === name);
+      if (!pi) return Promise.reject(new Error(`${name} isn't among the cluster's devices.`));
+      return api.rig({ target: pi.target, path, method, body });
+    };
+  }
+  // The Camera rigs tab's cards, in the devices' order: a card kept by its device, drawn again around its open frame.
+  function renderRigs(list) {
+    const rigs = $("rigs");
+    const names = new Set(list.map((p) => p.name));
+    for (const [name, card] of rigCards) {
+      if (names.has(name)) continue;
+      card.remove();
+      rigCards.delete(name);
+      rigFrames.delete(name);
+    }
+    for (const c of [...rigs.children]) if (![...rigCards.values()].includes(c)) c.remove(); // ("No devices yet.")
+    let at = rigs.firstChild;
+    for (const pi of list) {
+      const r = mod(pi.node, "rig");
+      if (pi.answering && !(r && r.on) && rigFrames.has(pi.name)) { // (its camera rig module turned off: closed)
+        rigFrames.get(pi.name).remove();
+        rigFrames.delete(pi.name);
+      }
+      let card = rigCards.get(pi.name);
+      if (!card) rigCards.set(pi.name, (card = el("div")));
+      const fresh = rigCard(pi);
+      card.className = fresh.className;
+      const box = rigFrames.get(pi.name) || null;
+      for (const c of [...card.childNodes]) if (c !== box) c.remove();
+      card.insertBefore(fragment(fresh.childNodes), box && box.parentNode === card ? box : null);
+      if (box && box.parentNode !== card) card.append(box);
+      if (card === at) at = card.nextSibling;
+      else rigs.insertBefore(card, at);
+    }
+  }
+  function fragment(nodes) {
+    const f = document.createDocumentFragment();
+    f.append(...nodes);
+    return f;
+  }
+
   function rigCard(pi) {
-    const card = el("div", { className: "card" + (pi.answering ? "" : " away") }, header(pi));
+    const card = el("div", { className: "card" + (pi.answering ? "" : " away") }, header(pi, { rig: true }));
     const rig = mod(pi.node, "rig");
     if (!rig || !rig.on) {
       card.append(el("div", { className: "mod summary" }, "Its camera rig module is off (⚙ on the Devices tab)."));
@@ -848,10 +961,11 @@
     if (!nodes.length) {
       const why = data && data.phone ? " Is Tailscale on? Add a device can look for one by its name (pi is tried first)." : data && !data.tailscale ? " Tailscale isn't running on this computer (or isn't installed), so no devices can be found yet." : "";
       pis.replaceChildren(el("div", { className: "empty" }, `No devices yet. Press Add a device to put one in the cluster.${why}`));
+      renderRigs([]);
       rigs.replaceChildren(el("div", { className: "empty" }, "No devices yet."));
     } else {
       pis.replaceChildren(...nodes.map(piCard));
-      rigs.replaceChildren(...nodes.filter((p) => p.node).map(rigCard));
+      renderRigs(nodes.filter((p) => p.node));
     }
     renderJobs();
     if (!$("runOpts").hidden && !$("newJob").hidden) showRunOptions(); // (its members and where the cluster password is set, as they change)

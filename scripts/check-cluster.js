@@ -76,18 +76,20 @@ const json = (res, code, body) => {
 };
 
 // A stand-in Hand Tracker (its remote recording API) and GitHub (no newer build).
-const HT = { armed: true, commands: [] };
+const HT = { armed: true, video: true, commands: [] };
 const fakeHT = (req, res) => {
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", () => {
     if (req.method === "GET" && req.url === "/api/state") {
-      return json(res, 200, { recording: false, saving: false, cameras: [{ name: "OAK-D-W", role: "Head", fps: 30, oak: true, chipC: 51 }], sentry: { armed: HT.armed } });
+      return json(res, 200, { recording: false, saving: false, cameras: [{ name: "OAK-D-W", role: "Head", fps: 30, oak: true, chipC: 51 }], sentry: { armed: HT.armed },
+        host: "sim-rig", video: HT.video, sound: true });
     }
     if (req.method === "POST" && req.url === "/api/command") {
       const msg = JSON.parse(body || "{}");
       HT.commands.push(msg);
       if (msg.action === "sentry") HT.armed = !!(msg.sentry && msg.sentry.armed);
+      if (msg.action === "settings" && msg.settings && typeof msg.settings.video === "boolean") HT.video = msg.settings.video;
       return json(res, 200, { ok: true });
     }
     json(res, 404, { error: "Not found" });
@@ -119,8 +121,15 @@ const port = 47900 + Math.floor(Math.random() * 90);
 // (an extra module, as one added later would be: the page has to show it without knowing it)
 const nodeDir = path.join(tmp, "node");
 fs.cpSync(path.join(ROOT, "cluster", "node"), nodeDir, { recursive: true, filter: (src) => !src.includes("__pycache__") });
-// (the Cluster page beside the service, as a build puts it there: what a simulated Pi serves to a browser)
-for (const f of ["cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "favicon.png", "apple-touch-icon.png"]) {
+// (the Cluster page beside the service, as a build puts it there: what a simulated Pi serves to a browser; its files as
+// the service lists them, PAGE_FILES)
+const pageFiles = (() => {
+  const src = fs.readFileSync(path.join(ROOT, "cluster", "node", "ht_cluster.py"), "utf8");
+  const block = src.slice(src.indexOf("PAGE_FILES = ("), src.indexOf("PAGE_TYPES = "));
+  return [...block.replace(/#.*$/gm, "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+})();
+if (!pageFiles.includes("cluster.html") || !pageFiles.includes("remote-client.html")) throw new Error(`The Cluster page's files weren't found in ht_cluster.py: ${pageFiles}`);
+for (const f of pageFiles) {
   fs.mkdirSync(path.dirname(path.join(nodeDir, "web", f)), { recursive: true });
   fs.copyFileSync(path.join(ROOT, f), path.join(nodeDir, "web", f));
 }
@@ -318,6 +327,8 @@ app.whenReady().then(async () => {
       return d.modules.find((m) => m.name === "rig").on === false;
     });
     check("Turning Camera rig off under ⚙ turns it off on the Pi", !!rigOff);
+    const noRigGear = await until(() => js("/camera rig module is off/.test(document.getElementById('rigs').textContent) && ![...document.querySelectorAll('#rigs .card .top button')].some((b) => /^⚙/.test(b.textContent))"));
+    check("...and its Camera rigs card has no ⚙ (device settings) meanwhile", !!noRigGear, await js("document.getElementById('rigs').innerText"));
     await js("(() => { const s = [...document.querySelectorAll('.settings label')].find((l) => l.textContent.startsWith('Speed')).querySelector('select'); s.value = 'fast'; s.dispatchEvent(new Event('change')); })(); null");
     const fast = await until(async () => (await text()).includes("speed fast"));
     check("A setting changed under ⚙ reaches the Pi", !!fast, await text());
@@ -338,6 +349,39 @@ app.whenReady().then(async () => {
     check("Turn Sentry off asks the Pi's Hand Tracker", !!off, HT.commands);
     const msg = await until(() => js("document.getElementById('message').textContent"));
     check("...and says what it did", /Sentry off/.test(msg || ""), msg);
+
+    {
+      // Camera rigs: ⚙ opens the rig's device settings (Remote Recording's page) in its card (the user, 2026-12-12), through
+      // this app's bridge to Hand Tracker there; a setting changed in it; the frame kept as the cards are drawn again; ⚙ Close.
+      const rigGear = "[...document.querySelectorAll('#rigs .card .top button')].find((b) => /^⚙/.test(b.textContent))";
+      const modulesGear = "(() => { const b = [...document.querySelectorAll('#pis .card .top button')].find((x) => /^⚙/.test(x.textContent)); return b ? b.textContent : null; })()";
+      const modulesBefore = await js(modulesGear);
+      await js(`${rigGear}.click(); null`);
+      const inFrame = (code) => js(`(() => { const f = document.querySelector('#rigs .card .rigFrame'); const d = f && f.contentDocument; return d && d.readyState === 'complete' ? (${code}) : null; })()`);
+      const shown = await until(() => inFrame(`(() => {
+        const seen = (id) => { const e = d.getElementById(id); return !!e && !e.hidden && !e.closest('[hidden]'); };
+        return seen('settingsPage') && d.getElementById('settingsHost').textContent === 'On sim-rig.' && seen('videoPanel') &&
+          { cameras: seen('mainPage'), back: seen('settingsBack'), video: d.getElementById('videoBtn').textContent, height: f.getBoundingClientRect().height,
+            page: Math.ceil(d.body.getBoundingClientRect().height), gear: ${rigGear}.textContent, src: f.getAttribute('src') };
+      })()`), 30000);
+      check("Camera rigs: ⚙ opens the rig's device settings (Remote Recording's page) in its card, reaching Hand Tracker there",
+        !!shown && !shown.cameras && !shown.back && shown.video === "On" && shown.gear === "⚙ Close" && /[?&]in=cluster(&|$)/.test(shown.src), shown || (await js("document.getElementById('rigs').innerHTML")).slice(0, 600));
+      check("...the frame as tall as the page in it", !!shown && Math.abs(shown.height - shown.page) <= 2 && shown.height > 100, shown);
+      await shot("3b-rig-settings");
+      await inFrame("(f.contentWindow.__kept = 1)");
+      await inFrame("d.getElementById('videoBtn').click()");
+      const videoOff = await until(() => HT.commands.some((c) => c.action === "settings" && c.settings && c.settings.video === false) &&
+        inFrame("d.getElementById('videoBtn').textContent === 'Off'"));
+      check("...a setting changed there goes to Hand Tracker (video off)", !!videoOff, HT.commands.slice(-3));
+      await sleep(9000); // (the cards drawn again twice meanwhile)
+      const stayed = await inFrame("f.contentWindow.__kept === 1 && d.getElementById('settingsHost').textContent");
+      check("...and stays open as it is while the cards are drawn again", stayed === "On sim-rig.", stayed);
+      await js(`${rigGear}.click(); null`);
+      const closed = await until(() => js(`!document.querySelector('#rigs .rigFrame') && ${rigGear}.textContent === '⚙'`));
+      check("...⚙ Close closes it", !!closed);
+      const modulesAfter = await js(modulesGear);
+      check("...the Devices tab's ⚙ (its modules) left as it was", !!modulesBefore && modulesAfter === modulesBefore, [modulesBefore, modulesAfter]);
+    }
 
     // Jobs: this Pi keeps the job list; a conversion of its recording, and a command over a file from this computer
     await ask(port, "POST", "/api/settings", { module: "jobs", key: "withCameras", value: true }); // (its stand-in Hand Tracker's cameras run)
@@ -370,7 +414,7 @@ app.whenReady().then(async () => {
     await click("#newJob button", "Start the job");
     const commanded = await until(async () => {
       const t = await js("document.getElementById('jobList').innerText");
-      return /A command for each file[\s\S]*1 of 1 done/.test(t) && t;
+      return /A command for each file\n[^\n]*1 of 1 done/.test(t) && t; // (its own card's line: the list is newest first, and the jobs before are done)
     }, 90000);
     check("A command job over a file sent from this computer is done", !!commanded, await js("document.getElementById('jobList').innerText"));
     await js("[...document.querySelectorAll('#jobList .card')].find((c) => c.textContent.startsWith('A command for each file')).querySelector('button').click(); null");
@@ -392,7 +436,7 @@ app.whenReady().then(async () => {
     await click("#newJob button", "Start the job");
     const ran = await until(async () => {
       const t = await js("document.getElementById('jobList').innerText");
-      return /Who runs it[\s\S]*1 of 1 done/.test(t) && t;
+      return /Who runs it\n[^\n]*1 of 1 done/.test(t) && t; // (its own card's line, as above)
     }, 90000);
     check("...a command run as root on each member, with the password", !!ran, (await js("document.getElementById('jobList').innerText")) + " | message: " + (await js("document.getElementById('message').textContent")));
     await js("[...document.querySelectorAll('#jobList .card')].find((c) => c.textContent.startsWith('Who runs it')).querySelector('button').click(); null");
@@ -795,6 +839,25 @@ app.whenReady().then(async () => {
       check("...saying which Pi it came through", through === "through alpha", through);
       const bLink = await bjs("(() => { const l = document.getElementById('handTrackerLink'); return !!l && !l.hidden && l.href + ' ' + l.target; })()");
       check("...and Hand Tracker ↗ opens hand-tracker.com's Hand Tracker (the page a Pi serves has only Cluster's files)", bLink === "https://hand-tracker.com/ _blank", bLink);
+      // (a rig's ⚙ there: its device settings, Remote Recording's page as the Pi serves it, asking Hand Tracker on the other
+      // Pi through this one's service)
+      const betaGear = `(() => { const c = [...document.querySelectorAll('#rigs .card')].find((x) => (x.querySelector('.name') || {}).textContent === 'beta');
+        return (c && [...c.querySelectorAll('.top button')].find((b) => /^⚙/.test(b.textContent))) || null; })()`;
+      const bOpened = await until(() => bjs(`(() => {
+        try { document.getElementById('tabRigs').click(); } catch (e) { return 'Camera rigs tab: ' + e.message; }
+        const g = ${betaGear};
+        if (!g) return false;
+        g.click();
+        return true;
+      })()`));
+      const bShown = bOpened === true && await until(() => bjs(`(() => {
+        const f = document.querySelector('#rigs .rigFrame'), d = f && f.contentDocument;
+        return !!d && !!d.getElementById('settingsHost') && d.getElementById('settingsHost').textContent === 'On sim-rig.' && !d.getElementById('settingsPage').hidden && f.getAttribute('src');
+      })()`), 30000);
+      check("...a rig's ⚙ there opens its device settings in its card, through the Pi that served the page", !!bShown && /name=beta/.test(bShown),
+        bOpened !== true ? [bOpened, (await bjs("document.getElementById('rigs').innerHTML")).slice(0, 700)]
+          : bShown || (await bjs("(() => { const f = document.querySelector('#rigs .rigFrame'); const d = f && f.contentDocument; return d ? d.body.innerText.slice(0, 400) : 'no frame'; })()")));
+      await bjs(`(() => { const g = ${betaGear}; if (g && /Close/.test(g.textContent)) g.click(); document.getElementById('tabPis').click(); return null; })()`);
       const card = (name) => `[...document.querySelectorAll('#pis .card')].find((c) => c.querySelector('.name').textContent === ${JSON.stringify(name)})`;
       await bjs(`${card("beta")}.querySelector('.top button').click(); null`);
       await until(() => bjs(`!!${card("beta")}.querySelector('.settings')`));

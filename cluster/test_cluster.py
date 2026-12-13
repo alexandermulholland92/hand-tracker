@@ -29,6 +29,7 @@ import threading
 import time
 import types
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -77,6 +78,7 @@ class Quiet(http.server.BaseHTTPRequestHandler):
 
 # ----- a stand-in Hand Tracker -----
 HT = {"recording": False, "saving": False, "armed": True, "down_until": 0, "commands": []}
+TAKE_PIECE = bytes(range(256)) * 300  # (a take's piece, as the device settings page downloads it)
 
 
 class FakeHT(Quiet):
@@ -89,6 +91,8 @@ class FakeHT(Quiet):
                                     "sentry": {"armed": HT["armed"], "shown": False},
                                     "storage": {"free": 4e10, "total": 5e11, "hours": 0.7, "low": True,
                                                 "text": "40 GB free of 500 GB · about 40 minutes of takes (1 camera, standard video)"}})
+        if self.path == "/api/take?f=take%201.mp4&at=0":
+            return self.reply(200, TAKE_PIECE, "video/mp4")
         self.reply(404, {"error": "Not found"})
 
     def do_POST(self):
@@ -125,7 +129,8 @@ FIX_SCRIPTS = ("wifi-watchdog", "tailscale-watchdog", "network-tuning", "freeze-
 
 
 PAGE = ("cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "favicon.png", "apple-touch-icon.png",
-        "theme.css", "appearance.js")
+        "theme.css", "appearance.js",
+        "remote-client.html", "remote-client.js", "bt-link-client.js", "screen-modes.js", "view-zoom.js", "plant-namer-ui.js")
 
 
 def repo_files():
@@ -524,6 +529,10 @@ def check_web(tmp, gh, ht):
               and any(x.get("name") == "web" for x in d.get("modules", [])), (code, h))
         code, h, _ = web("POST", "/api/settings", headers={"Origin": site, "X-HT-Cluster": "1"}, body={"module": "health", "key": "power", "value": "battery"})
         check("...and changes it as the app does", code == 200 and h.get("Access-Control-Allow-Origin") == site, (code, h))
+        code, h, data = web(path="/api/rig/page?path=%2Fapi%2Fstate", headers={"Origin": site, "X-HT-Cluster": "1"})
+        check("...and a rig's device settings page there reads Hand Tracker's state through it, seeing that it's Hand Tracker's answer",
+              code == 200 and h.get("X-HT-Rig") == "1" and "X-HT-Rig" in (h.get("Access-Control-Expose-Headers") or "")
+              and bool(json.loads(data or b"{}").get("cameras")), (code, h))
         code, h, _ = web("OPTIONS", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"})
         check("Another site's page is told no when its browser asks first", code == 403 and not h.get("Access-Control-Allow-Origin"), (code, h))
         code, h, _ = web(headers={"Origin": "https://evil.example", "X-HT-Cluster": "1"})
@@ -581,7 +590,8 @@ def check_page(tmp, gh, ht):
     a_port, b_port = free_port(), free_port()
     a, _ = start_node(tmp, gh, ht, port=a_port, extra={"HT_CLUSTER_SIM_NAME": "alpha", "HT_CLUSTER_SIM_PEERS": "127.0.0.1:%d" % b_port,
                                                         "HT_CLUSTER_STATE": os.path.join(tmp, "state-alpha"), "HT_CLUSTER_JOBS_DIR": os.path.join(tmp, "jobs-alpha")})
-    b, _ = start_node(tmp, gh, ht, port=b_port, extra={"HT_CLUSTER_SIM_NAME": "beta", "HT_CLUSTER_SIM_PEERS": "127.0.0.1:%d" % a_port,
+    # (beta's Hand Tracker not answering: nothing listens where it's asked)
+    b, _ = start_node(tmp, gh, "http://127.0.0.1:%d" % free_port(), port=b_port, extra={"HT_CLUSTER_SIM_NAME": "beta", "HT_CLUSTER_SIM_PEERS": "127.0.0.1:%d" % a_port,
                                                        "HT_CLUSTER_STATE": os.path.join(tmp, "state-beta"), "HT_CLUSTER_JOBS_DIR": os.path.join(tmp, "jobs-beta")})
     try:
         code, hd, body = raw(a_port, "/")
@@ -597,6 +607,10 @@ def check_page(tmp, gh, ht):
         code, hd, body = raw(a_port, "/cluster.js")
         check("...and the files it loads", code == 200 and body == want and hd.get("Content-Type", "").startswith("text/javascript") and
               raw(a_port, "/models/kinds.js")[0] == 200 and raw(a_port, "/favicon.png")[1].get("Content-Type") == "image/png", (code, hd.get("Content-Type")))
+        code, hd, body = raw(a_port, "/remote-client.html")
+        check("...Remote Recording's device settings page too (in a rig's card), only in its own page's frame",
+              code == 200 and b"<h1>Device settings</h1>" in body and "frame-ancestors 'self'" in (hd.get("Content-Security-Policy") or "")
+              and hd.get("X-Frame-Options") == "SAMEORIGIN" and all(raw(a_port, "/" + f)[0] == 200 for f in PAGE if f.endswith(".js")), (code, dict(hd)))
         others = [raw(a_port, p)[0] for p in ("/ht_cluster.py", "/README.md", "/../README.md", "/%2e%2e/README.md", "/node/ht_cluster.py", "/index.js")]
         check("...but nothing else", all(c == 404 for c in others), others)
         check("A page asked for under another name is refused", raw(a_port, "/", {"Host": "evil.example:47830"})[0] == 403)
@@ -618,6 +632,33 @@ def check_page(tmp, gh, ht):
         check("...but never anywhere that isn't a Pi of the cluster", all(c == 403 for c in refused), refused)
         code, d = ask(a_port, "GET", "/api/node", headers={"X-HT-Cluster-To": "127.0.0.1:%d" % free_port()})
         check("...and a Pi that doesn't answer is said to", code == 502 and "No answer" in d.get("error", ""), (code, d))
+
+        # A rig's device settings page (in its card, in a browser): its requests to Hand Tracker on a device, through the
+        # device's service (modules/rig.py route_page)
+        app = {"X-HT-Cluster": "1"}
+        page = lambda path: "/api/rig/page?path=" + urllib.parse.quote(path, safe="")
+        code, hd, body = raw(a_port, page("/api/state"), app)
+        check("A rig's device settings page reads Hand Tracker's state through the device's service, marked as Hand Tracker's answer",
+              code == 200 and hd.get("X-HT-Rig") == "1" and bool(json.loads(body).get("cameras")), (code, dict(hd), body[:200]))
+        code, hd, body = raw(b_port, page("/api/state"), {**app, "X-HT-Cluster-To": "127.0.0.1:%d" % a_port})
+        check("...through another device too (passed on, its mark with it)", code == 200 and hd.get("X-HT-Rig") == "1" and bool(json.loads(body).get("cameras")),
+              (code, dict(hd)))
+        code, hd, body = raw(a_port, page("/api/take?f=take%201.mp4&at=0"), app)
+        check("...a take's piece, byte for byte", code == 200 and body == TAKE_PIECE and hd.get("Content-Type") == "video/mp4", (code, dict(hd), len(body)))
+        sent = {"action": "sentry", "sentry": {"armed": HT["armed"]}}
+        code, hd, body = raw(a_port, page("/api/command"), {**app, "Content-Type": "application/json"}, "POST", json.dumps(sent).encode())
+        check("...and sends it a command", code == 200 and hd.get("X-HT-Rig") == "1" and HT["commands"][-1] == sent, (code, body, HT["commands"][-1:]))
+        refused = [raw(a_port, page(p), app)[0] for p in ("/api/model/start", "/api/state/../x", "/api/take?f=../../etc/passwd&at=0", "http://evil.example/api/state")]
+        refused.append(raw(a_port, page("/api/state"), {**app, "Content-Type": "application/json"}, "POST", b"{}")[0])
+        check("...but nothing the page doesn't ask (a 3D model's build, a made-up path, a state that's sent)", all(c == 400 for c in refused), refused)
+        check("...and not without the app's header", raw(a_port, page("/api/state"))[0] == 403)
+        code, hd, body = raw(a_port, page("/api/state"), {**app, "X-HT-Cluster-To": "127.0.0.1:%d" % b_port})
+        check("A device whose Hand Tracker doesn't answer says so, not as Hand Tracker's answer",
+              code == 502 and not hd.get("X-HT-Rig") and "isn't answering" in json.loads(body).get("error", ""), (code, dict(hd), body[:200]))
+        ask(a_port, "POST", "/api/settings", {"module": "rig", "on": False})
+        code, hd, body = raw(a_port, page("/api/state"), app)
+        check("...as does one whose camera rig module is off", code == 409 and not hd.get("X-HT-Rig") and "off" in json.loads(body).get("error", ""), (code, body[:200]))
+        ask(a_port, "POST", "/api/settings", {"module": "rig", "on": True})
 
         # One-time download links
         for p in ("/api/download", "http://evil.example/api/node", "/api/x/../../etc/passwd", "/api/node\r\nX: y", "relative"):

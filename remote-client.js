@@ -37,26 +37,53 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const params = new URLSearchParams(location.search);
+  // Cluster's Camera rigs tab (the user, 2026-12-12: a rig's ⚙ opens "the device settings page from remote recording in
+  // the card for the device", inside the card): this page in a frame of Cluster's own page,
+  // remote-client.html?rig=<its address>:47821&in=cluster&name=<the device's name>, its device settings page alone. It
+  // reaches Hand Tracker through that app's bridge (a frame has none of its own), as Remote Recording does; in a browser
+  // and on hand-tracker.com, through the device's Cluster service (Cluster's clusterRig: cluster/node/modules/rig.py
+  // passes the requests on to Hand Tracker there).
+  const up = (() => {
+    try {
+      return window.parent !== window && window.parent.location.origin === location.origin ? window.parent : null;
+    } catch {
+      return null;
+    }
+  })();
+  const inCluster = params.get("in") === "cluster" && !!up;
+  const clusterName = inCluster ? String(params.get("name") || "").slice(0, 120) : "";
+  if (inCluster) document.documentElement.classList.add("embedded");
+  // (its frame shown: Cluster's Camera rigs tab, not another)
+  const inView = () => {
+    try {
+      return !!(window.frameElement && window.frameElement.getClientRects().length);
+    } catch {
+      return true;
+    }
+  };
+  const away = () => document.hidden || (inCluster && !inView());
   // "pi:47821", "100.101.2.3:47821", "[fd7a::1]:47821" (see remote-launcher.js).
   const rig = /^[a-z0-9.\-[\]:]{1,260}$/i.test(params.get("rig") || "") ? params.get("rig") : "";
-  const cap = window.Capacitor;
+  const cap = inCluster ? up.Capacitor : window.Capacitor;
   const onPhoneApp = !!(cap && cap.isNativePlatform && cap.isNativePlatform());
   const onIphone = onPhoneApp && typeof cap.getPlatform === "function" && cap.getPlatform() === "ios";
   const native = (name) => (typeof cap.registerPlugin === "function" ? cap.registerPlugin(name) : cap.Plugins && cap.Plugins[name]);
   const nativeRemote = rig && onPhoneApp ? native(onIphone ? "RigLink" : "Remote") : null;
-  const desktopRig = rig && window.desktop && window.desktop.rig ? window.desktop.rig : null;
+  const desk = inCluster ? up.desktop : window.desktop; // (the Windows, Mac and Linux app's bridge)
+  const desktopRig = rig && desk && desk.rig ? desk.rig : null;
+  const clusterRig = rig && inCluster && !desktopRig && !nativeRemote && typeof up.clusterRig === "function" ? up.clusterRig : null;
   // Bluetooth: asked for (?bt=<its name>), or offered when the computer can't be reached.
   const btName = params.get("bt");
   // (The iPhone app: its own Bluetooth, below.)
-  const btPossible = !!(window.BtLinkClient && (navigator.bluetooth || onIphone) && window.isSecureContext !== false);
+  const btPossible = !inCluster && !!(window.BtLinkClient && (navigator.bluetooth || onIphone) && window.isSecureContext !== false);
   let bt = null; // { name, request, close } while connected
   // The Android app on a computer's Bluetooth network (its address there, BtNet.java).
   const BT_NET_RIG = "10.43.0.1:47821";
   const btNet = !!nativeRemote && !onIphone && rig.replace(/:\d+$/, "") === BT_NET_RIG.replace(/:\d+$/, "");
   // The phone apps' own Bluetooth Low Energy: the Android app's (BtLinkPlugin.java) when its
   // Bluetooth network can't be used; the iPhone app's (RemoteLink.swift), which has no other.
-  const nativeBtLink = (btNet || onIphone) && window.BtLinkClient ? native("BtLink") : null;
-  if (rig || btName !== null) $("back").hidden = false;
+  const nativeBtLink = !inCluster && (btNet || onIphone) && window.BtLinkClient ? native("BtLink") : null;
+  if ((rig || btName !== null) && !inCluster) $("back").hidden = false;
 
   // A Sentry alert to show the video of (#alert=<its id>, and its take's name as &take=… for when
   // it's no longer among the computer's latest alerts): a notification's link (ntfy's, or the
@@ -194,6 +221,13 @@
       // (Its Bluetooth password missing, or not the one: asked for here.)
       if (btNet && r.status === 401) throw Object.assign(new Error("bluetooth password"), { btPassword: true, sent: !!r.sentPassword });
       return r.file ? fileAnswer(r) : answer(r.status, r.type, fromBase64(r.body));
+    }
+    if (clusterRig) {
+      const r = await clusterRig({ name: clusterName, path, method, body });
+      // (not Hand Tracker's answer: the device's Cluster service's, saying why it couldn't ask it)
+      if (!r.handTracker) throw Object.assign(new Error(unreachable({ why: String(r.why || "") })), { why: String(r.why || "") });
+      const b = r.bytes;
+      return answer(r.status, r.type, ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(0));
     }
     if (rig) throw new Error("app only");
     const res = await fetch(path, { method, cache: "no-store", headers: { "X-Key": key, ...(body ? { "Content-Type": "application/json" } : {}) }, body });
@@ -904,7 +938,7 @@
 
   // Alerts on this phone, from the Hand Tracker app (SentryWatchService.java): this computer
   // among the ones it watches, or not.
-  const watcher = rig && onPhoneApp ? (typeof cap.registerPlugin === "function" ? cap.registerPlugin("SentryWatch") : cap.Plugins && cap.Plugins.SentryWatch) : null;
+  const watcher = rig && onPhoneApp && !inCluster ? (typeof cap.registerPlugin === "function" ? cap.registerPlugin("SentryWatch") : cap.Plugins && cap.Plugins.SentryWatch) : null;
   let watching = null; // null: not known yet
   async function lookAtWatcher() {
     try {
@@ -1887,8 +1921,8 @@
         async finish() {},
       };
     }
-    if (desktopRig && window.desktop.chooseFolder && window.desktop.saveFilesTo) {
-      const pick = await window.desktop.chooseFolder(`Choose a folder for the takes from ${hostName()}`);
+    if (desktopRig && desk.chooseFolder && desk.saveFilesTo) {
+      const pick = await desk.chooseFolder(`Choose a folder for the takes from ${hostName()}`);
       if (!pick || pick.canceled) return null;
       const saver = {
         where: "",
@@ -1900,7 +1934,7 @@
             },
             async close() {
               const ext = name.replace(/^.*\./, "").toLowerCase();
-              const r = await window.desktop.saveFilesTo(pick.token, { baseName: name.slice(0, -(ext.length + 1)), files: [{ format: ext, suffix: "", ext, data: concat(parts) }] });
+              const r = await desk.saveFilesTo(pick.token, { baseName: name.slice(0, -(ext.length + 1)), files: [{ format: ext, suffix: "", ext, data: concat(parts) }] });
               const res = (r.results || [])[0];
               if (!res || !res.ok) throw new Error((res && res.error) || "it wasn't saved");
               saver.where = r.dir;
@@ -2337,7 +2371,7 @@
     const kept = graphHave.span === span && fast ? graphHave.points : [];
     const after = kept.length ? kept[kept.length - 1][0] : 0;
     let h = null;
-    if (!document.hidden) {
+    if (!away()) {
       try {
         // (each written out whole: check-android.js checks every request the page makes is one the apps allow)
         const asked = { "1h": "/api/history?span=1h", "24h": "/api/history?span=24h", "7d": "/api/history?span=7d" }[span];
@@ -2348,7 +2382,7 @@
       }
     }
     graphTimer = setTimeout(loadGraphs, fast ? 1000 : 60000);
-    if (document.hidden || span !== graphSpan) return;
+    if (away() || span !== graphSpan) return;
     if (!h || !Array.isArray(h.points)) {
       if (!kept.length) {
         // (the notification switches in it still shown, where the computer has them)
@@ -2406,7 +2440,21 @@
       showSettingsPage(false);
     }
   });
-  window.addEventListener("popstate", () => showSettingsPage(location.hash === "#settings"));
+  window.addEventListener("popstate", () => showSettingsPage(inCluster || location.hash === "#settings"));
+  // In Cluster's card: the device settings page alone, from the start (no cameras' page to go back to), the frame as
+  // tall as the page.
+  if (inCluster) {
+    $("settingsBack").parentElement.hidden = true;
+    showSettingsPage(true);
+    const frame = window.frameElement;
+    if (frame && typeof ResizeObserver === "function") {
+      const fit = () => {
+        frame.style.height = `${Math.ceil(document.body.getBoundingClientRect().height)}px`;
+      };
+      new ResizeObserver(fit).observe(document.body);
+      fit();
+    }
+  }
 
   // A button for something hard to undo asks once more: it says what, and a second tap within
   // 4 seconds does it.
@@ -3578,7 +3626,10 @@
     }
   }
 
-  const unreachable = () => (rig
+  // (err: what went wrong, if it says: in Cluster, the device's Cluster service's reason)
+  const unreachable = (err) => (inCluster
+    ? `Can't reach Hand Tracker on ${clusterName || rig.replace(/:\d+$/, "")}${err && err.why ? `: ${err.why.replace(/[.\s]+$/, "")}.` : ". Is it running there, with Remote recording on?"}`
+    : rig
     ? `Can't reach Hand Tracker at ${rig}. Is it running there, with Remote recording on, and is this device on the same network (or on Tailscale)?`
     : "Can't reach Hand Tracker. Is it still running, with Remote recording on, and is this phone on the same network (or on Tailscale)?");
   const needsKey = () => (rig
@@ -3606,16 +3657,16 @@
           showBluetooth(`Connect to ${btName || "a computer"} over Bluetooth: Hand Tracker on it needs remote recording on. Its password is kept here (as a key) after the first time.`);
           if (!$("message").textContent) say("");
         } else {
-          say(err.auth ? needsKey() : unreachable(), true);
-          // Out of reach over the network: Bluetooth instead (if it's near by).
-          if (!err.auth && rig && !bt) {
+          say(err.auth ? needsKey() : unreachable(err), true);
+          // Out of reach over the network: Bluetooth instead (if it's near by; not in Cluster's card).
+          if (!err.auth && rig && !bt && !inCluster) {
             if (nativeRemote && !onIphone) await btNetFallback();
             else showBluetooth(`Can't reach ${rig.replace(/:\d+$/, "")} over the network. If it's near by, connect over Bluetooth instead.`);
           }
         }
       }
-      // (Bluetooth is slow: its state less often.)
-      await sleep(document.hidden ? (bt ? 6000 : 3000) : bt ? 2000 : 1000);
+      // (Bluetooth is slow: its state less often. In Cluster, on another tab: as when hidden.)
+      await sleep(away() ? (bt ? 6000 : 3000) : bt ? 2000 : 1000);
     }
   }
 

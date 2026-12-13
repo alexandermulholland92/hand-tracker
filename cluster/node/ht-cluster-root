@@ -117,7 +117,8 @@ FIXES = ("wifi-watchdog", "tailscale-watchdog", "network-tuning", "freeze-restar
 # done by the root helper from before, which looks for the old ones and so brings the rest; the page step then fetches
 # these, as for any version whose update didn't bring its page.)
 PAGE = ("cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "favicon.png", "apple-touch-icon.png",
-        "theme.css", "appearance.js")
+        "theme.css", "appearance.js",
+        "remote-client.html", "remote-client.js", "bt-link-client.js", "screen-modes.js", "view-zoom.js", "plant-namer-ui.js")
 
 
 class Failed(Exception):

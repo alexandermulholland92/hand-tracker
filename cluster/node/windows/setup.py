@@ -47,7 +47,8 @@ SHORTCUT = os.path.join(STARTUP, "Cluster.lnk")
 OLD_SHORTCUT = os.path.join(STARTUP, "Pi Cluster.lnk")
 NO_WINDOW = 0x08000000
 DETACHED = 0x00000008 | 0x00000200  # (DETACHED_PROCESS, CREATE_NEW_PROCESS_GROUP: it outlives this setup)
-PAGE = ("cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "favicon.png", "apple-touch-icon.png")
+PAGE = ("cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "favicon.png", "apple-touch-icon.png",
+        "theme.css", "appearance.js", "remote-client.html", "remote-client.js", "bt-link-client.js", "screen-modes.js", "view-zoom.js", "plant-namer-ui.js")
 WSL_DISTRO = "Cluster-Linux"  # (modules/apps.py's)
 DEBIAN = "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-amd64/trixie/slim/oci/blobs/"
 
