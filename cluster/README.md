@@ -298,7 +298,7 @@ for that Pi.
     started by the root helper), with its settings in `~/.local/share/ht-cluster/transmission`.
 
 - **Downloads** (`modules/downloads.py`): torrents downloaded by any computer in the cluster on its own
-  disk, then copied to the Pi that keeps Transmission's files (the home), on the **Transmission** tab.
+  disk, copied as they go to the Pi that keeps Transmission's files (the home), on the **Transmission** tab.
   - **Where a new download goes**, chosen each time (**Download it on**): the home (its Transmission,
     as before), a computer by name, or **the computer with the most free network**: the least busy
     network right now (what its own Wi-Fi or Ethernet received and sent over the last minute), among
@@ -321,8 +321,8 @@ for that Pi.
     device downloading it: its own Transmission's priority (a file not downloaded, not wanted there),
     or, for a part by pieces, its pieces' priorities (`prio.txt` beside the part: each piece takes its
     files' highest; one only in files not downloaded isn't fetched). How far each file has got comes
-    from those devices while the list is open. A file whose part is copied already, or being copied,
-    keeps its priority. A file not downloaded is left out on the home, whose Transmission takes the
+    from those devices while the list is open. A file whose part is all copied already keeps its
+    priority. A file not downloaded is left out on the home, whose Transmission takes the
     torrent over with the same priorities.
   - **The home takes a share of a split too**, either kind, whenever it's free with room (for its
     share, and all of the download, which ends up on it): as the other computers do, with its own
@@ -335,11 +335,18 @@ for that Pi.
   - **Each computer's own Transmission** (its address 127.0.0.1:9094, peers on 51415): started while
     it has any of these, stopped 5 minutes after the last. Few peers (40 in all, 20 a torrent, 2
     downloading at once: the home router hung at 200), uTP, DHT and local peer discovery off, as on
-    the home. Its downloads are in `~/ht-cluster-downloads` (a Pi) or
+    the home, and no write cache (each piece on its disk as it's finished, to be copied then). Its
+    downloads are in `~/ht-cluster-downloads` (a Pi) or
     `%LOCALAPPDATA%\Cluster\downloads` (the PC, in its Linux), each in a folder of its own.
-  - **Copying to the home:** one computer at a time (the home's Wi-Fi), in 4 MB pieces, each tried
-    again after a stall; a copy that stops goes on from where it got to. Files arrive as
-    `<name>.part`, renamed once every part is there. The home never overwrites a file it has: such a
+  - **Copying to the home:** one computer at a time (the home's Wi-Fi), in short turns (up to 64 MB
+    each): each part in turn, the one whose last turn was longest ago first, sends the pieces it has
+    finished that the home hasn't. Pieces go as they're finished (said by its computer at two words
+    in a row), while it still downloads, whether it's split or on one other computer. Sent in 4 MB
+    pieces, each tried again after a stall; a turn that stops goes on from where it got to. The home
+    checks each piece against the torrent once all of it is there, and asks again a while later for
+    one that came wrong (waiting twice as long each time; after 4 times it's kept as it came, for its
+    Transmission to get again as it takes it over). Files arrive as `<name>.part`, renamed once every
+    part is there. The home never overwrites a file it has: such a
     download is refused, or stops, saying so.
   - **When a computer downloads:** its **Downloads** on; not while it records (**Download while its
     cameras run** off), is too hot or short of memory, or is on battery (**Download on battery**

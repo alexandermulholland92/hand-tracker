@@ -168,7 +168,7 @@ def src(h, rel):
     return os.path.join(swarm, h, *rel.split("/"))
 def local(t, rel):
     return os.path.join(t["dir"], *rel.split("/"))
-def write(t, i, at, n):
+def put(t, i, at, n):
     rel = t["files"][i][0]
     path = local(t, rel) + ".part"
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -176,6 +176,26 @@ def write(t, i, at, n):
         f.seek(at); data = f.read(n)
     with open(path, "r+b" if os.path.exists(path) else "wb") as f:
         f.seek(at); f.write(data)
+def write(t, i, at, n):
+    # (swarm/cache-<hash>: as Transmission's cache, a piece it says it has is on its disk only a while later; its file's
+    # there from the first)
+    if os.path.exists(os.path.join(swarm, "cache-" + t["hash"])):
+        path = local(t, t["files"][i][0]) + ".part"
+        if not os.path.exists(path):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "wb").close()
+        t.setdefault("lag", []).append([time.time() + 5, i, at, n])
+    else:
+        put(t, i, at, n)
+def flush(t, i=None):
+    """What it holds back written out: what's due, or all of file i's (it writes a file out as it's finished)."""
+    keep = []
+    for due, j, at, n in t.get("lag") or []:
+        if time.time() >= due or j == i:
+            put(t, j, at, n)
+        else:
+            keep.append([due, j, at, n])
+    t["lag"] = keep
 def complete(t):
     return all(t["done"][i] >= ln for i, (_, ln) in enumerate(t["files"]) if t["wanted"][i])
 def bitfield(t):
@@ -215,6 +235,7 @@ def advance(s):
                 continue
             t["checkUntil"] = None
             t["status"] = 0 if t["paused"] else (6 if complete(t) else 4)
+        flush(t)
         if not t["meta"]:
             tf = os.path.join(swarm, h + ".torrent")
             if not t["paused"] and now - t["added"] > 1 and os.path.exists(tf):
@@ -237,6 +258,7 @@ def advance(s):
                 t["done"][i] += n
                 budget -= n
             if t["done"][i] >= ln:
+                flush(t, i)
                 part = local(t, rel) + ".part"
                 if not os.path.exists(part):
                     os.makedirs(os.path.dirname(part), exist_ok=True)
@@ -293,7 +315,9 @@ class H(http.server.BaseHTTPRequestHandler):
             s = load()
             advance(s)
             if m == "session-get":
-                res = {"version": "fake", "who": who}
+                res = {"version": "fake", "who": who, **s.get("session", {})}
+            elif m == "session-set":
+                s.setdefault("session", {}).update(a)
             elif m == "session-stats":
                 res = {"torrentCount": len(s["torrents"]), "downloadSpeed": 0, "uploadSpeed": 0, "who": who}
             elif m == "torrent-get":
@@ -582,10 +606,114 @@ def magnet_not_finished():
           not began and not failed and e["state"] == "downloading", (began, failed, e["state"]))
 
 
+def old_book_upgraded():
+    """(in this process, the module itself) A list kept from before 2026-12-14 (each part copied whole in one turn, where
+    it had got to as [range, at] over the ranges it had then): read as the pieces pi has; "copying" as downloaded."""
+    sys.path.insert(0, os.path.join(HERE, "node", "modules"))
+    import downloads as D
+
+    class Mem(dict):
+        def save(self):
+            pass
+
+    old = lambda name, state, copied: {"id": "d%010d" % len(name), "hash": "e" * 40, "name": name, "folder": HERE, "after": "home", "split": "files",
+                                       "state": "downloading", "created": time.time(), "paused": False, "files": [["Old/a", 250], ["Old/b", 250]],
+                                       "pieceLength": 100, "pieces": 5, "size": 500, "pads": [],
+                                       "parts": [{"device": "pie", "files": [0, 1], "state": state, "copied": copied, "copiedBytes": 370,
+                                                  "ranges": [[0, 0, 250], [1, 0, 250]]}]}
+    a, b, c = old("Partway", "copying", [1, 120]), old("Copied", "copied", [2, 0]), old("Downloading", "downloading", [0, 0])
+
+    class Node:
+        name, simulate, state_dir = "pi", True, "."
+        mem = Mem({"list": [a, b, c], "drops": []})
+
+        def memory(self, _):
+            return self.mem
+
+        def event(self, *x, **k):
+            pass
+
+    node = Node()
+    try:
+        D.book(node)
+        got = lambda e: list(D.mask_pieces(D.got_of(e, e["parts"][0]), 5))
+        pa = a["parts"][0]
+    finally:
+        sys.path.pop(0)
+    # (Partway had got to 120 bytes into Old/b: bytes 0-370, pieces 0-2 whole)
+    check("A list kept from before (each part copied whole, in one turn): what each had copied read as the pieces pi has",
+          node.mem.get("copyV") == D.COPY_V and pa["state"] == "downloaded" and got(a) == [0, 1, 2] and pa["copied"] == [0, 0] and "ranges" not in pa
+          and got(b) == [0, 1, 2, 3, 4] and b["parts"][0]["state"] == "copied" and got(c) == [], (a, b, c))
+
+
+def turns_in_a_cycle():
+    """(in this process, the module itself) Turns to copy to the home go round every part waiting, of any download: the
+    one whose last turn was longest ago first (the user's choice, 2026-12-14: "One at a time": "Each computer sends what
+    it has finished since its last turn, then the next one goes"), not one download's parts till it's all copied."""
+    sys.path.insert(0, os.path.join(HERE, "node", "modules"))
+    import downloads as D
+
+    class Mem(dict):
+        def save(self):
+            pass
+
+    class Node:
+        name, simulate, state_dir = "pi", True, "."
+        mem = Mem()
+
+        def memory(self, _):
+            return self.mem
+
+        def event(self, *a, **k):
+            pass
+
+    node, t0, order = Node(), time.time(), []
+    part = lambda device, i: {"device": device, "files": [i], "state": "downloaded", "copied": [0, 0], "copiedBytes": 0}
+    a = {"id": "d1111111111", "hash": "a" * 40, "name": "First", "folder": HERE, "after": "home", "split": "files", "state": "downloading",
+         "created": t0 - 60, "paused": False, "files": [["First/a1", 300], ["First/a2", 300]], "pieceLength": 100, "pieces": 6, "size": 600,
+         "pads": [], "parts": [part("pie", 0), part("rhubarb", 1)]}
+    b = {"id": "d2222222222", "hash": "b" * 40, "name": "Second", "folder": HERE, "after": "home", "split": "files", "state": "downloading",
+         "created": t0 - 30, "paused": False, "files": [["Second/b1", 300]], "pieceLength": 100, "pieces": 3, "size": 300,
+         "pads": [], "parts": [part("pie", 0)]}
+    mem = D.book(node)
+    mem["list"] += [a, b]
+    keep = D.TURN_BYTES, D.nudge, dict(D._beats), dict(D._turn)
+    D.TURN_BYTES, D.nudge = 100, lambda *x: None  # (a piece a turn)
+    try:
+        for k in range(6):
+            now = t0 + k
+            for n in ("pie", "rhubarb"):
+                D._beats[n] = {"at": now, "free": True, "ready": True, "copyV": D.COPY_V}
+            D.grant(node, mem, now)
+            h = D._turn["holder"]
+            if not h:
+                break
+            e = a if h[0] == a["id"] else b
+            p = e["parts"][h[1]]
+            order.append((e["name"], p["device"]))
+            got = D.got_of(e, p)
+            for q, _ in p["batch"]["ends"]:  # (its turn over: its piece here)
+                got |= D.bit(q, e["pieces"])
+            D.set_got(e, p, got)
+            p["batch"] = None
+            D._turn.update(holder=None, told=None)
+    finally:
+        D.TURN_BYTES, D.nudge = keep[0], keep[1]
+        D._beats.clear()
+        D._beats.update(keep[2])
+        D._turn.update(keep[3])
+        mem["list"] = [x for x in mem["list"] if x not in (a, b)]
+        sys.path.pop(0)
+    check("Turns to copy go round every part waiting, of any download (the longest since its last turn first)",
+          order[:3] == [("First", "pie"), ("First", "rhubarb"), ("Second", "pie")] and order[3:6] == order[:3], order)
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
     magnet_not_finished()
+    turns_in_a_cycle()
+    old_book_upgraded()
     tmp = tempfile.mkdtemp(prefix="ht-downloads-test-")
     home = os.path.join(tmp, "home")
     gtk = os.path.join(home, ".config", "transmission")
@@ -635,8 +763,8 @@ def main():
     movies = os.path.join(home, "Videos", "movies")
     b64 = lambda raw: base64.b64encode(raw).decode()
     try:
-        for n in ports:
-            start(n)
+        for n in ports:  # (rhubarb copies as a computer from before 2026-12-14: its turns unnumbered, none given with the last piece)
+            start(n, **({"HT_CLUSTER_SIM_OLD_COPY": "1"} if n == "rhubarb" else {}))
         ask(pi, "POST", "/api/settings", {"module": "apps", "key": "home", "value": True})
         wait_for(lambda: module_status(pi, "apps").get("home"), 10)
         code, a = ask(pi, "POST", "/api/action", {"module": "apps", "action": "migrate", "args": {}})
@@ -742,6 +870,83 @@ def main():
         check("A v2 hybrid (padding files) split by pieces: its files copied to pi, its padding files made there (zeros)",
               code == 200 and bool(done7) and all(same(os.path.join(movies, *r.split("/")), os.path.join(swarm, h7, *r.split("/"))) for r, _ in files7)
               and os.path.getsize(pad7) == 31072 and open(pad7, "rb").read() == b"\0" * 31072, (a, e7 and entry(e7["id"])))
+
+        # 4e. A split's pieces copied to pi as they're finished (the user, 2026-12-14: "Can you have it so that a split
+        # download copies pieces to pi from other computers as soon as they're downloaded?" -> "Every split", "One at a
+        # time"): a slow one split by files, each part copied in short turns while it downloads, one computer at a time
+        # (rhubarb copying as a computer from before does)
+        raw11, h11, files11 = make_torrent(swarm, "Slow Show", [("s1.mkv", 2600000), ("s2.mkv", 2400000), ("s3.mkv", 2200000)])
+        open(os.path.join(swarm, "slow-" + h11), "w").close()
+        code, a = dl(pi, "add", {"torrent": b64(raw11), "folder": shows, "where": "freest", "split": "files", "after": "home"})
+        e11 = entry(a.get("id")) if code == 200 else {}
+        early11, most11, turns11, trace = set(), [0], set(), []
+        evs = lambda: [ev.get("text") or "" for ev in (ask(pi, "GET", "/api/node")[1] or {}).get("events", [])]
+
+        def done_watching(did, h, seen=None):
+            t0, last = time.time(), {}
+
+            def look():
+                d = entry(did)
+                if d:
+                    most11[0] = max(most11[0], sum(1 for p in d["parts"] if p.get("turn")))
+                    for p in d["parts"]:
+                        now = (p["state"], round(p["pct"], 2), p["copied"], bool(p.get("turn")), p.get("wrong", 0))
+                        if last.get(p["device"]) != now:  # (what each part did, for a failure's detail)
+                            last[p["device"]] = now
+                            trace.append((round(time.time() - t0, 1), p["device"]) + now)
+                        if p["state"] == "downloading" and p["copied"] > 0:
+                            early11.add(p["device"])
+                        if p.get("turn"):
+                            turns11.add(p["device"])
+                        if seen is not None:
+                            seen[0] = max(seen[0], sum(q.get("wrong", 0) for q in d["parts"]))
+                    return False
+                return (cluster_has(h) or {}).get("percentDone") == 1
+            return look
+        done11 = wait_for(done_watching(e11.get("id"), h11), 180, 0.2) if e11 else None
+        # (a turn's a few pieces, over in a moment here: not each seen)
+        ok11 = code == 200 and bool(done11) and early11 >= {"pi", "rhubarb", "pie"} and most11[0] <= 1
+        if not ok11:
+            print("  trace:", trace[-60:], [x for x in evs() if "Slow Show" in x][-12:])
+        check("A split's pieces copied to pi as they're finished: each part's while it still downloads, in turns, one computer at a time",
+              ok11, (early11, turns11, most11, a, e11))
+        check("...then taken over by pi: every file byte for byte",
+              bool(done11) and all(same(os.path.join(shows, *r.split("/")), os.path.join(swarm, h11, *r.split("/"))) for r, _ in files11))
+        # (each computer's own Transmission writes each piece out as it's finished: no write cache, in its settings and told
+        # so where it runs)
+        kept = {n: json.load(open(os.path.join(tmp, n + "-own", "settings.json"))).get("cache-size-mb") for n in ports}
+        told = {n: (tr_ask(own_port(n), "session-get") or {}).get("cache-size-mb") for n in ports if os.path.exists(os.path.join(tmp, n + "-state", "own-tr-running"))}
+        check("...each computer's own Transmission without a write cache (a piece on its disk as it's finished)",
+              set(kept.values()) == {0} and told and set(told.values()) == {0}, (kept, told))
+
+        # ...a download on one computer, not split, copied as it goes too (the user, 2026-12-14: "make a download that
+        # isn't split on another computer also copy as it goes")
+        raw13, h13, _ = make_torrent(swarm, "Slow Film.mkv", [(None, 3000000)])
+        open(os.path.join(swarm, "slow-" + h13), "w").close()
+        code, a = dl(pi, "add", {"torrent": b64(raw13), "folder": movies, "where": "pie", "after": "home"})
+        e13 = entry(a.get("id")) if code == 200 else {}
+        early11.clear()
+        del trace[:]
+        done13 = wait_for(done_watching(e13.get("id"), h13), 180, 0.2) if e13 else None
+        ok13 = code == 200 and bool(done13) and "pie" in early11 and same(os.path.join(movies, "Slow Film.mkv"), os.path.join(swarm, h13, "Slow Film.mkv"))
+        if not ok13:
+            print("  trace:", trace[-60:], [x for x in evs() if "Slow Film" in x][-12:])
+        check("...a download on one computer, not split, copied to pi as it goes too; then taken over by pi, byte for byte", ok13, (early11, a, e13))
+
+        # ...a piece read before its computer's Transmission wrote it out (Transmission keeps a piece it has just finished
+        # in its memory a while): pi finds it wrong (each piece checked against the torrent's), and it's sent again
+        raw12, h12, files12 = make_torrent(swarm, "Lagging Show", [("l1.mkv", 1000000), ("l2.mkv", 900000)])
+        for marker in ("slow-", "cache-"):
+            open(os.path.join(swarm, marker + h12), "w").close()
+        code, a = dl(pi, "add", {"torrent": b64(raw12), "folder": shows, "where": "freest", "split": "files", "after": "home"})
+        e12, wrong12 = (entry(a.get("id")) if code == 200 else {}), [0]
+        del trace[:]
+        done12 = wait_for(done_watching(e12.get("id"), h12, wrong12), 180, 0.2) if e12 else None
+        ok12 = code == 200 and bool(done12) and wrong12[0] > 0 and all(same(os.path.join(shows, *r.split("/")), os.path.join(swarm, h12, *r.split("/"))) for r, _ in files12)
+        if not ok12:
+            print("  trace:", trace[-60:], [x for x in evs() if "Lagging Show" in x][-12:])
+        check("...a piece read before its computer's Transmission had written it out: found wrong on pi, sent again, right in the end",
+              ok12, (wrong12, bool(done12), a, e12))
 
         # 4c. pi recording (not free for downloads, as any computer): a split goes between the others; pi's back after
         hts["pi"][0]["recording"] = True
@@ -887,7 +1092,9 @@ def main():
             os.remove(slow12)  # (the rest at the usual pace, by pi's Transmission)
         has12 = [t for t in events() if t.startswith("Unsplit Film.mkv: ") and "of its share to copy to pi" in t]
         check("...the computers stop downloading it (each part paused), and each says which pieces it has: those of its share, to copy",
-              bool(stopped12) and bool(told12) and len(has12) == 3, (has12, told12, entry(e12["id"])))
+              bool(stopped12) and bool(told12) and len(has12) == 3,
+              (has12, {n: ctl_paused(n, e12["id"]) for n in ("pi", "rhubarb", "pie")}, bool(told12),
+               [(p["device"], p["state"], round(p.get("pct") or 0, 2)) for p in (entry(e12["id"]) or {}).get("parts", [])]))
         most12 = [0]
 
         def done12():
@@ -963,9 +1170,12 @@ def main():
         hts["pie"][0]["recording"] = False
         on = wait_for(lambda: (own_has("pie", h5) or {}).get("status") == 4, 30)
         check("A computer that's recording pauses its downloads, and goes on after", bool(waits) and bool(on), entry(e5["id"]))
+        part5 = os.path.join(movies, "Long One.mkv.part")  # (what pie has copied to pi so far, as it goes)
+        had5 = wait_for(lambda: os.path.exists(part5), 30)
         code, a = dl(pi, "remove", {"id": e5["id"]})
         removed = wait_for(lambda: entry(e5["id"]) is None and not own_has("pie", h5) and not os.path.exists(os.path.join(tmp, "pie-downloads", e5["id"])), 30)
-        check("Removed: off the list, pie's copy deleted", code == 200 and bool(removed), a)
+        check("Removed: off the list, pie's copy deleted, and what was copied to pi so far", code == 200 and bool(removed) and bool(had5) and not os.path.exists(part5),
+              (a, bool(had5), os.path.exists(part5)))
 
         # 6. What's refused
         raw6, h6, _ = make_torrent(swarm, "Twice.mkv", [(None, 40000000)])
@@ -994,7 +1204,10 @@ def main():
         check("The most free network pi's own: added straight to its Transmission", bool(ready) and bool(moved) and code == 200 and wait_for(lambda: cluster_has(h7), 20) and
               not any(d["hash"] == h7 for d in listing().get("downloads", [])), a)
         idle = wait_for(lambda: not any(os.path.exists(os.path.join(tmp, n + "-state", "own-tr-running")) for n in ("rhubarb", "pi")), 60)
-        check("A computer's own Transmission stops a while after its last download (pi's too)", bool(idle))
+        still = {n: [t.get("name") for t in (tr_ask(own_port(n), "torrent-get", {}) or {}).get("torrents", [])]
+                 for n in ("rhubarb", "pi") if os.path.exists(os.path.join(tmp, n + "-state", "own-tr-running"))} if not idle else {}
+        check("A computer's own Transmission stops a while after its last download (pi's too)", bool(idle),
+              (still, [(d.get("name"), d.get("state"), [(p["device"], p["state"]) for p in d.get("parts", [])]) for d in listing().get("downloads", [])]))
     finally:
         for p in procs.values():
             if p.poll() is None:

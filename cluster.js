@@ -1525,15 +1525,20 @@
     if (!p.heard) words = "not answering";
     else if (p.state === "downloading" && unsplit) words = "stopped downloading: saying which pieces it has";
     else if (p.state === "downloading") {
+      // (a split's pieces copied as they're finished, in short turns: how much is there so far, and its turn now; the
+      // user, 2026-12-14: "copies pieces to pi from other computers as soon as they're downloaded")
       const peers = typeof p.peers === "number" ? ` · ${p.peers} peer${p.peers === 1 ? "" : "s"}` : "";
       const left = timeLeft(partLeft(p));
-      words = `${pct1(p.pct)}${left ? ` · ${left}` : ""} · ↓ ${rate(p.down)} ↑ ${rate(p.up)}${peers}${p.free === false ? ` (waiting: ${p.why || "busy"})` : ""}`;
-    } else if (p.state === "copying" && p.turn) {
+      const there = p.copied > 0 && p.size ? ` · ${pct1(p.copied / p.size)} ${mine ? "in place" : `on ${home.name}`}` : "";
+      const now = p.turn ? ` · ${mine ? "putting what it has in place" : `copying what it has to ${home.name}`}${p.copyRate ? ` (${rate(p.copyRate)})` : ""}` : "";
+      words = `${pct1(p.pct)}${left ? ` · ${left}` : ""} · ↓ ${rate(p.down)} ↑ ${rate(p.up)}${peers}${there}${now}${p.free === false ? ` (waiting: ${p.why || "busy"})` : ""}`;
+    } else if (p.state === "copied") words = mine ? "in place" : `copied to ${home.name}`;
+    else if (p.turn) {
       const left = p.copyRate > 0 && p.size ? timeLeft((p.size - p.copied) / p.copyRate) : "";
-      words = `${mine ? "putting it in place" : `copying to ${home.name}`}: ${pct1(p.size ? p.copied / p.size : 0)}${p.copyRate ? ` (${rate(p.copyRate)})` : ""}${left ? ` · ${left}` : ""}`;
+      words = `downloaded, ${mine ? "putting it in place" : `copying to ${home.name}`}: ${pct1(p.size ? p.copied / p.size : 0)}${p.copyRate ? ` (${rate(p.copyRate)})` : ""}${left ? ` · ${left}` : ""}`;
+    } else {
+      words = `downloaded${p.copied > 0 && p.size ? `, ${pct1(p.copied / p.size)} ${mine ? "in place" : `on ${home.name}`}` : ""}: waiting its turn to ${mine ? "be put in place" : `copy to ${home.name}`}${p.free === false ? ` (${p.why || "busy"})` : ""}`;
     }
-    else if (p.state === "copied") words = mine ? "in place" : `copied to ${home.name}`;
-    else words = `downloaded: waiting its turn to ${mine ? "be put in place" : `copy to ${home.name}`}${p.free === false ? ` (${p.why || "busy"})` : ""}`;
     const what = p.files != null ? ` (${p.files} file${p.files === 1 ? "" : "s"})` : p.count != null ? ` (${p.count} piece${p.count === 1 ? "" : "s"})` :
       p.pieces ? ` (pieces ${p.pieces[0] + 1} to ${p.pieces[1]})` : "";
     return el("div", { className: "cams" }, `${p.device}${what}: ${words}${p.error ? " · ⚠ " + p.error : ""}`);
@@ -1588,7 +1593,7 @@
       failed: "stopped",
     }[d.state] || d.state;
     const then = d.state === "checking" || d.state === "seeding" || d.state === "failed" ? "" : d.unsplit ? ` · then it checks them and downloads the rest` :
-      d.fromTr ? ` · then copied into ${home.name}'s files, where its Transmission goes on` :
+      d.fromTr ? ` · copied into ${home.name}'s files as it goes, then its Transmission goes on` :
       d.after === "home" ? ` · then ${home.name} takes it over` : ` · then ${who} ${keep} seeding it`;
     return el("div", { className: "card" },
       el("div", { className: "top" }, el("span", { className: "summary", style: "flex:1;word-break:break-word" }, d.name), el("span", { className: "tr-pct" }, pct)),
