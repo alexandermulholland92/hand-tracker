@@ -1013,16 +1013,19 @@
     const d = Math.floor(h / 24), hh = h % 24;
     return `${d} day${d === 1 ? "" : "s"}${hh ? ` ${hh} h` : ""} left`;
   }
+  // (an eta given: a number of seconds, not none at all; Number(null) is 0, which said "under a minute left" for every
+  // part by pieces, whose computers said none: the user, 2026-12-13: "it always says less than 1 minute remaining when split")
+  const etaOf = (x) => (x === null || x === undefined || x === "" || !Number.isFinite(Number(x)) ? -1 : Number(x));
   // A Transmission torrent's, as it says (its eta: seconds; -1 or -2 while it can't tell), while it downloads.
   function torrentLeft(t) {
     if (t.status !== 4 || (Number(t.percentDone) || 0) >= 1) return "";
-    return Number(t.eta) >= 0 ? timeLeft(Number(t.eta)) : "time left not known yet";
+    return etaOf(t.eta) >= 0 ? timeLeft(etaOf(t.eta)) : "time left not known yet";
   }
   // A split download's: each computer's part at its own rate (its Transmission's eta, or what it has left at its
   // speed now); the whole of it, the slowest part's. -> seconds, or -1 while a part can't tell.
   function partLeft(p) {
     if (p.state !== "downloading" || p.pct >= 1) return 0;
-    if (Number(p.eta) >= 0) return Number(p.eta);
+    if (etaOf(p.eta) >= 0) return etaOf(p.eta);
     return p.down > 0 && p.size ? (p.size * (1 - (p.pct || 0))) / p.down : -1;
   }
   function spreadLeft(d) {
@@ -1398,12 +1401,14 @@
       const [done, pct] = percent(t);
       // (split between computers just now: it waits here meanwhile, its Resume with it; else, one begun can be)
       const splitting = key && spread.list.find((d) => d.fromTr && d.hash === key);
-      if (splitting) Object.assign(b, { disabled: true, title: "Split between computers just now (Downloads on other computers, above)" });
+      if (splitting) Object.assign(b, { disabled: true, title: splitting.unsplit ? "What its computers have is copied here first (Downloads on other computers, above)" :
+        "Split between computers just now (Downloads on other computers, above)" });
       const split = key && !splitting && hasDownloads(home) && spread.has && (t.percentDone || 0) < 1 && t.metadataPercentComplete !== 0 ? splitButton(home, t, key) : null;
       return el("div", { className: "card" }, el("div", { className: "top" }, el("span", { className: "summary", style: "flex:1;word-break:break-word" }, t.name), el("span", { className: "tr-pct" }, pct), b),
         percentBar(t, done, pct),
         el("div", { className: "cams" }, bits.filter(Boolean).join(" · ")), t.errorString ? el("div", { className: "warn-line" }, "⚠ " + t.errorString) : "",
-        splitting ? el("div", { className: "cams" }, `Split between ${[...new Set(splitting.parts.map((p) => p.device))].join(", ")} just now: ${home.name}'s Transmission goes on once their pieces are here`) : "",
+        splitting ? el("div", { className: "cams" }, splitting.unsplit ? `No longer split: what ${[...new Set(splitting.parts.map((p) => p.device))].join(", ")} have is copied here first; then its Transmission downloads the rest` :
+          `Split between ${[...new Set(splitting.parts.map((p) => p.device))].join(", ")} just now: ${home.name}'s Transmission goes on once their pieces are here`) : "",
         split ? el("div", { className: "buttons" }, split) : "",
         key ? trafficBox(home, t, key, waiting) : el("div", { className: "cams" }, `↓ ${rate(t.rateDownload)}  ↑ ${rate(t.rateUpload)}`),
         key ? files(key) : "");
@@ -1514,10 +1519,11 @@
   for (const r of document.querySelectorAll('input[name="trAfter"]')) r.onchange = () => setDlPrefs({ after: r.value });
 
   const pct1 = (x) => `${(Math.floor((x || 0) * 1000 + 1e-6) / 10).toFixed(1)}%`;
-  function partLine(home, p) {
+  function partLine(home, p, unsplit) {
     const mine = p.device === home.name; // (the home's own share: put in place there, not copied over)
     let words;
     if (!p.heard) words = "not answering";
+    else if (p.state === "downloading" && unsplit) words = "stopped downloading: saying which pieces it has";
     else if (p.state === "downloading") {
       const peers = typeof p.peers === "number" ? ` · ${p.peers} peer${p.peers === 1 ? "" : "s"}` : "";
       const left = timeLeft(partLeft(p));
@@ -1554,30 +1560,43 @@
       buttons.push(el("button", { textContent: d.after === "home" ? `Keep seeding it on ${who} instead` : `Let ${home.name} take it over instead`,
         onclick: () => send("after", { after: d.after === "home" ? "keep" : "home" }) }));
     }
-    // (a torrent the cluster's Transmission began: its own files stay, and it goes on by itself)
-    buttons.push(d.fromTr && d.state !== "checking" ? el("button", { textContent: "Stop splitting",
-      onclick: () => send("remove", {}, `Stop splitting ${d.name}? The parts on ${who} are deleted; ${home.name}'s Transmission checks what it has (the pieces copied so far too) and goes on by itself.`) }) :
+    // (split as it was added: stopped, what the computers have copied first, then the home's Transmission downloads the
+    // rest; the user, 2026-12-13: "you can't unsplit a torrent after you've selected to share it between computers" ->
+    // "Copy first, then pi")
+    if (going && !d.fromTr && d.split) {
+      buttons.push(el("button", { textContent: "Stop splitting",
+        onclick: () => send("unsplit", {}, d.state === "metadata" ? `Stop splitting ${d.name}? ${home.name}'s Transmission gets its list of files and downloads all of it; the copy on ${who} is deleted.` :
+          `Stop splitting ${d.name}? ${who} stop downloading it and copy the pieces they have to ${home.name}, one at a time; then ${home.name}'s Transmission checks them and downloads the rest. Nothing downloaded is lost.`) }));
+    }
+    // (a torrent the cluster's Transmission began: its own files stay, and it goes on by itself; a split stopped: what's
+    // copied so far stays, and its Transmission gets the rest)
+    buttons.push(d.fromTr && d.state !== "checking" ? (d.unsplit ? el("button", { textContent: "Stop copying",
+      onclick: () => send("remove", {}, `Stop copying ${d.name} to ${home.name}? What's copied so far is kept and the rest on ${who} is deleted; ${home.name}'s Transmission checks what it has and downloads the rest.`) }) :
+      el("button", { textContent: "Stop splitting",
+        onclick: () => send("remove", {}, `Stop splitting ${d.name}? The parts on ${who} are deleted; ${home.name}'s Transmission checks what it has (the pieces copied so far too) and goes on by itself.`) })) :
       el("button", { textContent: "Remove",
         onclick: () => send("remove", {}, `Remove ${d.name} from ${who}? Their copies are deleted${d.state === "seeding" ? `; ${home.name} keeps its own` : ""}.`) }));
     const allCopied = d.parts.length && d.parts.every((p) => p.state === "copied");
     const checks = d.check && d.check.status === 2 ? ` (${pct1(d.check.recheck)})` : "";
     const where = {
       metadata: `getting its list of files on ${who}`,
-      downloading: allCopied ? `all copied: ${home.name} puts it together` : d.fromTr ? `split between ${who}: the pieces ${home.name}'s Transmission was missing (it had ${pct1(d.had)})` :
+      downloading: allCopied ? `all copied: ${home.name} puts it together` : d.unsplit ? `no longer split: what ${who} have is copied into ${home.name}'s Transmission's files` :
+        d.fromTr ? `split between ${who}: the pieces ${home.name}'s Transmission was missing (it had ${pct1(d.had)})` :
         d.split ? `split between ${who} (${d.split === "files" ? "by files" : "by pieces"})` : `on ${who}`,
       checking: d.fromTr ? `on ${home.name}: its Transmission checks the pieces${checks}, then goes on` : `on ${home.name}: its Transmission checks it${checks}, then seeds it`,
       seeding: d.parts.some((p) => p.device === home.name) ? `on ${home.name}; ${who} keep seeding their parts of it` : `on ${home.name}, not seeded there; ${who} ${keep} seeding it`,
       failed: "stopped",
     }[d.state] || d.state;
-    const then = d.state === "checking" || d.state === "seeding" || d.state === "failed" ? "" : d.fromTr ? ` · then copied into ${home.name}'s files, where its Transmission goes on` :
+    const then = d.state === "checking" || d.state === "seeding" || d.state === "failed" ? "" : d.unsplit ? ` · then it checks them and downloads the rest` :
+      d.fromTr ? ` · then copied into ${home.name}'s files, where its Transmission goes on` :
       d.after === "home" ? ` · then ${home.name} takes it over` : ` · then ${who} ${keep} seeding it`;
     return el("div", { className: "card" },
       el("div", { className: "top" }, el("span", { className: "summary", style: "flex:1;word-break:break-word" }, d.name), el("span", { className: "tr-pct" }, pct)),
       percentBar({ name: d.name, status: d.paused ? 0 : 4 }, done, pct),
       el("div", { className: "cams" }, `${where}${then} · into ${homeRel(d.folder, add.browsing && add.browsing.home)}${d.paused ? " · paused" : ""}` +
-        (going && !d.paused ? ` · ${timeLeft(spreadLeft(d)) || "time left not known yet"}` : "")),
+        (going && !d.paused && !d.unsplit ? ` · ${timeLeft(spreadLeft(d)) || "time left not known yet"}` : "")),
       d.error ? el("div", { className: "warn-line" }, "⚠ " + d.error) : "",
-      ...(going ? d.parts.map((p) => partLine(home, p)) : []),
+      ...(going ? d.parts.map((p) => partLine(home, p, d.unsplit)) : []),
       el("div", { className: "buttons" }, buttons),
       // (its files, each priority sent to the computer downloading it; one the cluster's Transmission began has them on
       // its own card in the list below)

@@ -462,6 +462,11 @@ def main():
               added and added[0]["downloadDir"] == os.path.join(home, "Music", "new"), (a, shared[-1:], added))
         code, a = act(pi_port, "add", {"magnet": "magnet:?xt=urn:btih:abc", "folder": tmp})
         check("...but not outside your home", code != 200 and "home" in a.get("error", ""), a)
+        # (none chosen: Transmission's usual folder, as the page says; not the service's own folder, refused)
+        code, a = act(pi_port, "add", {"magnet": "magnet:?xt=urn:btih:usual"})
+        added = [t for t in (tr_ask(old, "torrent-get") or {}).get("torrents", []) if t["id"] >= 100]
+        check("...and with no folder chosen, into Transmission's usual one", code == 200 and a.get("ok") and len(added) == 2 and added[-1]["downloadDir"] is None,
+              (a, added))
 
         # A Windows PC in the cluster (the user, 2026-11-22: Transmission on this PC "when it's free"), its Linux for it
         # set up (simulated: here it starts the stand-in Transmission as a Pi does)

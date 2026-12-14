@@ -1399,7 +1399,9 @@ def act_add(node, args):
     if not is_home(node):
         return {"ok": False, "error": "Ask the device that keeps Transmission's files."}
     mem = node.memory("apps")
-    folder = os.path.normpath(str(args.get("folder") or "")) or None
+    # (none chosen: Transmission's usual folder. normpath("") is ".", which was taken for the service's own folder and
+    # refused: adding one without choosing a folder said "Choose a folder in your home", 2026-12-13)
+    folder = os.path.normpath(str(args["folder"])) if str(args.get("folder") or "").strip() else None
     top = top_of(folder) if folder else None
     if folder and not top:
         return {"ok": False, "error": "Choose a folder in your home on %s." % node.name}

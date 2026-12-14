@@ -25,7 +25,12 @@ stand-in pieces.py does a part by pieces the same way. Checked:
   file not downloaded left out on pi, which takes it over with the same priorities;
 - pausing and going on; a computer that's recording waits; a download removed (the copies deleted);
 - what's refused (the same torrent twice, a folder outside the home, a name pi already has, a piece out of turn);
-- pi itself chosen when its own network's the least busy (straight into its Transmission).
+- pi itself chosen when its own network's the least busy (straight into its Transmission);
+- a split stopped partway (the user, 2026-12-13: "you can't unsplit a torrent after you've selected to share it
+  between computers" -> "Copy first, then pi"), by pieces and by files: the computers stop downloading it and copy the
+  pieces they have into pi's Transmission's files, which checks them and downloads the rest; a magnet link still
+  getting its list of files, straight to pi's Transmission; and a part by pieces' time left (it said "under a minute"
+  all along).
 """
 
 import base64
@@ -220,7 +225,7 @@ def advance(s):
             continue
         if t["status"] != 4:
             continue
-        budget = int(RATE * dt)
+        budget = int((150000 if os.path.exists(os.path.join(swarm, "slow-" + h)) else RATE) * dt)
         prio = t.get("prio") or [0] * len(t["files"])
         for i in sorted(range(len(t["files"])), key=lambda i: (-prio[i], i)):
             rel, ln = t["files"][i]
@@ -393,8 +398,9 @@ def status(chosen):
     for k in got:
         bits[k >> 3] |= 0x80 >> (k & 7)
     have = len([k for k in chosen if k in got])
+    left = sum(min((k + 1) * pl, total) - k * pl for k in chosen if k not in got)
     json.dump({"have": have, "of": len(chosen), "done": bool(chosen) and have == len(chosen), "down": 500000, "up": 0, "peers": 2, "error": "",
-               "bits": base64.b64encode(bytes(bits)).decode()}, open(os.path.join(state, "status.json.new"), "w"))
+               "left": left, "bits": base64.b64encode(bytes(bits)).decode()}, open(os.path.join(state, "status.json.new"), "w"))
     os.replace(os.path.join(state, "status.json.new"), os.path.join(state, "status.json"))
 def put(lo, hi):
     pos = 0
@@ -408,8 +414,8 @@ def put(lo, hi):
             with open(path, "r+b" if os.path.exists(path) else "wb") as f:
                 f.seek(s - pos); f.write(data)
         pos += ln
-step = max(1, len(part) // 4)
 while not control().get("stop"):
+    step = 1 if os.path.exists(os.path.join(swarm, "slow-" + h)) else max(1, len(part) // 4)
     lv = levels()
     chosen = [k for k in part if lv.get(k, 4) > 0]
     if not control().get("paused"):
@@ -536,9 +542,50 @@ def wait_for(fn, seconds=60, every=0.5):
     return None
 
 
+def magnet_not_finished():
+    """(in this process, the module itself) A magnet link downloading on another computer, its list of files not come
+    yet: the home doesn't take it as all here (it did, each tick: finish failed on it, and Remove said "It's being
+    handed to pi just now", 2026-12-13)."""
+    sys.path.insert(0, os.path.join(HERE, "node", "modules"))
+    import downloads as D
+
+    class Mem(dict):
+        def save(self):
+            pass
+
+    class Node:
+        name, simulate, state_dir = "pi", True, "."
+        mem = Mem()
+
+        def memory(self, _):
+            return self.mem
+
+        def event(self, *a, **k):
+            pass
+
+    node, failed, began = Node(), [], []
+    e = {"id": "d0123456789", "hash": "c" * 40, "name": "Far Film", "magnet": "magnet:?xt=urn:btih:" + "c" * 40, "meta": False, "folder": HERE,
+         "after": "home", "where": "pie", "split": None, "state": "downloading", "error": None, "created": time.time(), "paused": False,
+         "parts": [{"device": "pie", "files": None, "state": "downloading", "copied": [0, 0], "copiedBytes": 0}]}
+    D.book(node)["list"].append(e)
+    hook, finish = threading.excepthook, D.finish
+    threading.excepthook = lambda a: failed.append("%s: %s" % (a.exc_type.__name__, a.exc_value))
+    D.finish = lambda *a: (began.append(1), finish(*a))
+    try:
+        for _ in range(3):
+            D.home_tick(node)
+            time.sleep(0.2)
+    finally:
+        threading.excepthook, D.finish = hook, finish
+        sys.path.pop(0)
+    check("A magnet link on another computer, its list of files not come yet: not taken as all here (nor its finishing failing each time)",
+          not began and not failed and e["state"] == "downloading", (began, failed, e["state"]))
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
+    magnet_not_finished()
     tmp = tempfile.mkdtemp(prefix="ht-downloads-test-")
     home = os.path.join(tmp, "home")
     gtk = os.path.join(home, ".config", "transmission")
@@ -555,6 +602,7 @@ def main():
     ports = {n: free_port() for n in ("pi", "pie", "rhubarb")}
     hts = {n: fake_ht() for n in ports}
     pi_tr, old = free_port(), free_port()
+    own_ports = {n: free_port() for n in ports}  # (each computer's own Transmission's, the same through a restart: 9094 on a real one)
     procs = {}
     logs = {}  # (each computer's output, read as it comes: unread, a full pipe stops a computer as it says something)
     nets = {"pi": 900000, "pie": 300000, "rhubarb": 5000}
@@ -565,7 +613,7 @@ def main():
                    HT_CLUSTER_JOBS_DIR=os.path.join(tmp, name + "-jobs"), HT_CLUSTER_HT_URL=hts[name][1], HT_CLUSTER_ROOT_HELPER=os.path.join(tmp, "fake-helper.py"),
                    HT_TEST_HELPER_LOG=log, HT_TEST_FAKE_TR=os.path.join(tmp, "fake-tr.py"), HT_TEST_SWARM=swarm, HT_CLUSTER_TR_PORT=str(pi_tr),
                    HT_CLUSTER_TR_CONFIG=config, HT_CLUSTER_TR_OLD_PORT=str(old), HT_CLUSTER_SIM_GTK=gtk, HT_CLUSTER_SIM_HOME=home,
-                   HT_CLUSTER_OWN_TR_PORT=str(free_port()), HT_CLUSTER_OWN_TR_CONFIG=os.path.join(tmp, name + "-own"),
+                   HT_CLUSTER_OWN_TR_PORT=str(own_ports[name]), HT_CLUSTER_OWN_TR_CONFIG=os.path.join(tmp, name + "-own"),
                    HT_CLUSTER_OWN_DOWNLOADS=os.path.join(tmp, name + "-downloads"), HT_CLUSTER_SIM_ROOM=str(100 * 10 ** 9),
                    HT_CLUSTER_SIM_NET=str(nets[name]), HT_CLUSTER_SIM_PIECES="1", HT_CLUSTER_SIM_PIECES_SCRIPT=os.path.join(tmp, "fake-pieces.py"),
                    HT_CLUSTER_SIM_FAST="1", PYTHONDONTWRITEBYTECODE="1", **extra)
@@ -810,6 +858,95 @@ def main():
         code10, a10 = dl(pi, "split", {"hash": "0" * 40})
         check("...the computers' parts deleted then; and refused: one pi has all of, one its Transmission hasn't got",
               bool(gone8) and code9 != 200 and "already" in a9.get("error", "") and code10 != 200 and "hasn't got" in a10.get("error", ""), (a9, a10))
+
+        # 9. A split stopped partway (the user, 2026-12-13: "you can't unsplit a torrent after you've selected to share it
+        # between computers" -> "Copy first, then pi"): by pieces; its parts' time left first (it said "under a minute"
+        # all along, as its computers said none)
+        events = lambda: [ev.get("text") or "" for ev in (ask(pi, "GET", "/api/node")[1] or {}).get("events", [])]
+        raw12, h12, files12 = make_torrent(swarm, "Unsplit Film.mkv", [(None, 6000000)], pl=65536)
+        slow12 = os.path.join(swarm, "slow-" + h12)
+        open(slow12, "w").close()
+        code, a = dl(pi, "add", {"torrent": b64(raw12), "folder": movies, "where": "freest", "split": "pieces", "after": "home"})
+        e12 = entry(a.get("id")) if code == 200 else {}
+        partway = wait_for(lambda: (lambda d: d if d and len(d["parts"]) == 3 and all(0.1 < p["pct"] < 0.6 for p in d["parts"]) else None)(entry(e12["id"])), 60, 0.2) if e12 else None
+        check("A part by pieces says the time it has left (a number of seconds, not none)",
+              bool(partway) and all(isinstance(p.get("eta"), (int, float)) and p["eta"] >= 0 for p in partway["parts"]), partway or entry(e12.get("id")))
+        code, a = dl(pi, "unsplit", {"id": e12.get("id")})
+        d12, t12 = entry(e12.get("id")) or {}, cluster_has(h12) or {}
+        check("Split by pieces, stopped partway: pi's Transmission has it, paused, while the computers copy what they have to it",
+              code == 200 and "isn't split any more" in a.get("message", "") and d12.get("unsplit") and t12.get("status") == 0, (a, d12, t12))
+
+        def ctl_paused(n, did):
+            try:
+                return json.load(open(os.path.join(tmp, n + "-downloads", did + ".p", ".pieces", "control.json"))).get("paused") is True
+            except (OSError, ValueError):
+                return False
+        stopped12 = wait_for(lambda: all(ctl_paused(n, e12["id"]) for n in ("pi", "rhubarb", "pie")), 20)
+        told12 = wait_for(lambda: (lambda d: d if d and all(p["state"] != "downloading" for p in d["parts"]) else None)(entry(e12["id"])), 30, 0.3)
+        if os.path.exists(slow12):
+            os.remove(slow12)  # (the rest at the usual pace, by pi's Transmission)
+        has12 = [t for t in events() if t.startswith("Unsplit Film.mkv: ") and "of its share to copy to pi" in t]
+        check("...the computers stop downloading it (each part paused), and each says which pieces it has: those of its share, to copy",
+              bool(stopped12) and bool(told12) and len(has12) == 3, (has12, told12, entry(e12["id"])))
+        most12 = [0]
+
+        def done12():
+            d = entry(e12["id"])
+            if d:
+                most12[0] = max(most12[0], d.get("copied") or 0)
+            return d is None and (cluster_has(h12) or {}).get("percentDone") == 1
+        fin12 = wait_for(done12, 120, 0.3)
+        check("...copied to pi one at a time, into its Transmission's file; then it checks it and downloads the rest: the file byte for byte",
+              bool(fin12) and most12[0] > 0 and same(os.path.join(movies, "Unsplit Film.mkv"), os.path.join(swarm, h12, "Unsplit Film.mkv")),
+              (most12, entry(e12["id"]), cluster_has(h12)))
+        gone12 = wait_for(lambda: not any(os.path.exists(os.path.join(tmp, n + "-downloads", e12["id"] + ".p")) for n in ("pi", "pie", "rhubarb")), 30)
+        check("...and the computers' parts deleted then", bool(gone12))
+
+        # ...by files (each computer's own Transmission, its files not all there: <name>.part), kept seeding there after
+        raw13, h13, files13 = make_torrent(swarm, "Unsplit Show", [("a.mkv", 2400000), ("b.mkv", 2000000), ("c.mkv", 1600000), ("c.srt", 30000)])
+        slow13 = os.path.join(swarm, "slow-" + h13)
+        open(slow13, "w").close()
+        code, a = dl(pi, "add", {"torrent": b64(raw13), "folder": shows, "where": "freest", "split": "files", "after": "keep"})
+        e13 = entry(a.get("id")) if code == 200 else {}
+        partway13 = wait_for(lambda: (lambda d: d if d and len(d["parts"]) == 3 and all(0.05 < p["pct"] < 0.8 for p in d["parts"]) else None)(entry(e13["id"])), 60, 0.2) if e13 else None
+        code, a = dl(pi, "unsplit", {"id": e13.get("id")})
+        devs13 = [p["device"] for p in (e13 or {}).get("parts", [])]
+        paused13 = wait_for(lambda: all((own_has(n, h13) or {}).get("status") == 0 for n in devs13), 20)
+        told13 = wait_for(lambda: (lambda d: d if d and all(p["state"] != "downloading" for p in d["parts"]) else None)(entry(e13["id"])), 30, 0.3)
+        if os.path.exists(slow13):
+            os.remove(slow13)
+        has13 = [t for t in events() if t.startswith("Unsplit Show: ") and "of its share to copy to pi" in t]
+        check("Split by files, stopped partway: the computers' own Transmissions stop it, and each says which pieces of its files it has",
+              bool(partway13) and code == 200 and bool(paused13) and bool(told13) and len(has13) == 3, (a, has13, entry(e13.get("id")), partway13))
+        most13 = [0]
+
+        def done13():
+            d = entry(e13["id"])
+            if d:
+                most13[0] = max(most13[0], d.get("copied") or 0)
+            return d is None and (cluster_has(h13) or {}).get("percentDone") == 1
+        fin13 = wait_for(done13, 120, 0.3)
+        check("...those copied to pi (from the files their Transmissions have only part of), then pi's Transmission downloads the rest: every file byte for byte",
+              bool(fin13) and most13[0] > 0 and all(same(os.path.join(shows, *r.split("/")), os.path.join(swarm, h13, *r.split("/"))) for r, _ in files13),
+              (most13, entry(e13["id"]), cluster_has(h13)))
+        dropped13 = wait_for(lambda: not any(own_has(n, h13) for n in devs13) and not any(os.path.exists(os.path.join(tmp, n + "-downloads", e13["id"])) for n in devs13), 30)
+        check("...and the computers' copies deleted (it isn't kept seeding there: pi has it)", bool(dropped13))
+
+        # ...a magnet link still getting its list of files: straight to pi's Transmission
+        raw14, h14, files14 = make_torrent(swarm, "Unsplit Album", [("01.flac", 300000), ("02.flac", 200000)])
+        held = os.path.join(swarm, h14 + ".torrent")
+        os.replace(held, held + ".held")  # (its list of files not to be had yet)
+        code, a = dl(pi, "add", {"magnet": "magnet:?xt=urn:btih:%s&dn=Unsplit+Album" % h14, "folder": music, "where": "freest", "split": "files", "after": "home"})
+        e14 = entry(a.get("id")) if code == 200 else {}
+        first14 = ((e14 or {}).get("parts") or [{}])[0].get("device")
+        on14 = wait_for(lambda: own_has(first14, h14), 20) if first14 else None
+        code2, a2 = dl(pi, "unsplit", {"id": e14.get("id")})
+        os.replace(held + ".held", held)
+        got14 = wait_for(lambda: entry(e14["id"]) is None and (cluster_has(h14) or {}).get("percentDone") == 1, 60) if e14 else None
+        gone14 = wait_for(lambda: not own_has(first14, h14), 30) if first14 else None
+        check("A magnet link split, still getting its list of files, stopped: straight to pi's Transmission (all of it), the computer's copy removed",
+              code == 200 and e14.get("state") == "metadata" and bool(on14) and code2 == 200 and bool(got14) and bool(gone14)
+              and all(same(os.path.join(music, *r.split("/")), os.path.join(swarm, h14, *r.split("/"))) for r, _ in files14), (a, a2, e14, cluster_has(h14)))
 
         # 5. Paused, going on, waiting while a computer records, removed
         raw5, h5, files5 = make_torrent(swarm, "Long One.mkv", [(None, 60000000)])

@@ -587,7 +587,43 @@ app.whenReady().then(async () => {
     await shot("6b-transmission-elsewhere");
     await js("[...document.querySelectorAll('#dlList button')].find((b) => b.textContent === 'Remove').click(); null");
     const farGone = await until(async () => (await js("document.getElementById('dlBox').hidden")) && ((await farBeat()).drop || []).some((d) => d.hash === "c".repeat(40) && d.deleteData), 30000);
-    check("Removed from its card: off the list, and that computer told to delete its copy", !!farGone, await js("document.getElementById('dlList').innerText"));
+    check("Removed from its card: off the list, and that computer told to delete its copy", !!farGone,
+      (await js("document.getElementById('dlList').innerText")) + " | " + (await js("document.getElementById('message').textContent")));
+    // A download split between computers as it was added, its split stopped (the user, 2026-12-13: "you can't unsplit a
+    // torrent after you've selected to share it between computers" -> "Copy first, then pi"): Stop splitting on its
+    // card; one still getting its list of files goes to this Pi's Transmission at once. (cluster/test_downloads.py
+    // checks one stopped partway: what the computers have copied here first, then the rest downloaded here.)
+    const nearBeat = () => ask(port, "POST", "/api/action", { module: "downloads", action: "beat", args: { worker: "nearby", ready: true, free: true, why: "",
+      room: 100e9, reserve: 4e9, net: 3000, pieces: false, torrents: [] } });
+    const bothBeat = async () => { await farBeat(); await nearBeat(); };
+    // (another computer chosen to download it on, split between those free: chosen here, not left from the check above)
+    const onFar = await until(async () => {
+      await bothBeat();
+      return js("['faraway', 'nearby'].every((n) => [...document.getElementById('trOn').options].some((o) => o.value === n && !o.disabled))"); // (both heard)
+    }, 30000);
+    await js("(() => { const s = document.getElementById('trOn'); s.value = 'faraway'; s.dispatchEvent(new Event('change')); })(); null");
+    await pickSplit("files");
+    const splitMagnet = "magnet:?xt=urn:btih:" + "d".repeat(40) + "&dn=Split+Film";
+    await js("document.getElementById('message').textContent = ''; null");
+    await js(`document.getElementById('trMagnet').value = ${JSON.stringify(splitMagnet)}; document.getElementById('trAdd').click(); null`);
+    const stopSplit = "[...document.querySelectorAll('#dlList button')].find((b) => b.textContent === 'Stop splitting')";
+    const splitCard = await until(async () => {
+      await bothBeat();
+      return js(`(() => { const t = document.getElementById('dlList').innerText; return /Split Film/.test(t) && !!${stopSplit} && t; })()`);
+    }, 30000);
+    check("A download split between computers as it was added: Stop splitting on its card", !!onFar && !!splitCard,
+      splitCard || [onFar, await js("document.getElementById('message').textContent")]);
+    await js("document.getElementById('message').textContent = ''; null");
+    if (splitCard) await js(`${stopSplit}.click(); null`);
+    const unsplitSaid = await until(async () => {
+      await bothBeat();
+      const added = (fakeState().added || []).some((t) => t.name === splitMagnet.slice(-12));
+      const gone = await js("document.getElementById('dlBox').hidden || !/Split Film/.test(document.getElementById('dlList').innerText)");
+      return added && gone && (await js("document.getElementById('message').textContent"));
+    }, 30000);
+    check("...still getting its list of files: given to this Pi's Transmission at once, and off the list", /isn't split any more/.test(unsplitSaid || ""),
+      unsplitSaid || [fakeState().added, await js("document.getElementById('message').textContent")]);
+    await pickSplit("");
     await js("(() => { const s = document.getElementById('trOn'); s.value = 'home'; s.dispatchEvent(new Event('change')); })(); null");
     // A torrent the cluster's Transmission has begun, split between computers by the pieces it's missing (the user,
     // 2026-11-28: "is there a way to set already downloading torrents to be split by pieces between computers?"): a
@@ -659,7 +695,10 @@ app.whenReady().then(async () => {
     const picked = await until(async () => /1 file from this phone/.test(await pjs("document.getElementById('chosen').textContent")));
     check("A file picked on the phone is chosen", !!picked, await pjs("document.getElementById('chosen').textContent"));
     await pclick("#newJob button", "Start the job");
-    const phoneDone = await until(async () => /From the phone[\s\S]*1 of 1 done/.test(await pjs("document.getElementById('jobList').innerText")), 90000);
+    // (its own card's line: the list is newest first, so "From the phone" then another job's "1 of 1 done" matched while
+    // it still ran, and its card's first button, pressed next, was Stop: "Stopping From the phone.", 2026-12-13)
+    const phoneCard = "[...document.querySelectorAll('#jobList .card')].find((c) => c.textContent.startsWith('From the phone'))";
+    const phoneDone = await until(() => pjs(`((c) => !!c && /1 of 1 done/.test(c.innerText))(${phoneCard})`), 90000);
     check("...sent to the Pi a piece at a time, and the job done", !!phoneDone, (await pjs("document.getElementById('jobList').innerText")) + " | " + (await pjs("document.getElementById('message').textContent")));
     await pjs("[...document.querySelectorAll('#jobList .card')].find((c) => c.textContent.startsWith('From the phone')).querySelector('button').click(); null");
     const zipped = await until(async () => /Saved From the phone.zip/.test(await pjs("document.getElementById('message').textContent")) && fs.existsSync(path.join(downloads, "From the phone.zip")), 30000);
@@ -879,7 +918,8 @@ app.whenReady().then(async () => {
       const bpicked = await until(async () => /1 file from this device/.test(await bjs("document.getElementById('chosen').textContent")));
       check("...a file picked in the browser is chosen", !!bpicked, await bjs("document.getElementById('chosen').textContent"));
       await bclick("#newJob button", "Start the job");
-      const bdone = await until(async () => /From a browser[\s\S]*1 of 1 done/.test(await bjs("document.getElementById('jobList').innerText")), 90000);
+      const bcard = "[...document.querySelectorAll('#jobList .card')].find((c) => c.textContent.startsWith('From a browser'))";
+      const bdone = await until(() => bjs(`((c) => !!c && /1 of 1 done/.test(c.innerText))(${bcard})`), 90000); // (its own card's, as the phone's)
       check("...sent to the Pi that keeps the job list, and the job done", !!bdone, (await bjs("document.getElementById('jobList').innerText")) + " | " + (await bjs("document.getElementById('message').textContent")));
       await bjs("[...document.querySelectorAll('#jobList .card')].find((c) => c.textContent.startsWith('From a browser')).querySelector('button').click(); null");
       const zipPath = path.join(browserSaved, "From a browser.zip");
