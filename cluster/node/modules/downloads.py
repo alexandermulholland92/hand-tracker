@@ -78,6 +78,9 @@ PLATFORMS = ("linux", "windows", "android", "ios")
 SETTINGS = [
     {"key": "battery", "title": "Download on battery", "default": False},
     {"key": "recording", "title": "Download while its cameras run", "default": False},
+    # (the user, 2026-12-14: "have a checkbox to allow downloads on low storage" -> a setting of each device's, and
+    # "Both": it keeps only 1 GB free, and in a split, one short of room takes a share that fills it to that)
+    {"key": "lowRoom", "title": "Allow downloads on low storage", "default": False},
 ]
 OWN_PORT = 9094
 OWN_PEER_PORT = 51415
@@ -91,8 +94,12 @@ PIECE_TRIES = 6
 PIECE_WAITS = (5, 10, 20, 30, 30)
 RESERVE_MIN = 4 << 30  # room left on a computer's disk beyond a download: 4 GB, or a tenth of the disk
 RESERVE_SHARE = 0.10  # (not on a phone: 4 GB there, the user's choice, 2026-11-25, as a tenth of a phone was most of its free room)
+LOW_RESERVE = 10 ** 9  # (a computer allowed downloads on low storage: 1 GB kept free)
 UNKNOWN_SIZE = 8 << 30  # (a magnet link's size before its file list comes: room for this much asked for)
-MAX_SPLIT = 4
+# (no limit to how many computers a download is split between: the user, 2026-12-14, "there shouldnt be a limit")
+HELP_LEFT_S = 120  # (a part with more than this left at its speed: one done with its own share takes over some of it)
+HELP_WATCH_S = 30  # (once its speed has been seen this long)
+HELPS = 1  # (what a computer says it can do: its part's pieces or files changed as it runs, its word saying which it's on)
 HOT_C = 80
 LOW_BATTERY = 30
 MIN_MEMORY = 300 << 20
@@ -130,6 +137,7 @@ _starts = {}  # (the home) (download id, its number of files) -> where each file
 _checking = {}  # (the home) downloads with pieces being checked just now: id -> how many checks
 _writing = {}  # (the home) downloads with a piece being written just now: id -> how many
 _finishing = set()  # (the home) downloads being joined or handed to pi just now
+_rates = {}  # (the home) (download id, part) -> [its speed while it downloads (bytes a second, smoothed), since when]
 _dev = {"home": None, "homeAt": 0, "beat": 0, "lastHad": 0.0, "starting": False, "error": None, "answer": None,
         "pieces": None, "piecesAt": 0, "sets": False}
 _copy = {"thread": None, "what": None, "error": None, "rate": 0, "stop": False}
@@ -398,10 +406,17 @@ def free(node):
 
 
 def room(node, path=None):
-    """(free bytes, bytes kept free beyond any download) on the disk path is on (its downloads folder)."""
+    """(free bytes, bytes kept free beyond any download) on the disk path is on (its downloads folder). 1 GB kept free
+    where downloads on low storage are allowed (its setting)."""
+    low = bool(node.setting("downloads", "lowRoom"))
     if node.simulate and os.environ.get("HT_CLUSTER_SIM_ROOM"):
         n = int(os.environ["HT_CLUSTER_SIM_ROOM"])
-        return n, RESERVE_MIN
+        try:  # (the checks: a computer's room changed as it runs)
+            with open(os.path.join(node.state_dir, "sim-room"), "r", encoding="utf-8") as f:
+                n = int(f.read().strip())
+        except (OSError, ValueError):
+            pass
+        return n, LOW_RESERVE if low else RESERVE_MIN
     p = path or downloads_dir(node)
     while p and not os.path.exists(p):
         up = os.path.dirname(p)
@@ -411,8 +426,8 @@ def room(node, path=None):
     try:
         u = shutil.disk_usage(p or "/")
     except OSError:
-        return 0, RESERVE_MIN
-    return u.free, RESERVE_MIN if PHONE else max(RESERVE_MIN, int(u.total * RESERVE_SHARE))
+        return 0, LOW_RESERVE if low else RESERVE_MIN
+    return u.free, LOW_RESERVE if low else RESERVE_MIN if PHONE else max(RESERVE_MIN, int(u.total * RESERVE_SHARE))
 
 
 def net_counters(node):
@@ -663,12 +678,13 @@ def wanted_ok(w, t):
 
 def report(t, w, done=None, bits=None):
     """Its torrent as the home hears it (done: how far each of its files has got, where the home asked; bits: which
-    pieces it has, where its split was stopped)."""
+    pieces it has, where its split was stopped). ver: the version of its files it was told, which its Transmission
+    downloads (wantedOk)."""
     out = {"hash": t["hashString"].lower(), "name": t.get("name"), "pct": t.get("percentDone") or 0, "status": t.get("status"),
            "down": t.get("rateDownload") or 0, "up": t.get("rateUpload") or 0, "eta": t.get("eta"), "size": t.get("sizeWhenDone") or 0,
            "left": t.get("leftUntilDone"), "peers": t.get("peersConnected"), "error": t.get("errorString") or "",
            "meta": t.get("metadataPercentComplete"), "upEver": t.get("uploadedEver") or 0, "downEver": t.get("downloadedEver") or 0,
-           "wantedOk": wanted_ok(w, t) if w else None}
+           "wantedOk": wanted_ok(w, t) if w else None, "ver": int((w or {}).get("ver") or 0)}
     if done is not None:
         out["fileDone"] = done
     if bits is not None:
@@ -719,6 +735,7 @@ def device_tick(node):
             pass
     words = {"worker": node.name, "ready": ready(node), "free": ok, "why": why, "room": have_room, "reserve": reserve, "net": busy,
              "mbit": mbit, "pieces": pieces_ready(node), "sets": piece_sets(node), "running": running, "error": _dev["error"],
+             "lowRoom": bool(node.setting("downloads", "lowRoom")), "helps": HELPS,
              "torrents": [report(t, wants.get(t["hashString"].lower()), done.get(t["hashString"].lower()), bits.get(t["hashString"].lower())) for t in torrents],
              "copying": {"what": _copy["what"], "rate": _copy["rate"], "error": _copy["error"]} if _copy["what"] or _copy["error"] else None}
     if not OLD_COPY:
@@ -1021,20 +1038,26 @@ def pieces_eta(st):
 
 
 def pieces_reports(node, wants):
+    """Its parts by pieces as the home hears them: how far, its bytes ("size": its pieces', "left": those it hasn't got;
+    left 0 only once it has them all), which list of pieces it's on ("ver": as its want.txt said), the pieces it has
+    and has part of ("bits", "busy")."""
     out = []
     for w in wants.values():
         if not w.get("pieces"):
             continue
         st = pieces_state(node, w["id"])
         if st:
+            left = st.get("left") if isinstance(st.get("left"), (int, float)) and st.get("left") > 0 else None
             out.append({"hash": w["hash"], "name": w.get("name"), "pct": st.get("have", 0) / float(max(1, st.get("of") or 1)), "status": 6 if st.get("done") else 4,
-                        "down": st.get("down") or 0, "up": st.get("up") or 0, "eta": pieces_eta(st), "size": 0, "left": 0 if st.get("done") else None,
-                        "peers": st.get("peers"), "error": st.get("error") or "", "meta": 1, "upEver": st.get("upEver") or 0,
-                        "downEver": st.get("downEver") or 0, "wantedOk": True, "pieces": True,
-                        "alive": bool(_procs.get(w["id"]) and _procs[w["id"]].poll() is None)})
+                        "down": st.get("down") or 0, "up": st.get("up") or 0, "eta": pieces_eta(st), "size": int(st.get("wantBytes") or 0),
+                        "left": 0 if st.get("done") else left, "peers": st.get("peers"), "error": st.get("error") or "", "meta": 1,
+                        "upEver": st.get("upEver") or 0, "downEver": st.get("downEver") or 0, "wantedOk": True, "pieces": True,
+                        "ver": int(st.get("ver") or 0), "alive": bool(_procs.get(w["id"]) and _procs[w["id"]].poll() is None)})
             # (which pieces it has, as a bitfield in base64, for how far each file has got: asked for while they're looked at)
             if (w.get("stats") or w.get("bits")) and isinstance(st.get("bits"), str):
                 out[-1]["bits"] = st["bits"]
+            if isinstance(st.get("busy"), list):
+                out[-1]["busy"] = [int(k) for k in st["busy"][:200] if isinstance(k, int)]
     return out
 
 
@@ -1083,7 +1106,13 @@ def pieces_reconcile(node, home, wants, ok):
         # (its pieces' priorities, where they aren't normal: "first end level" a line, read again by the part as it changes;
         # level 0, a piece only in files not downloaded, isn't fetched)
         put_text(os.path.join(ctl, "prio.txt"), "".join("%d %d %d\n" % (int(a), int(b), int(v)) for a, b, v in w.get("prio") or []))
-        if alive or not pieces_ready(node):
+        # (a list of pieces: those a torrent pi began is missing, or as pieces moved to or from another computer; else
+        # FIRST to END. Read again by the part as it changes, its version said back, 2026-12-14)
+        want = "".join("%d %d\n" % (int(a), int(b)) for a, b in w.get("want") or []) + ("ver %d\n" % int(w["ver"]) if w.get("ver") else "")
+        if alive:
+            put_text(os.path.join(ctl, "want.txt"), want)
+            continue
+        if not pieces_ready(node):
             continue
         tfile = os.path.join(ctl, "it.torrent")
         if w.get("meta"):
@@ -1091,8 +1120,7 @@ def pieces_reconcile(node, home, wants, ok):
                 f.write(base64.b64decode(w["meta"]))
         if not os.path.exists(tfile):
             continue  # (its file comes at the home's next word)
-        # (a list of pieces: those a torrent pi began is missing; else FIRST to END)
-        put_text(os.path.join(ctl, "want.txt"), "".join("%d %d\n" % (int(a), int(b)) for a, b in w.get("want") or []))
+        put_text(os.path.join(ctl, "want.txt"), want)
         lo, hi = w["pieces"]
         taken = {_ports.get(k) for k, q in _procs.items() if k != w["id"] and q.poll() is None}
         _ports[w["id"]] = next(port for port in range(PIECES_PORT, PIECES_PORT + 64) if port not in taken)
@@ -1175,7 +1203,7 @@ def meta_b64(node, did):
 LEVEL_PIECE = {"high": 7, "normal": 4, "low": 1, "skip": 0}  # (as libtorrent's piece priorities: 0 isn't downloaded)
 WATCH_S = 30  # (a download's files looked at lately: its computers say how far each file has got)
 _watch = {}  # (the home) download id -> when its files were last looked at
-_levels_cache = {}  # (the home) (download id, part, its priorities' version) -> that part's pieces' runs
+_levels_cache = {}  # (the home) (download id, part, its priorities' version, its pieces' version) -> that part's pieces' runs
 
 
 def levels_of(e):
@@ -1217,7 +1245,7 @@ def piece_levels(e, idx, p):
     lv = levels_of(e)
     if not lv or not e.get("files"):
         return []
-    key = (e["id"], idx, e.get("prioVer", 0))
+    key = (e["id"], idx, e.get("prioVer", 0), p.get("ver", 0))
     if key in _levels_cache:
         return _levels_cache[key]
     pads = set(e.get("pads") or [])
@@ -1377,7 +1405,7 @@ def count_of(m):
 def need_of(e, idx, p):
     """What a part copies: (its pieces, as a number; its ranges as spans of the torrent's bytes, [(from, to, file, its
     from in that file)] in order), kept while its priorities are as they were."""
-    key = (e["id"], idx, p.get("device"), e.get("prioVer", 0), p.get("ranges") is not None, len(e.get("files") or []))
+    key = (e["id"], idx, p.get("device"), e.get("prioVer", 0), p.get("ranges") is not None, len(e.get("files") or []), p.get("ver", 0))
     got = _needs.get(key)
     if got is None:
         pl, starts = e["pieceLength"], starts_of(e)
@@ -1420,6 +1448,21 @@ def got_of(e, p):
 
 def set_got(e, p, m):
     p["got"] = base64.b64encode(bits_of(m, e["pieces"])).decode()
+
+
+def regot(e, p, files):
+    """A part given more files as it runs (taken over from a slow one, or downloaded after all): the pieces of theirs
+    the home has of it so far had only its other files' bytes in them (a piece two files share), so they're copied again,
+    all of its share of each; else the new files' bytes in them never came (2026-12-14)."""
+    if not e.get("pieces") or not e.get("pieceLength") or not p.get("got"):
+        return
+    n, pl, starts, g = e["pieces"], e["pieceLength"], starts_of(e), got_of(e, p)
+    for i in files:
+        ln = e["files"][i][1]
+        if ln:
+            for k in range(starts[i] // pl, (starts[i] + ln - 1) // pl + 1):
+                g &= ~bit(k, n)
+    set_got(e, p, g)
 
 
 def ready_of(e, idx, p, now):
@@ -1717,54 +1760,118 @@ def home_takes(node, pieces=False, sets=False):
     return ""
 
 
-def home_room_for(node, share, whole):
-    """"" when the home has room for its share (in its own downloads folder) and all of the download (where it goes:
-    every part ends up there), on one disk or two, or why not."""
+def home_cap(node, whole):
+    """(the bytes the home can take as its share of a split, in its own downloads folder, with room for all of the
+    download too: where it goes, every part ends up there; on one disk or two, and why not where it can't take any)."""
     A = apps_mod(node)
     where = A.home_dir() if A else None
     have, reserve = room(node, where)
     if disk_of(downloads_dir(node)) == disk_of(where):
-        return "" if have >= share + whole + reserve else "%s of room" % gb(have)
+        cap = have - whole - reserve
+        return cap, "" if cap > 0 else "%s of room" % gb(have)
+    if have < whole + reserve:
+        return 0, "%s of room" % gb(have)
     b = _beats.get(node.name) or {}
-    if (b.get("room") or 0) < share + (b.get("reserve") or RESERVE_MIN):
-        return "%s of room" % gb(b.get("room") or 0)
-    return "" if have >= whole + reserve else "%s of room" % gb(have)
+    cap = (b.get("room") or 0) - (b.get("reserve") or RESERVE_MIN)
+    return cap, "" if cap > 0 else "%s of room" % gb(b.get("room") or 0)
 
 
-def split_between(node, size, whole, pieces=False, sets=False):
-    """The computers a download is split between: the freest networks first, MAX_SPLIT at most, each free with room for
-    its share of size (libtorrent on each for a split by pieces; that takes a list of pieces, for sets); the home among
-    them whenever it can take a share (the user, 2026-11-30: "when you split a download in transmission that pi is
-    included as an option" -> "Automatically": whenever it's free with room, so it's never left out for another; all
-    of the download ends up on it, so room for whole too). -> ([their names], {each left out: why})."""
+def shares_for(size, members):
+    """A download's size shared out between computers [(name, its room for it beyond what it keeps free, low)]: as much
+    each; one allowed downloads on low storage (low) that hasn't room for that much takes what it has room for (down to
+    the 1 GB it keeps free), and the others share the rest (the user, 2026-12-14: "Both"). One not allowed that hasn't
+    room for its share is left out, and the rest shared again. -> ({name: its share, bytes}, {name left out: why})."""
+    out, short = {}, {}
+    pick = list(members)
+    while pick:
+        rest, fixed, open_ = float(size), {}, list(pick)
+        while open_:
+            each = rest / len(open_)
+            low = [m for m in open_ if m[2] and m[1] < each]
+            if not low:
+                break
+            for m in low:
+                fixed[m[0]] = max(0, m[1])
+                rest -= fixed[m[0]]
+                open_.remove(m)
+        each = rest / len(open_) if open_ else 0
+        tight = [m for m in open_ if m[1] < each]
+        if not tight:
+            out = dict(fixed)
+            out.update({m[0]: each for m in open_})
+            if not open_ and rest > 0:  # (each allowed low storage, all of them full: it doesn't all fit)
+                out["?"] = rest
+            return out, short
+        for m in tight:
+            short[m[0]] = "%s of room for a %s share" % (gb(max(0, m[1])), sized(each))
+        pick = [m for m in pick if m not in tight]
+    return out, short
+
+
+def split_between(node, size, whole, pieces=False, sets=False, only=None):
+    """The computers a download is split between, as many as can (the user, 2026-12-14: "there shouldnt be a limit"):
+    the freest networks first, each free with room for its share of size (libtorrent on each for a split by pieces;
+    that takes a list of pieces, for sets); the home among them whenever it can take a share (the user, 2026-11-30:
+    "when you split a download in transmission that pi is included as an option" -> "Automatically": whenever it's free
+    with room, so it's never left out for another; all of the download ends up on it, so room for whole too). Only
+    those in only, where it says (the user's ticks, 2026-12-14). -> ([their names], {each left out: why}, {each one's
+    share: bytes; "?": what doesn't fit, where none has room for it}, {each one's room for it})."""
     usable, not_now = candidates(node, 0)
     reasons = {c[0]: c[1] for c in not_now if c[0] != node.name}
+    now = time.time()
+    for name, b in list(_beats.items()):  # (one not heard from lately: off, or its Downloads off)
+        if name != node.name and now - b["at"] >= FRESH_S:
+            reasons[name] = "not answering"
     pieces = pieces or sets
-    others = []
+    members = []
+    mine = home_takes(node, pieces, sets)
+    if not mine:
+        cap, mine = home_cap(node, whole)
+        if not mine:
+            members.append((node.name, cap, bool(node.setting("downloads", "lowRoom"))))
+    if mine:
+        reasons[node.name] = mine
     for c in usable:
         if c[0] == node.name:
             continue
         b = _beats.get(c[0]) or {}
+        cap = (b.get("room") or 0) - (b.get("reserve") or RESERVE_MIN)
         why = "no libtorrent" if pieces and not b.get("pieces") else \
-            "its libtorrent takes no list of pieces yet (its Cluster app needs an update)" if sets and not b.get("sets") else ""
+            "its libtorrent takes no list of pieces yet (its Cluster app needs an update)" if sets and not b.get("sets") else \
+            "%s of room" % gb(b.get("room") or 0) if cap <= 0 else ""
         if why:
             reasons[c[0]] = why
         else:
-            others.append(c)
-    mine = home_takes(node, pieces, sets)
-    if mine:
-        reasons[node.name] = mine
-    pick = (([] if mine else [(node.name, "", None, 0)]) + others)[:MAX_SPLIT]
-    while len(pick) >= 2:  # (each with room for its share)
-        share = size / len(pick)
-        short = {c[0]: home_room_for(node, share, whole) if c[0] == node.name else
-                 "" if c[3] >= share + ((_beats.get(c[0]) or {}).get("reserve") or RESERVE_MIN) else "%s of room" % gb(c[3]) for c in pick}
-        short = {n: why for n, why in short.items() if why}
-        if not short:
-            break
-        reasons.update(short)
-        pick = [c for c in pick if c[0] not in short]
-    return [c[0] for c in pick], reasons
+            members.append((c[0], cap, bool(b.get("lowRoom"))))
+    caps = {m[0]: m[1] for m in members}
+    if only is not None:
+        members = [m for m in members if m[0] in only]
+    shares, short = shares_for(size, members) if len(members) >= 2 else ({m[0]: float(size) for m in members}, {})
+    reasons.update(short)
+    return [m[0] for m in members if m[0] in shares], reasons, shares, caps
+
+
+def counts_for(n, names, shares, unit):
+    """n things (pieces, about unit bytes each) shared out as shares say -> {name: how many}: one with less than the
+    others (allowed low storage, short of room) as many as its share holds, rounded down; the rest as many to each of
+    the others."""
+    top = max(shares.get(x, 0) for x in names)
+    low = [x for x in names if shares.get(x, 0) < top - 1]
+    cnt, used = {}, 0
+    for x in low:
+        cnt[x] = max(0, min(n - used, int(shares.get(x, 0) // max(1, unit))))
+        used += cnt[x]
+    others = [x for x in names if x not in low]
+    rest = n - used
+    for j, x in enumerate(others):
+        cnt[x] = (j + 1) * rest // len(others) - j * rest // len(others)
+    return cnt
+
+
+def even(shares, names):
+    """Whether every one of names has as much (within a byte), as when none is short of room."""
+    v = [shares.get(n, 0) for n in names]
+    return not v or max(v) - min(v) <= 1
 
 
 def gb(n):
@@ -1777,6 +1884,13 @@ def sized(n):
 
 def new_id():
     return "d" + uuid.uuid4().hex[:10]
+
+
+def chosen(args):
+    """The computers ticked to split a download between (the user, 2026-12-14: "have it have a checkbox for each
+    computer that you want to download on"), or None: as many as can."""
+    c = args.get("computers")
+    return [str(n) for n in c if isinstance(n, str) and n] if isinstance(c, list) else None
 
 
 def act_add(node, args):
@@ -1830,11 +1944,16 @@ def act_add(node, args):
             return a
     if where in ("home", node.name):
         return A.act_add(node, args)
+    shares = caps = None
     if split:
-        names, _ = split_between(node, size, size, pieces=split == "pieces")
+        only = chosen(args)
+        names, reasons, shares, caps = split_between(node, size, size, pieces=split == "pieces", only=only)
+        if "?" in shares:
+            return {"ok": False, "error": "It doesn't fit: %s more room is needed on %s." % (sized(shares["?"]), ", ".join(names))}
         if len(names) < 2:
             why = "libtorrent on at least two computers" if split == "pieces" else "two computers free with room"
-            return {"ok": False, "error": "Splitting it needs %s; now: %s." % (why, ", ".join(names) or "none")}
+            left = "; ".join("%s: %s" % (n, reasons[n]) for n in (only or reasons) if n in reasons)
+            return {"ok": False, "error": "Splitting it needs %s; now: %s%s." % (why, ", ".join(names) or "none", " (%s)" % left if left else "")}
     elif where == "freest":
         names = [next(c[0] for c in usable if c[0] != node.name)] if any(c[0] != node.name for c in usable) else []
     else:
@@ -1862,7 +1981,7 @@ def act_add(node, args):
         e["parts"] = [{"device": names[0], "files": "none", "state": "downloading", "copied": [0, 0], "copiedBytes": 0}]
         e["splitOver"] = names
     elif split:
-        e["parts"] = split_parts(e, names, split)
+        e["parts"] = split_parts(e, names, split, shares, caps)
     else:
         e["parts"] = [{"device": names[0], "files": None, "state": "downloading", "copied": [0, 0], "copiedBytes": 0}]
     with _lock:
@@ -1875,26 +1994,40 @@ def act_add(node, args):
         node.name)}
 
 
-def split_parts(e, names, how):
-    """A download's parts, one a computer: its files (the biggest first, each to the one with the least so far), or
-    its pieces (as many to each)."""
+def split_parts(e, names, how, shares=None, caps=None):
+    """A download's parts, one a computer: its files (the biggest first, each to the one furthest short of its share
+    so far, with room for it), or its pieces (as many to each; as its share says, where they aren't all as much: one
+    allowed low storage takes what it has room for). shares: {name: bytes} (None: as much each); caps: {name: its
+    room for it}."""
     files = e["files"]
     pads = set(e.get("pads") or [])
     if how == "files":
         if len(files) - len(pads) < 2:
             how = "pieces"
         else:
+            real = [i for i in range(len(files)) if i not in pads]
+            total = float(sum(files[i][1] for i in real)) or 1.0
+            given = float(sum((shares or {}).get(n, 0) for n in names))
+            target = {n: (shares[n] * total / given if shares and given else total / len(names)) for n in names}
             load = {n: 0 for n in names}
             mine = {n: [] for n in names}
-            for i in sorted((i for i in range(len(files)) if i not in pads), key=lambda i: -files[i][1]):
-                n = min(names, key=lambda n: (load[n], names.index(n)))
+            for i in sorted(real, key=lambda i: -files[i][1]):
+                fits = [n for n in names if not caps or caps.get(n) is None or load[n] + files[i][1] <= caps[n]] or names
+                n = max(fits, key=lambda n: (target[n] - load[n], -names.index(n)))
                 mine[n].append(i)
                 load[n] += files[i][1]
             return [{"device": n, "files": sorted(mine[n]), "state": "downloading", "copied": [0, 0], "copiedBytes": 0} for n in names if mine[n]]
     total = e["pieces"]
-    step = -(-total // len(names))
-    return [{"device": n, "pieces": [k * step, min(total, (k + 1) * step)], "state": "downloading", "copied": [0, 0], "copiedBytes": 0}
-            for k, n in enumerate(names) if k * step < total]
+    if not shares or even(shares, names):
+        step = -(-total // len(names))
+        bounds = [min(total, k * step) for k in range(len(names))] + [total]
+    else:
+        cnt = counts_for(total, names, shares, e.get("pieceLength") or 1)
+        bounds = [0]
+        for n in names:
+            bounds.append(bounds[-1] + cnt[n])
+    return [{"device": n, "pieces": [bounds[k], bounds[k + 1]], "state": "downloading", "copied": [0, 0], "copiedBytes": 0}
+            for k, n in enumerate(names) if bounds[k] < bounds[k + 1]]
 
 
 def take_meta(node, mem, worker, h, b64):
@@ -1919,11 +2052,13 @@ def take_meta(node, mem, worker, h, b64):
         return
     if e["state"] == "metadata":
         how = e["split"]
-        names = [n for n in e.get("splitOver") or [] if fresh(n)] or [e["parts"][0]["device"]]
-        if how == "pieces":
-            names = [n for n in names if (_beats.get(n) or {}).get("pieces")] or [e["parts"][0]["device"]]
         first = e["parts"][0]["device"]
-        parts = split_parts(e, names if first in names else [first] + names, how)
+        # (its size known now: shared out again between those it was to be split between, as their room says)
+        names, _, shares, caps = split_between(node, e["size"], e["size"], pieces=how == "pieces", only=e.get("splitOver") or [first])
+        if first not in names or "?" in shares:
+            names = [first] + [n for n in names if n != first]
+            shares = caps = None
+        parts = split_parts(e, names, how, shares, caps)
         if how == "pieces" and first not in [p["device"] for p in parts]:
             parts = split_parts(e, [first], "files")
         if how == "pieces":  # (the first computer's Transmission had it for its file list: given up, pieces.py takes over)
@@ -1967,7 +2102,7 @@ def take_word(node, args):
     with _lock:
         mem = book(node)
         _beats[worker] = {"at": now, **{k: args.get(k) for k in ("ready", "free", "why", "room", "reserve", "net", "mbit", "pieces", "sets", "running", "error", "copying",
-                                                                 "copyV")}}
+                                                                 "copyV", "lowRoom", "helps")}}
         said = [r for r in args.get("torrents") or [] if isinstance(r, dict) and HASH.match(str(r.get("hash") or ""))]
         reps = {r["hash"]: r for r in said}
         has_tr = {r["hash"] for r in said if not r.get("pieces")}
@@ -2005,10 +2140,15 @@ def take_word(node, args):
                 e["named"] = True
                 changed = True
         for e in mem["list"]:
-            for p in e["parts"]:
+            for idx, p in enumerate(e["parts"]):
                 if p["device"] != worker or p["state"] != "downloading" or e["state"] != "downloading":
                     continue
                 r = reps.get(e["hash"])
+                # (its word about the pieces or files it has now: not those it had before some moved to or from another)
+                r = r if r and bool(r.get("pieces")) == bool(p.get("pieces")) and int(r.get("ver") or 0) == int(p.get("ver") or 0) else None
+                if r and not e.get("paused") and args.get("free"):  # (its speed, while it downloads, and since when: for which one's too slow)
+                    old, down = _rates.get((e["id"], idx)), float(r.get("down") or 0)
+                    _rates[(e["id"], idx)] = [down, now] if old is None else [old[0] * 0.8 + down * 0.2, old[1]]
                 if r and r.get("meta") == 1 and r.get("left") == 0 and r.get("wantedOk") and (r.get("size") or r.get("pieces")):
                     p["state"] = "downloaded"
                     changed = True
@@ -2059,6 +2199,10 @@ def wants_for(node, mem, worker, reps):
                 continue
             w = {"id": e["id"], "part": idx, "hash": e["hash"], "name": e["name"], "paused": bool(e.get("paused")),
                  "files": p.get("files"), "fileCount": len(e["files"]) if e.get("files") else None, "pieces": p.get("pieces"), "want": p.get("want")}
+            if p.get("ver"):  # (its pieces or files changed as it ran: which version, said back in its word)
+                w["ver"] = p["ver"]
+            if e.get("split") == "files" and p["state"] == "downloading" and any(q["state"] in ("downloaded", "copied") for q in e["parts"]):
+                w["stats"] = True  # (how far each of its files has got: which it hasn't begun, for another done with its own share)
             # (its files' priorities: by file for its own Transmission, by piece for a part by pieces; and how far each
             # file has got, asked for while its files are looked at in the app)
             if p.get("pieces"):
@@ -2097,7 +2241,7 @@ def grant(node, mem, now, asking=None):
         e = entry_of(mem, h[0])
         p = e["parts"][h[1]] if e and h[1] < len(e["parts"]) else None
         if not p or not p.get("batch") or e["state"] != "downloading" or now - _turn["beat"] > TURN_STALE_S \
-                or not (_beats.get(p["device"]) or {}).get("free"):
+                or not (_beats.get(p["device"]) or {}).get("free") or (e.get("paused") and not e.get("pauseCopy")):
             _turn.update(holder=None, told=None)
     waiting = []
     for e in mem["list"]:
@@ -2105,7 +2249,8 @@ def grant(node, mem, now, asking=None):
             continue
         for idx, p in enumerate(e["parts"]):
             changed |= settle(node, e, idx, p)
-            if _turn["holder"] or e.get("paused") or p["state"] not in ("downloading", "downloaded"):
+            # (a download paused: its copying too, unless it was paused to go on copying)
+            if _turn["holder"] or (e.get("paused") and not e.get("pauseCopy")) or p["state"] not in ("downloading", "downloaded"):
                 continue
             b = _beats.get(p["device"]) or {}
             if not (fresh(p["device"], now) and b.get("free")):
@@ -2270,7 +2415,7 @@ def home_tick(node):
     mem = book(node)
     now = time.time()
     with _lock:
-        if grant(node, mem, now):
+        if help_out(node, mem, now) | grant(node, mem, now):
             mem.save()
         ids = {e["id"] for e in mem["list"]}  # (what's kept of downloads gone)
         for key in [x for x in _seen if x[0] not in ids]:
@@ -2287,6 +2432,138 @@ def home_tick(node):
             _finishing.add(e["id"])
     for e in todo:
         threading.Thread(target=finish, args=(node, e), daemon=True).start()
+
+
+def can_help(name, now, pieces):
+    """Whether a computer can take part in one helping another: heard from lately, free, and able to have its part's
+    pieces or files changed as it runs (HELPS; a part by pieces, with libtorrent that takes a list of them)."""
+    b = _beats.get(name) or {}
+    return fresh(name, now) and bool(b.get("free")) and (b.get("helps") or 0) >= 1 and (not pieces or bool(b.get("sets")))
+
+
+def piece_bytes(e, k):
+    pl = e["pieceLength"]
+    return min(pl, e["size"] - k * pl)
+
+
+def help_out(node, mem, now):
+    """A computer done with its share of a split (downloaded or copied) takes over part of what one still downloading
+    has left, where that one has more than HELP_LEFT_S left at its speed: pieces it hasn't begun (a split by pieces) or
+    whole files it hasn't begun (by files), as much as makes them finish about together (what's left divided by their
+    speeds), so nothing is downloaded twice (the user, 2026-12-14: "allow computers to keep downloading the others
+    shares if it finishes and the others still are too slow" -> "Take over part of it", "Over 2 minutes left", "By
+    pieces and by files"). Each part's pieces or files have a version ("ver"), said back by its computer: a part is
+    downloaded only once its computer says so of its pieces or files as they are now. -> whether anything changed."""
+    changed = False
+    too_slow, watch = HELP_LEFT_S, HELP_WATCH_S
+    if node.simulate:  # (the checks: sooner, as STATE/sim-help says: "left watch")
+        try:
+            with open(os.path.join(node.state_dir, "sim-help"), "r", encoding="utf-8") as f:
+                too_slow, watch = (float(x) for x in f.read().split()[:2])
+        except (OSError, ValueError):
+            pass
+    for e in mem["list"]:
+        if e["state"] != "downloading" or e["id"] in _finishing or e.get("paused") or (e.get("tr") or {}).get("unsplit") \
+                or not e.get("files") or not e.get("pieces") or len(e["parts"]) < 2:
+            continue
+        pieces = e.get("split") == "pieces"
+        if not pieces and e.get("split") != "files":
+            continue
+        said = lambda p: (_reports.get(p["device"]) or {}).get(e["hash"])
+        same = lambda p, r: r and bool(r.get("pieces")) == bool(p.get("pieces")) and int(r.get("ver") or 0) == int(p.get("ver") or 0)
+        helpers = [(idx, p) for idx, p in enumerate(e["parts"]) if p["state"] in ("downloaded", "copied") and not p.get("ranges")
+                   and bool(p.get("pieces")) == pieces and can_help(p["device"], now, pieces)]
+        donors = []
+        for idx, p in enumerate(e["parts"]):
+            r = said(p)
+            if p["state"] != "downloading" or bool(p.get("pieces")) != pieces or not same(p, r) or not can_help(p["device"], now, pieces):
+                continue
+            left = r.get("left")
+            rate, since = _rates.get((e["id"], idx)) or (0, now)
+            if isinstance(left, (int, float)) and left > 0 and now - since >= watch and (rate <= 0 or left / rate > too_slow):
+                donors.append((left / rate if rate > 0 else float("inf"), idx, p, r, left, rate))
+        for _, didx, dp, r, left, rd in sorted(donors, key=lambda d: -d[0]):
+            if not helpers:
+                break
+            hidx, hp = helpers.pop(0)
+            b = _beats.get(hp["device"]) or {}
+            cap = (b.get("room") or 0) - (b.get("reserve") or RESERVE_MIN)
+            rh = (_rates.get((e["id"], hidx)) or [0])[0] or rd or 1.0
+            rd = rd or 1e-3
+            moved, size = (take_pieces if pieces else take_files)(e, dp, r, left, rd, rh, cap)
+            if not moved:
+                helpers.insert(0, (hidx, hp))
+                continue
+            if pieces:
+                mine = set(mask_pieces(runs_mask(part_pieces(e, dp), e["pieces"]), e["pieces"])) - set(moved)
+                theirs = set(mask_pieces(runs_mask(part_pieces(e, hp), e["pieces"]), e["pieces"])) | set(moved)
+                for p, ks in ((dp, mine), (hp, theirs)):
+                    ks = sorted(ks)
+                    p.update(want=to_runs(ks), pieces=[ks[0], ks[-1] + 1])
+            else:
+                dp["files"] = sorted(set(dp["files"]) - set(moved))
+                hp["files"] = sorted(set(hp["files"]) | set(moved))
+                regot(e, hp, moved)
+            for p in (dp, hp):
+                p["ver"] = int(p.get("ver") or 0) + 1
+            hp["state"] = "downloading"
+            took, gave = hp.setdefault("took", {}), dp.setdefault("gave", {})
+            took[dp["device"]] = int(took.get(dp["device"], 0) + size)
+            gave[hp["device"]] = int(gave.get(hp["device"], 0) + size)
+            _rates.pop((e["id"], hidx), None)
+            node.event("downloads", "%s: %s takes over %s of %s's share (%s; %s left there, at %s/s)." % (
+                e["name"], hp["device"], sized(size), dp["device"], "%d piece%s" % (len(moved), "" if len(moved) == 1 else "s") if pieces else
+                "%d file%s" % (len(moved), "" if len(moved) == 1 else "s"), sized(left), sized(rd)))
+            changed = True
+    return changed
+
+
+def take_pieces(e, p, r, left, rd, rh, cap):
+    """Pieces a helper takes over of a part by pieces that's too slow: those it hasn't got, hasn't begun (busy) and the
+    home hasn't, nor any not downloaded (Don't download), from the end of its list; as many bytes as its speed's share
+    of what's left, at most cap (the helper's room); never all (it keeps one at least). -> (pieces, bytes)."""
+    n = e["pieces"]
+    seen = _seen.get((e["id"], e["parts"].index(p)))
+    if not seen or seen[1] is None:
+        return [], 0
+    have = mask_of(seen[1], n)
+    busy = {int(k) for k in r.get("busy") or [] if isinstance(k, int)}
+    skip = {k for a, b, v in piece_levels(e, e["parts"].index(p), p) if v == 0 for k in range(a, b)}
+    gone = got_of(e, p)
+    mine = list(mask_pieces(runs_mask(part_pieces(e, p), n), n))
+    free = [k for k in mine if not has(have, k, n) and not has(gone, k, n) and k not in busy and k not in skip]
+    want = min(left * rh / (rh + rd), cap)
+    out, size = [], 0
+    for k in reversed(free):
+        if size >= want or len(out) >= len(mine) - 1:
+            break
+        s = piece_bytes(e, k)
+        if size + s > cap:
+            break
+        out.append(k)
+        size += s
+    return sorted(out), size
+
+
+def take_files(e, p, r, left, rd, rh, cap):
+    """Whole files a helper takes over of a part by files that's too slow: those it hasn't begun (none of them here
+    yet), nor any not downloaded, the biggest first where moving it makes the two finish sooner, at most cap (the
+    helper's room); never all (it keeps one at least). -> (files, bytes)."""
+    done = r.get("fileDone")
+    if not isinstance(done, list) or not isinstance(p.get("files"), list):
+        return [], 0
+    pads = set(e.get("pads") or []) | skipped(e)
+    free = sorted((i for i in p["files"] if i not in pads and i < len(done) and not done[i] and e["files"][i][1]), key=lambda i: -e["files"][i][1])
+    keep = len([i for i in p["files"] if i not in pads])
+    out, size = [], 0
+    for i in free:
+        s = e["files"][i][1]
+        if len(out) >= keep - 1 or size + s > cap:
+            continue
+        if max((left - size - s) / rd, (size + s) / rh) < max((left - size) / rd, size / rh):
+            out.append(i)
+            size += s
+    return sorted(out), size
 
 
 def finish(node, e):
@@ -2453,6 +2730,17 @@ def hand_back(node, mem, e):
     e["check"] = {"pct": t.get("percentDone"), "status": t.get("status"), "recheck": t.get("recheckProgress")}
     if got and (t.get("status") in (1, 2) or time.time() - (e.get("givenAt") or 0) < 3):
         return  # (still checking: looked at again at the next tick)
+    try:  # (its Transmission started again since it was told to check them: pi lost power, say. Its check was lost, and
+        # what it has is what it had before: told to check them again, 2026-12-14: one read 7% and its parts were deleted)
+        up = (A.ask_tr(node, "session-stats", {}, timeout=10).get("current-stats") or {}).get("secondsActive") if got else None
+    except (RuntimeError, OSError):
+        up = None
+    if isinstance(up, (int, float)) and time.time() - up > (e.get("givenAt") or 0) + 5:
+        with _lock:
+            e["given"] = False
+            mem.save()
+        node.event("downloads", "%s: %s's Transmission started again before it had checked them: checked again." % (e["name"], node.name))
+        return
     if got:  # (each file it has all of, by its own name: Transmission drops .part as it gets a file's last piece, not on a check)
         tfiles = t.get("files") or []
         listed = [i for i, name in enumerate(e["tr"]["names"]) if name is not None]
@@ -2628,6 +2916,7 @@ def act_file_priority(node, args):
         # (a file downloaded after all: a part that had all its others waits for it now)
         for i in again:
             for p in covering(e, i):
+                regot(e, p, [i])
                 if p["state"] == "downloaded":
                     p["state"] = "downloading"
         mem.save()
@@ -2645,6 +2934,26 @@ def act_file_priority(node, args):
 
 
 # ----- the app's buttons (on the home) -----
+def part_got(p, r, size):
+    """How much of a part its computer has downloaded (bytes): all of it once it's downloaded; else as its word says,
+    its bytes left of its pieces or files (else how far it is)."""
+    if p["state"] in ("downloaded", "copied"):
+        return size
+    rs, rl = r.get("size"), r.get("left")
+    if isinstance(rs, (int, float)) and rs > 0 and isinstance(rl, (int, float)) and 0 <= rl <= rs:
+        return int(size * (rs - rl) / float(rs))
+    return int(size * max(0.0, min(1.0, float(r.get("pct") or 0))))
+
+
+def wanted_bytes(e):
+    """A download's size, of the files it downloads (not those set to Don't download, nor padding files); None while
+    its list of files hasn't come."""
+    if not e.get("files"):
+        return None
+    leave = set(e.get("pads") or []) | skipped(e)
+    return sum(ln for i, (_, ln) in enumerate(e["files"]) if i not in leave)
+
+
 def act_list(node, args):
     if not is_home(node):
         return {"ok": False, "error": "Ask the device that keeps Transmission's files."}
@@ -2653,7 +2962,7 @@ def act_list(node, args):
         mem = book(node)
         out = []
         for e in mem["list"]:
-            parts, done, total = [], 0, 0
+            parts, done, total, got = [], 0, 0, 0
             for idx, p in enumerate(e["parts"]):
                 r = (_reports.get(p["device"]) or {}).get(e["hash"]) or {}
                 b = _beats.get(p["device"]) or {}
@@ -2663,45 +2972,110 @@ def act_list(node, args):
                 done += pct * size
                 if e.get("files") and p["state"] != "copied" and not size and not part_ranges(e, p):
                     pct = 1.0  # (nothing to download here: its files all not downloaded)
+                mine = part_got(p, r, size)
+                got += mine
                 turn = _turn["holder"] == [e["id"], idx] and bool(p.get("batch"))
                 parts.append({"device": p["device"], "state": p["state"], "pct": pct, "down": r.get("down") or 0, "up": r.get("up") or 0,
                               "empty": bool(e.get("files")) and not part_ranges(e, p),
-                              "peers": r.get("peers"), "eta": r.get("eta"), "error": r.get("error") or "", "size": size,
+                              "peers": r.get("peers"), "eta": r.get("eta"), "error": r.get("error") or "", "size": size, "got": mine,
                               "copied": size if p["state"] == "copied" else min(size, p.get("copiedBytes") or 0), "turn": turn, "wrong": p.get("wrong", 0),
                               "heard": bool(b) and now - b["at"] < FRESH_S, "free": b.get("free"), "why": b.get("why") or "",
                               "files": len(p["files"]) if isinstance(p.get("files"), list) else None, "pieces": p.get("pieces"),
                               "count": sum(hi - lo for lo, hi in p["want"]) if p.get("want") else None,
-                              "copyRate": (b.get("copying") or {}).get("rate") if turn else None})
+                              "copyRate": (b.get("copying") or {}).get("rate") if turn else None, "took": p.get("took"), "gave": p.get("gave")})
             frac = (done / total) if total else 0.0
             had = (e.get("tr") or {}).get("had")  # (a torrent the cluster's Transmission began: what it had, then its parts)
             unsplit = bool((e.get("tr") or {}).get("unsplit"))
             if unsplit:  # (a split stopped: how far what its computers have is copied)
                 frac = sum(p["copied"] for p in parts) / float(total) if total else 0.0
+            # (what all its computers have downloaded so far, of the files it downloads: the user, 2026-12-14, "show
+            # progress for total downloaded and the size of the torrent. Something like 57 megabytes out of 2 gigabytes")
+            tr = e.get("tr") or {}
+            want = tr.get("want") if tr.get("want") is not None else wanted_bytes(e)
+            if want is not None and tr.get("left") is not None:
+                got += max(0, want - tr["left"])  # (what its Transmission had when it was split)
             out.append({"id": e["id"], "hash": e["hash"], "name": e["name"], "state": e["state"], "error": e.get("error"), "after": e["after"],
-                        "split": e.get("split"), "folder": e["folder"], "paused": bool(e.get("paused")), "created": e["created"],
-                        "size": e.get("size"), "pct": had + (1 - had) * frac if had is not None else frac, "copied": sum(p["copied"] for p in parts),
+                        "split": e.get("split"), "folder": e["folder"], "paused": bool(e.get("paused")), "pauseCopy": bool(e.get("pauseCopy")),
+                        "created": e["created"], "size": e.get("size"), "pct": had + (1 - had) * frac if had is not None else frac,
+                        "copied": sum(p["copied"] for p in parts), "got": min(got, want) if want is not None else got, "want": want,
                         "parts": parts, "check": e.get("check"), "fromTr": bool(e.get("tr")), "had": had, "unsplit": unsplit})
         computers = [{"name": n, "ready": b.get("ready"), "free": b.get("free"), "why": b.get("why") or "", "room": b.get("room"),
-                      "reserve": b.get("reserve"), "net": b.get("net"), "pieces": b.get("pieces"), "sets": b.get("sets"), "heard": now - b["at"] < FRESH_S}
+                      "reserve": b.get("reserve"), "net": b.get("net"), "pieces": b.get("pieces"), "sets": b.get("sets"), "heard": now - b["at"] < FRESH_S,
+                      "lowRoom": bool(b.get("lowRoom")), "helps": b.get("helps") or 0}
                      for n, b in sorted(_beats.items()) if n != node.name]
         busy, _ = net_busy(node)
         have, reserve = room(node, apps_mod(node).home_dir())
         mine = _beats.get(node.name) or {}  # (its own share of a split's side: as another computer's word)
         computers.append({"name": node.name, "home": True, "ready": True, "free": True, "why": "", "room": have, "reserve": reserve, "net": busy, "heard": True,
+                          "lowRoom": bool(node.setting("downloads", "lowRoom")), "helps": HELPS,
                           "share": {"ready": mine.get("ready"), "free": mine.get("free"), "why": mine.get("why") or "", "pieces": mine.get("pieces"),
                                     "sets": mine.get("sets"), "heard": bool(mine) and now - mine["at"] < FRESH_S}})
     return {"ok": True, "downloads": out, "computers": computers}
 
 
+def act_split_plan(node, args):
+    """Who a download would be split between, for the app's checkboxes (the user, 2026-12-14: "have it have a checkbox
+    for each computer that you want to download on" -> on 'Split between computers' and on Add a download): each
+    computer, the home too; whether it can take a share, and why not (busy, not answering, no libtorrent, no room);
+    each one ticked (computers; none said: every one that can), its share as they're ticked, or why it's left out
+    (short of room for its share, not allowed downloads on low storage). Of a torrent the cluster's Transmission has
+    (hash: what it's missing), a torrent file (torrent, base64) or a magnet link (its size not known yet), split by how
+    ("files" or "pieces")."""
+    if not is_home(node):
+        return {"ok": False, "error": "Ask the device that keeps Transmission's files."}
+    how = args.get("how") if args.get("how") in ("files", "pieces") else "pieces"
+    sets, size, known = False, UNKNOWN_SIZE, False
+    try:
+        if HASH.match(str(args.get("hash") or "")):
+            got = apps_mod(node).ask_tr(node, "torrent-get", {"ids": [str(args["hash"])], "fields": ["hashString", "leftUntilDone"]}, timeout=15).get("torrents") or []
+            if not got:
+                return {"ok": False, "error": "The cluster's Transmission hasn't got that torrent."}
+            size, known, sets, how = int(got[0].get("leftUntilDone") or 0), True, True, "pieces"
+        elif args.get("torrent"):
+            meta = parse_meta(base64.b64decode(str(args["torrent"])))
+            size, known = meta["size"], True
+        elif args.get("magnet") and not str(args["magnet"]).startswith("magnet:"):
+            return {"ok": False, "error": "A torrent, a magnet link or a .torrent file?"}
+        # (none given yet, as on Add a download before one's chosen: as a magnet link, which computers can take a share)
+    except (ValueError, TypeError) as ex:
+        return {"ok": False, "error": str(ex)}
+    except (RuntimeError, OSError) as ex:
+        return {"ok": False, "error": "The cluster's Transmission: %s" % ex}
+    only = chosen(args)
+    with _lock:
+        names, reasons, shares, caps = split_between(node, size, size, pieces=how == "pieces", sets=sets, only=only)
+        everyone = [node.name] + sorted(n for n in _beats if n != node.name)
+        out = []
+        for n in everyone:
+            b = _beats.get(n) or {}
+            low = bool(node.setting("downloads", "lowRoom")) if n == node.name else bool(b.get("lowRoom"))
+            can = n in caps
+            ticked = can and (only is None or n in only)
+            out.append({"name": n, "home": n == node.name, "can": can, "ticked": ticked, "why": "" if can else reasons.get(n, "not answering"),
+                        "share": int(shares[n]) if n in shares else None, "out": reasons.get(n, "") if ticked and n not in names else "",
+                        "low": low, "room": int(caps[n]) if can else None})
+    return {"ok": True, "computers": out, "size": size if known else None, "short": int(shares["?"]) if "?" in shares else 0, "how": how,
+            "enough": len(names) >= 2 and "?" not in shares}
+
+
 def act_pause(node, args):
+    """A download paused, or going on. Paused, its computers stop downloading it, and stop copying it to the home too
+    unless copy says to go on with that (the user, 2026-12-14: "when you hit pause have an option to keep copying from
+    the split computers" -> "All of them": any download on other computers, split or not)."""
     with _lock:
         mem = book(node)
         e = entry_of(mem, str(args.get("id") or ""))
         if not e:
             return {"ok": False, "error": "No such download."}
         e["paused"] = bool(args.get("paused"))
+        e["pauseCopy"] = bool(e["paused"] and args.get("copy"))
+        h = _turn["holder"]
+        if e["paused"] and not e["pauseCopy"] and h and h[0] == e["id"]:  # (its turn to copy ends at its next piece)
+            _turn.update(holder=None, told=None)
         mem.save()
-    return {"ok": True, "message": "%s %s." % (e["name"], "paused" if e["paused"] else "going on")}
+    return {"ok": True, "message": "%s %s." % (e["name"], "going on" if not e["paused"] else
+                                               "paused; what its computers have finished is still copied to %s" % node.name if e["pauseCopy"] else
+                                               "paused, its copying too")}
 
 
 def act_after(node, args):
@@ -2741,7 +3115,9 @@ def act_remove(node, args):
             _turn.update(holder=None, told=None)
         mem.save()
     until = time.time() + 30
-    while _writing.get(e["id"]) and time.time() < until:  # (a piece being written into its files just now: done first)
+    # (a piece being written into its files just now, or read back to be checked: done first. A file still open there
+    # can't be deleted on Windows, and what was copied of it stayed, 2026-12-14)
+    while (_writing.get(e["id"]) or _checking.get(e["id"])) and time.time() < until:
         time.sleep(0.05)
     try:
         os.remove(meta_path(node, e["id"]))
@@ -2824,14 +3200,24 @@ def act_unsplit(node, args):
         e = entry_of(mem, did)
         if not e:
             return {"ok": False, "error": "No such download."}
-        if e.get("tr"):
-            return {"ok": False, "error": "It's going to %s's Transmission already." % node.name}
         if e["state"] not in ("downloading", "metadata"):
             return {"ok": False, "error": "It isn't downloading on the computers now."}
         if e["id"] in _finishing:
             return {"ok": False, "error": "It's being handed to %s just now: try again in a moment." % node.name}
+        who = ", ".join(sorted({p["device"] for p in e["parts"]}))
+        if e.get("tr"):
+            # (a torrent its Transmission began, split: it has it, paused. The computers stop downloading it and copy the
+            # pieces they have into its files, one at a time; then it checks them and downloads the rest (the user,
+            # 2026-12-14: "when you hit stop splitting, don't delete what's there, just have it finish copying" ->
+            # "Copy them, then pi goes on"). Their parts are deleted once copied)
+            if e["tr"].get("unsplit"):
+                return {"ok": False, "error": "Its split is stopped already: what its computers have is being copied to %s." % node.name}
+            e["tr"]["unsplit"] = time.time()
+            mem.save()
+            node.event("downloads", "%s: no longer split; %s stop downloading it and copy what they have to %s." % (e["name"], who, node.name))
+            return {"ok": True, "message": "%s isn't split any more: %s stop downloading it and copy the pieces they have to %s, one at a time; then "
+                                           "%s's Transmission checks them and downloads the rest." % (e["name"], who, node.name, node.name)}
         state, magnet, folder, h = e["state"], e.get("magnet"), e["folder"], e["hash"]
-    who = ", ".join(sorted({p["device"] for p in e["parts"]}))
     try:
         top = A.top_of(folder)  # (the folder shared with the computer the cluster's Transmission runs on, as take_over does)
         amem = node.memory("apps")
@@ -2936,9 +3322,12 @@ def act_split(node, args):
     # The computers: free, with room for their share, and libtorrent that takes a list of pieces (the home too, its
     # share put in place in its files here, as theirs are copied into them)
     left = int(t.get("leftUntilDone") or 0)
-    able, reasons = split_between(node, left, left, sets=True)
+    only = chosen(args)
+    able, reasons, shares, _ = split_between(node, left, left, sets=True, only=only)
+    if "?" in shares:
+        return {"ok": False, "error": "It doesn't fit: %s more room is needed on %s." % (sized(shares["?"]), ", ".join(able))}
     if len(able) < 2:
-        said = sorted(["%s: ready" % n for n in able] + ["%s: %s" % (n, r) for n, r in reasons.items()])
+        said = sorted(["%s: ready" % n for n in able] + ["%s: %s" % (n, r) for n, r in reasons.items() if only is None or n in only])
         return {"ok": False, "error": "Splitting it needs two computers free with libtorrent that takes a list of pieces; %s." % (
             "; ".join(said) if said else "no other computer is answering")}
     # Paused, so its pieces stay as they are, and they're read again
@@ -2970,9 +3359,11 @@ def act_split(node, args):
         if was_running:
             A.ask_tr(node, "torrent-start", {"ids": [h]})
         return {"ok": False, "error": "%s has every piece of the files it wants already." % node.name}
-    parts = []
-    for j, name in enumerate(able):
-        mine = missing[j * len(missing) // len(able):(j + 1) * len(missing) // len(able)]
+    parts, at = [], 0
+    cnt = counts_for(len(missing), able, shares, pl)  # (as many to each; one allowed low storage short of room, what fits)
+    for name in able:
+        mine = missing[at:at + cnt[name]]
+        at += cnt[name]
         if mine:
             parts.append({"device": name, "pieces": [mine[0], mine[-1] + 1], "want": to_runs(mine), "state": "downloading", "copied": [0, 0],
                           "copiedBytes": 0})
@@ -2985,7 +3376,8 @@ def act_split(node, args):
          "after": "home", "where": "split", "split": "pieces", "state": "downloading", "error": None, "created": time.time(), "paused": False,
          "parts": parts, "files": meta["files"], "pieceLength": pl, "pieces": n, "size": meta["size"], "pads": meta["pads"],
          "tr": {"names": names, "incomplete": inc, "suffix": session.get("rename-partial-files") is not False, "wasRunning": was_running,
-                "had": float(now.get("percentDone") or 0), "missing": len(missing)}}
+                "had": float(now.get("percentDone") or 0), "missing": len(missing), "left": left,
+                "want": sum(ln for i, (_, ln) in enumerate(meta["files"]) if wanted[i] and i not in pads)}}
     with _lock:
         mem["list"].append(e)
         mem.save()
@@ -3038,6 +3430,7 @@ ACTIONS = {
     "after": {"run": act_after, "hidden": True},
     "remove": {"run": act_remove, "hidden": True},
     "split": {"run": act_split, "hidden": True},
+    "splitPlan": {"run": act_split_plan, "hidden": True},
     "unsplit": {"run": act_unsplit, "hidden": True},
     "files": {"run": act_files, "hidden": True},
     "filePriority": {"run": act_file_priority, "hidden": True},

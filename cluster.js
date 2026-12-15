@@ -1403,13 +1403,13 @@
       const splitting = key && spread.list.find((d) => d.fromTr && d.hash === key);
       if (splitting) Object.assign(b, { disabled: true, title: splitting.unsplit ? "What its computers have is copied here first (Downloads on other computers, above)" :
         "Split between computers just now (Downloads on other computers, above)" });
-      const split = key && !splitting && hasDownloads(home) && spread.has && (t.percentDone || 0) < 1 && t.metadataPercentComplete !== 0 ? splitButton(home, t, key) : null;
+      const split = key && !splitting && hasDownloads(home) && spread.has && (t.percentDone || 0) < 1 && t.metadataPercentComplete !== 0 ? splitBox(home, t, key) : null;
       return el("div", { className: "card" }, el("div", { className: "top" }, el("span", { className: "summary", style: "flex:1;word-break:break-word" }, t.name), el("span", { className: "tr-pct" }, pct), b),
         percentBar(t, done, pct),
         el("div", { className: "cams" }, bits.filter(Boolean).join(" · ")), t.errorString ? el("div", { className: "warn-line" }, "⚠ " + t.errorString) : "",
         splitting ? el("div", { className: "cams" }, splitting.unsplit ? `No longer split: what ${[...new Set(splitting.parts.map((p) => p.device))].join(", ")} have is copied here first; then its Transmission downloads the rest` :
           `Split between ${[...new Set(splitting.parts.map((p) => p.device))].join(", ")} just now: ${home.name}'s Transmission goes on once their pieces are here`) : "",
-        split ? el("div", { className: "buttons" }, split) : "",
+        split || "",
         key ? trafficBox(home, t, key, waiting) : el("div", { className: "cams" }, `↓ ${rate(t.rateDownload)}  ↑ ${rate(t.rateUpload)}`),
         key ? files(key) : "");
     }));
@@ -1420,6 +1420,12 @@
     // (drop-downs of torrents gone are forgotten; open ones' graphs and files read again when due)
     const keys = new Set(list.map((t) => (t.hashString || "").toLowerCase()));
     for (const k of [...trOpen.keys()]) if (!keys.has(k) && torrents.list.length) trOpen.delete(k);
+    for (const k of [...splitOpen]) {
+      if (!keys.has(k) && torrents.list.length) {
+        splitOpen.delete(k);
+        picks.delete("tr:" + k);
+      }
+    }
     for (const k of trOpen.keys()) loadTraffic(home, k);
     const dls = new Set(spread.list.map((d) => "dl:" + d.id));
     for (const k of [...fileOpen]) {
@@ -1479,6 +1485,78 @@
     return `${freeBytes(c)} free · ${netWords(c)}${c.pieces ? "" : " · no libtorrent"}`;
   }
 
+  // ---------- Which computers a split goes to (the user, 2026-12-14: "have it have a checkbox for each computer that
+  // you want to download on" -> "Both places": on 'Split between computers' and on Add a download): every computer,
+  // the home too, each free one ticked at first; one that can't take a share now greyed out, with why (busy, not
+  // answering, no libtorrent, short of room); each ticked one's share, or why it's left out, as the home works it out
+  // (its splitPlan, asked again as the ticks change). Kept by what it's for ("add", or "tr:<hash>"), as the list is
+  // drawn again every few seconds.
+  const picks = new Map();
+  function pickOf(key) {
+    if (!picks.has(key)) picks.set(key, { plan: null, ticked: null, sig: "", at: 0, busy: false, error: null });
+    return picks.get(key);
+  }
+  // (the names ticked, to send; none where none's been unticked: as many as can, when it's split)
+  const pickedNames = (pk) => (pk.ticked && pk.plan ? pk.plan.computers.filter((c) => c.can && pk.ticked.has(c.name)).map((c) => c.name) : undefined);
+
+  async function loadPlan(home, key, args, sig) {
+    const pk = pickOf(key);
+    const want = `${sig}|${pk.ticked ? [...pk.ticked].sort().join(",") : "*"}`;
+    if (pk.busy || (pk.sig === want && Date.now() - pk.at < 8000)) return;
+    pk.busy = true;
+    const a = await api.action({ target: home.target, module: "downloads", action: "splitPlan",
+      args: { ...args, ...(pk.ticked ? { computers: [...pk.ticked] } : {}) } }).catch((e) => ({ error: e.message }));
+    Object.assign(pk, { busy: false, at: Date.now(), sig: want, plan: a.ok ? a : pk.plan, error: a.ok ? null : a.error || "No answer." });
+    if (picks.get(key) === pk && tab === "transmission") renderTransmission();
+  }
+
+  function pickList(home, key, args, sig) {
+    const pk = pickOf(key);
+    loadPlan(home, key, args, sig);
+    const plan = pk.plan;
+    if (!plan) return el("div", { className: "split-pick" }, el("div", { className: "hint" }, pk.error ? "⚠ " + pk.error : "Asking which computers can take a share…"));
+    const known = plan.size != null; // (a magnet link's size isn't known till its list of files comes: no shares yet)
+    const on = (c) => c.can && (!pk.ticked || pk.ticked.has(c.name));
+    const rows = plan.computers.map((c) => {
+      const box = el("input", { type: "checkbox", checked: on(c), disabled: !c.can });
+      box.dataset.fkey = `pick:${key}:${c.name}`;
+      box.onchange = () => {
+        const now = new Set(pk.ticked || plan.computers.filter((x) => x.can).map((x) => x.name));
+        if (box.checked) now.add(c.name);
+        else now.delete(c.name);
+        pk.ticked = now;
+        renderTransmission();
+      };
+      const fills = c.low && c.room != null && c.share != null && c.share >= c.room - 1;
+      const said = !c.can ? c.why : !on(c) || !known ? "" : c.out ? `left out: ${c.out}` :
+        c.share != null ? `${bytes(c.share)}${fills ? " (all it has room for, keeping 1 GB free: downloads on low storage allowed)" : ""}` : "";
+      return el("label", { className: c.can ? "" : "off" }, box, el("span", {}, c.name), said ? el("span", { className: "why" }, said) : "");
+    });
+    const ticked = plan.computers.filter(on);
+    const note = pk.error ? `⚠ ${pk.error}` : plan.enough ? (known ? `${bytes(plan.size)} shared out between ${plan.computers.filter((c) => on(c) && !c.out).length} computers.` :
+      "Shared out between those ticked once its list of files comes.") :
+      ticked.length < 2 ? "Tick two computers at least." : plan.short > 0 ? `It doesn't fit: ${bytes(plan.short)} more room is needed.` :
+        "Fewer than two of those ticked have room for a share.";
+    return el("div", { className: "split-pick" }, ...rows, el("div", { className: "hint" }, note));
+  }
+
+  // (Add a download's: drawn again only when it changes, so a tick isn't lost to a redraw)
+  function renderAddPick(home, split) {
+    const box = $("trPick");
+    box.hidden = !split;
+    if (!split) return;
+    const magnet = $("trMagnet").value.trim();
+    const args = { how: split, ...(add.file ? { torrent: add.file.data } : magnet.startsWith("magnet:") ? { magnet } : {}) };
+    const list = pickList(home, "add", args, `${split}|${add.file ? `${add.file.name}:${add.file.data.length}` : magnet}`);
+    const drawn = list.textContent + "|" + [...list.querySelectorAll("input")].map((i) => `${i.checked ? 1 : 0}${i.disabled ? 1 : 0}`).join("");
+    if (box.dataset.drawn === drawn) return;
+    box.dataset.drawn = drawn;
+    const was = document.activeElement && box.contains(document.activeElement) ? document.activeElement.dataset.fkey : null;
+    box.replaceChildren(list);
+    const back = was && [...box.querySelectorAll("[data-fkey]")].find((e) => e.dataset.fkey === was);
+    if (back) back.focus({ preventScroll: true });
+  }
+
   // "Download it on": the home, the computer with the most free network, or a computer by name (its room and how
   // busy its network is beside it); split and hand-over choices only for another computer.
   function renderAddOn(home) {
@@ -1507,6 +1585,7 @@
     $("trOnNote").textContent = !hasDownloads(home) ? `Other computers can download too once ${home.name}'s service is updated.` :
       split ? `Shared out between the computers free with room for a share, ${home.name} too${split === "pieces" ? "; each needs libtorrent (Get libtorrent, under its Downloads on the Devices tab)" : ""}.` :
       on.value === "freest" ? `The least busy network right now, among the computers free with room for it: ${home.name} too, and ${home.name} first if it's about as free (nothing to copy then).` : "";
+    renderAddPick(home, spread.has && split);
   }
   $("trOn").onchange = () => {
     setDlPrefs({ where: $("trOn").value });
@@ -1516,6 +1595,10 @@
     setDlPrefs({ split: $("trSplit").value });
     renderTransmission();
   };
+  $("trMagnet").addEventListener("input", () => {
+    const home = trHome();
+    if (home && !$("trPick").hidden) renderAddPick(home, $("trSplit").value);
+  });
   for (const r of document.querySelectorAll('input[name="trAfter"]')) r.onchange = () => setDlPrefs({ after: r.value });
 
   const pct1 = (x) => `${(Math.floor((x || 0) * 1000 + 1e-6) / 10).toFixed(1)}%`;
@@ -1531,7 +1614,9 @@
       const left = timeLeft(partLeft(p));
       const there = p.copied > 0 && p.size ? ` · ${pct1(p.copied / p.size)} ${mine ? "in place" : `on ${home.name}`}` : "";
       const now = p.turn ? ` · ${mine ? "putting what it has in place" : `copying what it has to ${home.name}`}${p.copyRate ? ` (${rate(p.copyRate)})` : ""}` : "";
-      words = `${pct1(p.pct)}${left ? ` · ${left}` : ""} · ↓ ${rate(p.down)} ↑ ${rate(p.up)}${peers}${there}${now}${p.free === false ? ` (waiting: ${p.why || "busy"})` : ""}`;
+      // (how much of its share it has, of its share: the user, 2026-12-14, "Card + each computer")
+      const amount = p.size > 0 ? `${bytes(p.got || 0)} of ${bytes(p.size)} (${pct1(p.pct)})` : pct1(p.pct);
+      words = `${amount}${left ? ` · ${left}` : ""} · ↓ ${rate(p.down)} ↑ ${rate(p.up)}${peers}${there}${now}${p.free === false ? ` (waiting: ${p.why || "busy"})` : ""}`;
     } else if (p.state === "copied") words = mine ? "in place" : `copied to ${home.name}`;
     else if (p.turn) {
       const left = p.copyRate > 0 && p.size ? timeLeft((p.size - p.copied) / p.copyRate) : "";
@@ -1541,7 +1626,10 @@
     }
     const what = p.files != null ? ` (${p.files} file${p.files === 1 ? "" : "s"})` : p.count != null ? ` (${p.count} piece${p.count === 1 ? "" : "s"})` :
       p.pieces ? ` (pieces ${p.pieces[0] + 1} to ${p.pieces[1]})` : "";
-    return el("div", { className: "cams" }, `${p.device}${what}: ${words}${p.error ? " · ⚠ " + p.error : ""}`);
+    // (one done with its own share takes over part of a slow one's: the user, 2026-12-14, "Take over part of it")
+    const helped = [...Object.entries(p.took || {}).map(([n, b]) => `took over ${bytes(b)} of ${n}'s share`),
+      ...Object.entries(p.gave || {}).map(([n, b]) => `${n} took over ${bytes(b)} of it`)];
+    return el("div", { className: "cams" }, `${p.device}${what}: ${words}${helped.length ? " · " + helped.join(", ") : ""}${p.error ? " · ⚠ " + p.error : ""}`);
   }
 
   function spreadCard(home, d) {
@@ -1557,7 +1645,21 @@
     };
     const buttons = [];
     const going = d.state === "downloading" || d.state === "metadata";
-    if (going) buttons.push(el("button", { textContent: d.paused ? "Resume" : "Pause", onclick: () => send("pause", { paused: !d.paused }) }));
+    // (Pause: its computers stop downloading it, and stop copying it here too or go on copying what they've finished,
+    // as chosen; the user, 2026-12-14: "when you hit pause have an option to keep copying from the split computers" ->
+    // "All of them": any download on other computers)
+    const asking = going && !d.paused && d.state === "downloading" && pauseAsk.has(d.id);
+    if (going) {
+      buttons.push(el("button", { textContent: d.paused ? "Resume" : "Pause", disabled: asking, onclick: () => {
+        if (d.paused || d.state !== "downloading") return send("pause", { paused: !d.paused });
+        pauseAsk.add(d.id);
+        renderTransmission();
+      } }));
+    }
+    const chooser = asking ? el("div", { className: "buttons" },
+      el("button", { textContent: "Pause downloading and copying", onclick: () => { pauseAsk.delete(d.id); send("pause", { paused: true }); } }),
+      el("button", { textContent: `Pause downloading, keep copying to ${home.name}`, onclick: () => { pauseAsk.delete(d.id); send("pause", { paused: true, copy: true }); } }),
+      el("button", { textContent: "Don't pause", onclick: () => { pauseAsk.delete(d.id); renderTransmission(); } })) : "";
     if (d.state === "seeding") {
       buttons.push(el("button", { textContent: `Let ${home.name} take it over`,
         onclick: () => send("after", { after: "home" }, `${home.name}'s Transmission checks its copy of ${d.name} and seeds it; then the copies on ${who} are deleted. Go on?`) }));
@@ -1577,8 +1679,10 @@
     // copied so far stays, and its Transmission gets the rest)
     buttons.push(d.fromTr && d.state !== "checking" ? (d.unsplit ? el("button", { textContent: "Stop copying",
       onclick: () => send("remove", {}, `Stop copying ${d.name} to ${home.name}? What's copied so far is kept and the rest on ${who} is deleted; ${home.name}'s Transmission checks what it has and downloads the rest.`) }) :
+      // (its split stopped: what the computers have copied here first, then its Transmission goes on; the user,
+      // 2026-12-14: "when you hit stop splitting, don't delete what's there, just have it finish copying")
       el("button", { textContent: "Stop splitting",
-        onclick: () => send("remove", {}, `Stop splitting ${d.name}? The parts on ${who} are deleted; ${home.name}'s Transmission checks what it has (the pieces copied so far too) and goes on by itself.`) })) :
+        onclick: () => send("unsplit", {}, `Stop splitting ${d.name}? ${who} stop downloading it and copy the pieces they have to ${home.name}, one at a time; then ${home.name}'s Transmission checks them and downloads the rest. Nothing downloaded is lost.`) })) :
       el("button", { textContent: "Remove",
         onclick: () => send("remove", {}, `Remove ${d.name} from ${who}? Their copies are deleted${d.state === "seeding" ? `; ${home.name} keeps its own` : ""}.`) }));
     const allCopied = d.parts.length && d.parts.every((p) => p.state === "copied");
@@ -1598,11 +1702,15 @@
     return el("div", { className: "card" },
       el("div", { className: "top" }, el("span", { className: "summary", style: "flex:1;word-break:break-word" }, d.name), el("span", { className: "tr-pct" }, pct)),
       percentBar({ name: d.name, status: d.paused ? 0 : 4 }, done, pct),
-      el("div", { className: "cams" }, `${where}${then} · into ${homeRel(d.folder, add.browsing && add.browsing.home)}${d.paused ? " · paused" : ""}` +
+      // (what all its computers have downloaded so far, of its size: the user, 2026-12-14, "Something like 57 megabytes
+      // out of 2 gigabytes")
+      el("div", { className: "cams" }, `${d.state === "downloading" && d.want != null ? `${bytes(d.got || 0)} of ${bytes(d.want)} · ` : ""}${where}${then} · ` +
+        `into ${homeRel(d.folder, add.browsing && add.browsing.home)}${d.paused ? (d.pauseCopy ? ` · paused (still copying to ${home.name})` : " · paused") : ""}` +
         (going && !d.paused && !d.unsplit ? ` · ${timeLeft(spreadLeft(d)) || "time left not known yet"}` : "")),
       d.error ? el("div", { className: "warn-line" }, "⚠ " + d.error) : "",
       ...(going ? d.parts.map((p) => partLine(home, p, d.unsplit)) : []),
       el("div", { className: "buttons" }, buttons),
+      chooser,
       // (its files, each priority sent to the computer downloading it; one the cluster's Transmission began has them on
       // its own card in the list below)
       d.fromTr ? "" : torrentFiles(home, "dl:" + d.id, {
@@ -1613,26 +1721,48 @@
 
   // A torrent the cluster's Transmission has begun, split between computers by the pieces it's still missing (the
   // user, 2026-11-28: "is there a way to set already downloading torrents to be split by pieces between computers?"
-  // -> "yes build it"): the home says why not, where it can't be (two computers free with libtorrent that takes a list
-  // of pieces are needed). The home takes a share too whenever it can (its own share's side: c.share).
-  function splitButton(home, t, key) {
-    const able = spread.computers.filter((c) => { const w = c.home ? c.share : c; return !!(w && w.heard && w.ready && w.free && w.pieces && w.sets); })
-      .sort((a, b) => !!b.home - !!a.home).map((c) => c.name);
-    return el("button", {
-      textContent: "Split between computers",
-      title: able.length >= 2 ? `Its missing pieces shared out between ${able.slice(0, 4).join(", ")}` : "Needs two computers free with libtorrent that takes a list of pieces",
-      onclick: async () => {
-        if (!confirm(`Split ${t.name} between computers${able.length ? ` (${able.slice(0, 4).join(", ")})` : ""}? ${home.name}'s Transmission pauses it and keeps what it has; ` +
-          `the pieces it's still missing are shared out, copied here, then its Transmission checks them and goes on.`)) return;
-        const a = await api.action({ target: home.target, module: "downloads", action: "split", args: { hash: key } }).catch((e) => ({ error: e.message }));
-        say(a.message || a.error || "Done.", !a.ok);
-        loadSpread(true);
-        loadTorrents(true);
-      },
-    });
+  // -> "yes build it"): between the computers ticked (2026-12-14), each with its share or why it can't take one (two
+  // computers free with libtorrent that takes a list of pieces are needed); the home among them whenever it can.
+  const splitOpen = new Set(); // (torrents whose Split between computers is open: its checkboxes)
+  function splitBox(home, t, key) {
+    const pk = "tr:" + key;
+    const close = () => {
+      splitOpen.delete(key);
+      picks.delete(pk);
+    };
+    if (!splitOpen.has(key)) {
+      return el("div", { className: "buttons" }, el("button", { textContent: "Split between computers", title: "Its missing pieces shared out between the computers you tick",
+        onclick: () => {
+          picks.delete(pk);
+          splitOpen.add(key);
+          renderTransmission();
+        } }));
+    }
+    const list = pickList(home, pk, { hash: key, how: "pieces" }, key);
+    const plan = pickOf(pk).plan;
+    const go = el("button", { textContent: "Split it", className: "main", disabled: !(plan && plan.enough) });
+    go.onclick = async () => {
+      go.disabled = true;
+      const a = await api.action({ target: home.target, module: "downloads", action: "split", args: { hash: key, computers: pickedNames(pickOf(pk)) } })
+        .catch((e) => ({ error: e.message }));
+      say(a.message || a.error || "Done.", !a.ok);
+      if (a.ok) close();
+      loadSpread(true);
+      loadTorrents(true);
+      renderTransmission();
+    };
+    return el("div", { className: "field" }, el("b", {}, "Split it between computers"),
+      el("div", { className: "hint" }, `${home.name}'s Transmission pauses it and keeps what it has; the pieces it's still missing are shared out between ` +
+        `the computers ticked and copied here as they're downloaded, then its Transmission checks them and goes on.`),
+      list, el("div", { className: "buttons" }, go, el("button", { textContent: "Cancel", onclick: () => {
+        close();
+        renderTransmission();
+      } })));
   }
 
+  const pauseAsk = new Set(); // (downloads whose Pause offers its two ways)
   function renderSpread(home) {
+    for (const k of [...pauseAsk]) if (spread.has && !spread.list.some((d) => d.id === k)) pauseAsk.delete(k);
     $("dlBox").hidden = !spread.list.length && !spread.error;
     const scrolled = keepScrolls($("dlList"));
     $("dlList").replaceChildren(spread.error ? el("div", { className: "warn-line" }, "⚠ " + spread.error) : "", ...spread.list.map((d) => spreadCard(home, d)));
@@ -1701,14 +1831,16 @@
     const spreadOn = spread.has && hasDownloads(home);
     const where = spreadOn ? $("trOn").value || "home" : "home";
     const after = (document.querySelector('input[name="trAfter"]:checked') || {}).value || "home";
+    const split = where === "home" ? null : $("trSplit").value || null;
     const args = { ...(magnet ? { magnet } : { torrent: add.file.data }), ...(add.folder ? { folder: add.folder } : {}),
-      ...(spreadOn ? { where, split: where === "home" ? null : $("trSplit").value || null, after } : {}) };
+      ...(spreadOn ? { where, split, after, ...(split ? { computers: pickedNames(pickOf("add")) } : {}) } : {}) };
     const a = await api.action({ target: home.target, module: spreadOn ? "downloads" : "apps", action: "add", args }).catch((e) => ({ error: e.message }));
     say(a.message || a.error, !a.ok);
     if (a.ok) {
       $("trMagnet").value = "";
       add.file = null;
       $("trFileName").textContent = "";
+      picks.delete("add");
       loadTorrents(true);
       loadSpread(true);
     }

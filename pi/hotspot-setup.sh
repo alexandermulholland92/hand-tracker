@@ -15,7 +15,7 @@
 # once: on a second interface beside a network, the hotspot shows up but no phone can join it.)
 # The hotspot comes on once the Pi has been without a network for about half a minute (at boot,
 # or out of range) and none it knows can be joined (a network it knows still in range, which it
-# dropped off, is joined again first), on 2.4 GHz channel 6. While no phone is on it, every three minutes the Pi
+# dropped off, is joined again first, tried for three minutes), on 2.4 GHz channel 6. While no phone is on it, every three minutes the Pi
 # looks for a network it knows, and joins it if one is in range (the hotspot goes off); while a
 # phone is on it, it stays. A phone on the hotspot can have the Pi join a network (Remote
 # recording's Wi-Fi), and then reaches it there, or over Tailscale.
@@ -106,7 +106,11 @@ hotspot_on() { # why
 }
 known() { nmcli -t -e no -f NAME,TYPE connection show | sed -n 's/:802-11-wireless$//p' | grep -vxF "$CON"; }
 
-# A network this Pi knows, if one's in range, joined (the hotspot is off by now).
+# A network this Pi knows, if one's in range, joined (the hotspot is off by now). IN_RANGE=1 once
+# one was seen in range, joined or not. One still joining when nmcli stops waiting (its address
+# slow to come: pi, 2026-12-14 15:01, 27 s) is left to finish, as joined: not knocked off it for
+# another network or the hotspot.
+IN_RANGE=0
 join_known() {
   local seen n ssid
   nmcli device wifi rescan ifname "$IF" >/dev/null 2>&1
@@ -114,10 +118,15 @@ join_known() {
   seen=$(nmcli -t -e no -f SSID device wifi list ifname "$IF" --rescan no 2>/dev/null)
   while read -r n; do
     ssid=$(nmcli -e no -g 802-11-wireless.ssid connection show "$n" 2>/dev/null)
-    if [ -n "$ssid" ] && grep -qxF -- "$ssid" <<<"$seen" && nmcli --wait 30 connection up "$n" ifname "$IF" >/dev/null 2>&1; then
+    if [ -z "$ssid" ] || ! grep -qxF -- "$ssid" <<<"$seen"; then continue; fi
+    IN_RANGE=1
+    if nmcli --wait 60 connection up "$n" ifname "$IF" >/dev/null 2>&1; then
       log "joined $n: the hotspot is off"
       return 0
     fi
+    case "$(nmcli -g GENERAL.STATE device show "$IF" 2>/dev/null)" in
+      [4-9]0\ *|100\ *) log "still joining $n: left to finish"; return 0 ;;
+    esac
   done < <(known)
   return 1
 }
@@ -147,6 +156,11 @@ if active; then
   [ -n "$(known)" ] || exit 0
   nmcli connection down "$CON" >/dev/null 2>&1
   if join_known; then rm -f "$SINCE"; exit 0; fi
+  if [ "$IN_RANGE" = 1 ]; then  # (one it knows in range: tried again for three minutes first, below)
+    echo "$now" > "$SINCE"
+    log "a network it knows is in range but didn't take it: trying again"
+    exit 0
+  fi
   hotspot_on "no known network in range"
   exit 0
 fi
@@ -156,12 +170,20 @@ fi
 # iw didn't see the link for a moment).
 case "$(nmcli -g GENERAL.STATE device show "$IF" 2>/dev/null)" in [4-9]0\ *|100\ *) exit 0 ;; esac
 [ -f "$SINCE" ] || echo "$now" > "$SINCE"
-if [ "${1:-}" = now ] || [ $(( now - $(cat "$SINCE") )) -ge 25 ]; then
+off=$(( now - $(cat "$SINCE") ))
+if [ "${1:-}" = now ] || [ $off -ge 25 ]; then
   # A network it knows may still be in range: it dropped off and NetworkManager gave up on it
   # (a router's hiccup while it reconnected, say). Joined again, rather than three minutes of
-  # hotspot first; once, then the hotspot (it looks again every three minutes).
+  # hotspot first; while one it knows is in range, tried again at each look for three minutes,
+  # then the hotspot (it looks again every three minutes). (The user, 2026-12-14: "pi keeps going
+  # offline": the router moved pi to its other band, the move failed, and after one try more the
+  # hotspot was on for three minutes, twice that day.)
   if [ -n "$(known)" ] && join_known; then
     rm -f "$SINCE"
+    exit 0
+  fi
+  if [ "$IN_RANGE" = 1 ] && [ "${1:-}" != now ] && [ $off -lt 180 ]; then
+    log "a network it knows is in range but didn't take it: trying again"
     exit 0
   fi
   hotspot_on "no network"

@@ -589,6 +589,53 @@ app.whenReady().then(async () => {
     const farGone = await until(async () => (await js("document.getElementById('dlBox').hidden")) && ((await farBeat()).drop || []).some((d) => d.hash === "c".repeat(40) && d.deleteData), 30000);
     check("Removed from its card: off the list, and that computer told to delete its copy", !!farGone,
       (await js("document.getElementById('dlList').innerText")) + " | " + (await js("document.getElementById('message').textContent")));
+    // What its computers have downloaded so far, of its size (the user, 2026-12-14: "Something like 57 megabytes out of
+    // 2 gigabytes" -> "Card + each computer"), and Pause's two ways ("when you hit pause have an option to keep copying
+    // from the split computers" -> "All of them"): a .torrent file's download on faraway, a quarter there
+    const torrentOf = (name, size, pl = 262144) => { // (one file; its pieces' hashes zeros; its info's SHA-1 its hash)
+      const n = Math.ceil(size / pl);
+      const info = Buffer.concat([Buffer.from(`d6:lengthi${size}e4:name${Buffer.byteLength(name)}:${name}12:piece lengthi${pl}e6:pieces${n * 20}:`), Buffer.alloc(n * 20), Buffer.from("e")]);
+      return { raw: Buffer.concat([Buffer.from("d4:info"), info, Buffer.from("e")]), hash: require("crypto").createHash("sha1").update(info).digest("hex") };
+    };
+    const sized = torrentOf("Sized Film.mkv", 1e9);
+    await farBeat();
+    const sizedAdd = await ask(port, "POST", "/api/action", { module: "downloads", action: "add", args: { torrent: sized.raw.toString("base64"), where: "faraway", after: "home" } });
+    const sizedReport = () => ask(port, "POST", "/api/action", { module: "downloads", action: "beat", args: { worker: "faraway", ready: true, free: true, why: "",
+      room: 100e9, reserve: 4e9, net: 2000, pieces: false, torrents: [{ hash: sized.hash, name: "Sized Film.mkv", pct: 0.25, status: 4, down: 2e6, up: 0, eta: 1500,
+        size: 1e9, left: 7.5e8, peers: 3, error: "", meta: 1, upEver: 0, downEver: 2.5e8 }] } });
+    const sizedCard = "[...document.querySelectorAll('#dlList .card')].find((c) => c.querySelector('.summary').textContent === 'Sized Film.mkv')";
+    const sizedText = () => js(`((c) => c && c.innerText)(${sizedCard})`);
+    const sizedButton = (start) => `((c) => c && [...c.querySelectorAll('button')].find((b) => b.textContent.startsWith(${JSON.stringify(start)})))(${sizedCard})`;
+    const amounts = await until(async () => {
+      await sizedReport();
+      const t = await sizedText();
+      return t && /250 MB of 1\.0 GB · on faraway/.test(t) && /faraway: 250 MB of 1\.0 GB \(25\.0%\)/.test(t) && t;
+    }, 30000);
+    check("A download's card: what its computers have downloaded so far, of its size; and each computer's line, of its share",
+      !!sizedAdd.ok && !!amounts, amounts || [sizedAdd, await js("document.getElementById('dlList').innerText")]);
+    await js(`${sizedButton("Pause")}.click(); null`);
+    const twoWays = await until(() => js(`!!${sizedButton("Pause downloading and copying")} && !!${sizedButton("Pause downloading, keep copying to ")}`));
+    await js("document.getElementById('message').textContent = ''; null");
+    if (twoWays) await js(`${sizedButton("Pause downloading, keep copying to ")}.click(); null`);
+    const pausedCopy = await until(async () => {
+      await sizedReport();
+      const t = await sizedText();
+      const said = await js("document.getElementById('message').textContent");
+      return /paused \(still copying to \S+\)/.test(t || "") && /still copied/.test(said || "") && [t, said];
+    }, 30000);
+    check("...Pause offers its two ways; paused, what's finished still copied: its card says so", !!twoWays && !!pausedCopy,
+      pausedCopy || [twoWays, await sizedText(), await js("document.getElementById('message').textContent")]);
+    if (pausedCopy) await js(`${sizedButton("Resume")}.click(); null`);
+    const goingOn = await until(async () => {
+      await sizedReport();
+      return !/paused/.test((await sizedText()) || "paused") && /going on/.test(await js("document.getElementById('message').textContent"));
+    }, 30000);
+    check("...and Resume: going on", !!goingOn, await sizedText());
+    await ask(port, "POST", "/api/action", { module: "downloads", action: "remove", args: { id: sizedAdd.id } });
+    await until(async () => {
+      await farBeat();
+      return !(await sizedText());
+    }, 30000);
     // A download split between computers as it was added, its split stopped (the user, 2026-12-13: "you can't unsplit a
     // torrent after you've selected to share it between computers" -> "Copy first, then pi"): Stop splitting on its
     // card; one still getting its list of files goes to this Pi's Transmission at once. (cluster/test_downloads.py
@@ -603,10 +650,39 @@ app.whenReady().then(async () => {
     }, 30000);
     await js("(() => { const s = document.getElementById('trOn'); s.value = 'faraway'; s.dispatchEvent(new Event('change')); })(); null");
     await pickSplit("files");
+    // Which computers (the user, 2026-12-14: "have it have a checkbox for each computer that you want to download on"):
+    // every computer, this Pi too, each free one ticked; one unticked is left out
+    const pickRows = () => js("[...document.querySelectorAll('#trPick label')].map((l) => [l.querySelector('span').textContent, l.querySelector('input').checked, " +
+      "l.querySelector('input').disabled, (l.querySelector('.why') || {}).textContent || ''])");
+    const tickBox = (name) => js(`[...document.querySelectorAll('#trPick label')].find((l) => l.querySelector('span').textContent === ${JSON.stringify(name)}).querySelector('input').click(); null`);
+    const ticks = await until(async () => {
+      await bothBeat();
+      const r = await pickRows();
+      return !(await js("document.getElementById('trPick').hidden")) && r.length >= 3 && ["faraway", "nearby"].every((n) => r.some((x) => x[0] === n && x[1] && !x[2])) && r;
+    }, 30000);
+    check("Split chosen on Add a download: a checkbox for each computer (this Pi too), each free one ticked", !!ticks, ticks || (await pickRows()));
+    await tickBox("nearby");
+    const nearOff = await until(async () => (await pickRows()).some((x) => x[0] === "nearby" && !x[1] && !x[2]));
+    const tickedMagnet = "magnet:?xt=urn:btih:" + "e".repeat(40) + "&dn=Ticked+Film";
+    await js("document.getElementById('message').textContent = ''; null");
+    await js(`document.getElementById('trMagnet').value = ${JSON.stringify(tickedMagnet)}; document.getElementById('trAdd').click(); null`);
+    const tickedSaid = await until(async () => {
+      await bothBeat();
+      const m = await js("document.getElementById('message').textContent");
+      return m && !/^Adding it/.test(m) && m; // (its answer, not "Adding it…")
+    }, 30000);
+    // (split between the ticked ones, this Pi too where it can take a share; else refused, as one alone can't be split)
+    check("...one unticked (nearby): left out of the split", !!nearOff && /faraway/.test(tickedSaid || "") && !/nearby/.test(tickedSaid || ""), tickedSaid);
+    const dlListed = async () => (await ask(port, "POST", "/api/action", { module: "downloads", action: "list", args: {} })).downloads || [];
+    const tickedOne = (await dlListed()).find((d) => d.hash === "e".repeat(40));
+    if (tickedOne) await ask(port, "POST", "/api/action", { module: "downloads", action: "remove", args: { id: tickedOne.id } });
+    await until(async () => !(await dlListed()).some((d) => d.hash === "e".repeat(40)));
+    if ((await pickRows()).some((x) => x[0] === "nearby" && !x[1])) await tickBox("nearby");
     const splitMagnet = "magnet:?xt=urn:btih:" + "d".repeat(40) + "&dn=Split+Film";
     await js("document.getElementById('message').textContent = ''; null");
     await js(`document.getElementById('trMagnet').value = ${JSON.stringify(splitMagnet)}; document.getElementById('trAdd').click(); null`);
-    const stopSplit = "[...document.querySelectorAll('#dlList button')].find((b) => b.textContent === 'Stop splitting')";
+    const stopSplit = "((c) => c && [...c.querySelectorAll('button')].find((b) => b.textContent === 'Stop splitting'))(" +
+      "[...document.querySelectorAll('#dlList .card')].find((c) => c.querySelector('.summary').textContent === 'Split Film'))";
     const splitCard = await until(async () => {
       await bothBeat();
       return js(`(() => { const t = document.getElementById('dlList').innerText; return /Split Film/.test(t) && !!${stopSplit} && t; })()`);
@@ -635,10 +711,22 @@ app.whenReady().then(async () => {
       return js(`${hasSplit("t1")} === true && ${hasSplit("t2")} === true && ${hasSplit("t0")} === false`);
     }, 30000);
     check("Split between computers: offered on each torrent the cluster's Transmission hasn't finished, not on one it has all of", !!splitShown, await trList());
-    await js("document.getElementById('message').textContent = ''; null");
+    // (2026-12-14: "have it have a checkbox for each computer that you want to download on"; here none but this Pi has
+    // libtorrent, so it isn't offered)
     await js(`[...${card("t1")}.querySelectorAll('button')].find((b) => b.textContent === 'Split between computers').click(); null`);
-    const splitSaid = await until(() => js("document.getElementById('message').textContent"));
-    check("...asks the home to split it, and says its answer", /list of files|torrent file|computers/.test(splitSaid || ""), splitSaid);
+    const panelRows = () => js(`((c) => c ? [...c.querySelectorAll('.split-pick label')].map((l) => [l.querySelector('span').textContent, l.querySelector('input').checked, ` +
+      `l.querySelector('input').disabled, (l.querySelector('.why') || {}).textContent || '']) : null)(${card("t1")})`);
+    const panel = await until(async () => {
+      await bothBeat();
+      const r = await panelRows();
+      return r && ["faraway", "nearby"].every((n) => r.some((x) => x[0] === n && !x[1] && x[2] && /libtorrent/.test(x[3]))) && r;
+    }, 30000);
+    const goOff = await js(`((c) => { const b = c && [...c.querySelectorAll('button')].find((b) => b.textContent === 'Split it'); return b ? b.disabled : null; })(${card("t1")})`);
+    check("...opens a checkbox for each computer: one that can't take a share greyed out with why (no libtorrent); Split it waits for two that can",
+      !!panel && goOff === true, [panel || (await panelRows()), goOff]);
+    await js(`[...${card("t1")}.querySelectorAll('button')].find((b) => b.textContent === 'Cancel').click(); null`);
+    const closed = await until(() => js(`${hasSplit("t1")} === true && !${card("t1")}.querySelector('.split-pick')`));
+    check("...and Cancel closes it", !!closed, await trList());
     // A torrent's files and their priorities (the user, 2026-11-30: "view the files in a torrent and change their
     // priority levels"; their answers: a Files drop-down beside Traffic, one flat list, each file set on its own and all
     // at once, High, Normal, Low and Don't download): t1's, from the stand-in Transmission (it keeps what's set)

@@ -226,6 +226,13 @@ def verified(t, rel, ln):
                 k += 1
             return min(k, ln)
     return 0
+def rate_of(h):
+    """Its speed: RATE; slower where the swarm has slow-<hash> (150 KB/s), or slow-<hash>-<computer> (bytes a second, as it
+    says: that computer's alone)."""
+    mine = os.path.join(swarm, "slow-%s-%s" % (h, who[:-4] if who.endswith("-own") else who))
+    if os.path.exists(mine):
+        return float(open(mine).read().strip() or 50000)
+    return 150000 if os.path.exists(os.path.join(swarm, "slow-" + h)) else RATE
 def advance(s):
     now = time.time()
     for h, t in s["torrents"].items():
@@ -246,7 +253,7 @@ def advance(s):
             continue
         if t["status"] != 4:
             continue
-        budget = int((150000 if os.path.exists(os.path.join(swarm, "slow-" + h)) else RATE) * dt)
+        budget = int(rate_of(h) * dt)
         prio = t.get("prio") or [0] * len(t["files"])
         for i in sorted(range(len(t["files"])), key=lambda i: (-prio[i], i)):
             rel, ln = t["files"][i]
@@ -276,7 +283,7 @@ def view(t):
     return {"id": t["id"], "hashString": t["hash"], "name": t["name"], "status": t["status"], "downloadDir": t["dir"],
             "pieceCount": n, "pieceSize": t.get("pl") or 0, "pieces": bits,
             "percentDone": (have / size) if size else (1.0 if t["meta"] else 0.0), "sizeWhenDone": size, "leftUntilDone": size - have,
-            "rateDownload": RATE if t["status"] == 4 and t["meta"] else 0, "rateUpload": 1000 if t["status"] == 6 else 0, "eta": -1,
+            "rateDownload": rate_of(t["hash"]) if t["status"] == 4 and t["meta"] else 0, "rateUpload": 1000 if t["status"] == 6 else 0, "eta": -1,
             "peersConnected": 3, "errorString": "", "metadataPercentComplete": 1 if t["meta"] else 0,
             "torrentFile": os.path.join(config, "torrents", t["hash"] + ".torrent") if t["meta"] else "",
             "wanted": [bool(w) for w in t["wanted"]], "files": [{"name": r, "length": ln, "bytesCompleted": t["done"][i]} for i, (r, ln) in enumerate(t["files"])],
@@ -377,10 +384,12 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
 '''
 
-# The stand-in pieces.py: the pieces from FIRST up to END (only those STATE/want.txt lists, where it lists any)
-# "downloaded" from the swarm, a few at a time (the highest priority first, as STATE/prio.txt says, read again as it
-# changes: 0 not downloaded), into the files where the torrent puts them; then it seeds them until it's stopped. Its
-# status says which pieces it has ("bits", as pieces.py's).
+# The stand-in pieces.py: the pieces from FIRST up to END (only those STATE/want.txt lists, where it lists any; read
+# again as it changes, its "ver N" said back, as pieces.py's) "downloaded" from the swarm, a few at a time (the highest
+# priority first, as STATE/prio.txt says, read again as it changes: 0 not downloaded), into the files where the torrent
+# puts them; then it seeds them until it's stopped. Its status says which pieces it has ("bits"), its pieces' bytes
+# and those left ("wantBytes", "left"). Slow where the swarm has slow-<hash> (a piece each time round), or
+# slow-<hash>-<computer> (so many bytes a second, as it says: that computer's alone, as the stand-in Transmission's).
 FAKE_PIECES = BDECODE + r'''
 import base64, json, os, sys, time
 args = sys.argv[1:]
@@ -392,14 +401,16 @@ h, name, files, pl = parse(raw)
 swarm = os.environ["HT_TEST_SWARM"]
 total = sum(ln for _, ln in files)
 n = (total + pl - 1) // pl
-part = list(range(first, end))
-try:
-    runs = [l.split() for l in open(os.path.join(state, "want.txt")).read().split("\n") if len(l.split()) == 2]
-    listed = sorted({k for a, b in runs for k in range(max(int(a), first), min(int(b), end))})
-    if listed:
-        part = listed
-except OSError:
-    pass
+def want():
+    try:
+        lines = [l.split() for l in open(os.path.join(state, "want.txt")).read().split("\n")]
+    except OSError:
+        return list(range(first, end)), 0
+    ver = next((int(b[1]) for b in lines if len(b) == 2 and b[0] == "ver"), 0)
+    listed = sorted({k for b in lines if len(b) == 2 and b[0] != "ver" for k in range(max(int(b[0]), 0), min(int(b[1]), n))})
+    return (listed or list(range(first, end))), ver
+part, ver = want()
+me = os.environ.get("HT_CLUSTER_SIM_NAME") or ""
 def levels():
     out = {}
     try:
@@ -417,14 +428,16 @@ def control():
     except Exception:
         return {}
 got = set()
-def status(chosen):
+def status(chosen, down):
     bits = bytearray((n + 7) // 8)
     for k in got:
         bits[k >> 3] |= 0x80 >> (k & 7)
     have = len([k for k in chosen if k in got])
-    left = sum(min((k + 1) * pl, total) - k * pl for k in chosen if k not in got)
-    json.dump({"have": have, "of": len(chosen), "done": bool(chosen) and have == len(chosen), "down": 500000, "up": 0, "peers": 2, "error": "",
-               "left": left, "bits": base64.b64encode(bytes(bits)).decode()}, open(os.path.join(state, "status.json.new"), "w"))
+    size = lambda k: min((k + 1) * pl, total) - k * pl
+    left = sum(size(k) for k in chosen if k not in got)
+    json.dump({"have": have, "of": len(chosen), "done": bool(chosen) and have == len(chosen), "down": down, "up": 0, "peers": 2, "error": "",
+               "left": left, "wantBytes": sum(size(k) for k in chosen), "ver": ver, "busy": [],
+               "bits": base64.b64encode(bytes(bits)).decode()}, open(os.path.join(state, "status.json.new"), "w"))
     os.replace(os.path.join(state, "status.json.new"), os.path.join(state, "status.json"))
 def put(lo, hi):
     pos = 0
@@ -438,15 +451,21 @@ def put(lo, hi):
             with open(path, "r+b" if os.path.exists(path) else "wb") as f:
                 f.seek(s - pos); f.write(data)
         pos += ln
+last = 0.0
 while not control().get("stop"):
-    step = 1 if os.path.exists(os.path.join(swarm, "slow-" + h)) else max(1, len(part) // 4)
+    part, ver = want()
+    mine = os.path.join(swarm, "slow-%s-%s" % (h, me))
+    every = pl / float(open(mine).read().strip() or 50000) if os.path.exists(mine) else 0
+    step = 1 if every or os.path.exists(os.path.join(swarm, "slow-" + h)) else max(1, len(part) // 4)
+    down = pl / every if every else pl / 0.6 if step == 1 else 500000
     lv = levels()
     chosen = [k for k in part if lv.get(k, 4) > 0]
-    if not control().get("paused"):
+    if not control().get("paused") and time.time() - last >= every:
+        last = time.time()
         for k in sorted((k for k in chosen if k not in got), key=lambda k: (-lv.get(k, 4), k))[:step]:
             put(k * pl, min((k + 1) * pl, total))
             got.add(k)
-    status(chosen)
+    status(chosen, down)
     time.sleep(0.6)
 '''
 
@@ -708,12 +727,180 @@ def turns_in_a_cycle():
           order[:3] == [("First", "pie"), ("First", "rhubarb"), ("Second", "pie")] and order[3:6] == order[:3], order)
 
 
+def shares_and_parts():
+    """(in this process, the module itself) A split's shares (the user, 2026-12-14: "have a checkbox to allow downloads on
+    low storage" -> "Both"): as much each; one allowed low storage that hasn't room for that much takes what it has room
+    for, the others the rest; one not allowed, short of room, left out; none with room for the rest: it doesn't fit.
+    Then its pieces, or its files, shared out so."""
+    sys.path.insert(0, os.path.join(HERE, "node", "modules"))
+    import downloads as D
+    big = 10 ** 10
+    try:
+        s1, short1 = D.shares_for(3000000, [("pi", big, False), ("pie", 400000, True), ("rhubarb", big, False)])
+        s2, short2 = D.shares_for(3000000, [("pi", big, False), ("pie", 400000, False), ("rhubarb", big, False)])
+        s3, _ = D.shares_for(3000000, [("pi", big, False), ("pie", big, False), ("rhubarb", big, False)])
+        s4, _ = D.shares_for(3000000, [("pi", 500000, True), ("pie", 400000, True)])
+        s5, _ = D.shares_for(6000000, [("c%d" % k, big, False) for k in range(6)])  # (no limit to how many: the user, "there shouldnt be a limit")
+        e = {"files": [["F/a", 1000000], ["F/b", 900000], ["F/c", 600000], ["F/d", 400000], ["F/e", 100000]], "pads": [], "pieces": 46,
+             "pieceLength": 65536, "size": 3000000}
+        names, caps = ["pi", "pie", "rhubarb"], {"pi": big, "pie": 400000, "rhubarb": big}
+        by_pieces = [(p["device"], p["pieces"]) for p in D.split_parts(e, names, "pieces", s1, caps)]
+        by_files = [(p["device"], p["files"]) for p in D.split_parts(e, names, "files", s1, caps)]
+        even = [(p["device"], p["pieces"]) for p in D.split_parts(e, names, "pieces", s3, None)]
+    finally:
+        sys.path.pop(0)
+    check("Shares: as much each; one allowed low storage short of room takes what fits (the others the rest); one not allowed, left out; too little room: it doesn't fit",
+          s1 == {"pi": 1300000, "pie": 400000, "rhubarb": 1300000} and not short1 and s2 == {"pi": 1500000, "rhubarb": 1500000} and "of room" in short2.get("pie", "")
+          and s3 == {"pi": 1000000, "pie": 1000000, "rhubarb": 1000000} and s4.get("?") == 2100000 and len(s5) == 6 and set(s5.values()) == {1000000},
+          (s1, short1, s2, short2, s3, s4, s5))
+    check("...its pieces (pie 6 of 64 KB: what fits in 400 KB) or its files (the biggest first, to the one furthest short of its share, with room) shared so",
+          by_pieces == [("pi", [0, 20]), ("pie", [20, 26]), ("rhubarb", [26, 46])] and by_files == [("pi", [0, 4]), ("pie", [3]), ("rhubarb", [1, 2])]
+          and even == [("pi", [0, 16]), ("pie", [16, 32]), ("rhubarb", [32, 46])], (by_pieces, by_files, even))
+
+
+def pause_copy_turns():
+    """(in this process, the module itself) Paused, a download's computers stop copying it to the home too, unless it
+    was paused to go on copying (the user, 2026-12-14: "when you hit pause have an option to keep copying from the split
+    computers"); a turn going on when it's paused so ends."""
+    sys.path.insert(0, os.path.join(HERE, "node", "modules"))
+    import downloads as D
+
+    class Mem(dict):
+        def save(self):
+            pass
+
+    class Node:
+        name, simulate, state_dir = "pi", True, "."
+        mem = Mem()
+
+        def memory(self, _):
+            return self.mem
+
+        def event(self, *a, **k):
+            pass
+
+    node, t0 = Node(), time.time()
+    e = {"id": "d4444444444", "hash": "4" * 40, "name": "Paused One", "folder": HERE, "after": "home", "split": None, "state": "downloading",
+         "created": t0, "paused": True, "files": [["P/a", 300]], "pieceLength": 100, "pieces": 3, "size": 300, "pads": [],
+         "parts": [{"device": "pie", "files": None, "state": "downloaded", "copied": [0, 0], "copiedBytes": 0}]}
+    mem = D.book(node)
+    mem["list"].append(e)
+    keep = D.nudge, dict(D._beats), dict(D._turn)
+    D.nudge = lambda *x: None
+    out = []
+    try:
+        D._beats["pie"] = {"at": t0, "free": True, "ready": True, "copyV": D.COPY_V}
+        D.grant(node, mem, t0)
+        out.append(D._turn["holder"])
+        e["pauseCopy"] = True
+        D.grant(node, mem, t0)
+        out.append(D._turn["holder"])
+        e["pauseCopy"] = False  # (paused again, its copying too: the turn going on ends)
+        D.grant(node, mem, t0)
+        out.append(D._turn["holder"])
+    finally:
+        D.nudge = keep[0]
+        D._beats.clear()
+        D._beats.update(keep[1])
+        D._turn.update(keep[2])
+        mem["list"] = [x for x in mem["list"] if x is not e]
+        sys.path.pop(0)
+    check("Paused: no turn to copy; paused to go on copying: its turn comes; paused again, its copying too: the turn ends",
+          out == [None, [e["id"], 0], None], out)
+
+
+def regot_shared_pieces():
+    """(in this process, the module itself) A part given another file as it runs (taken over from a slow one, or
+    downloaded after all): a piece it shares with one of its own files was copied with only that file's bytes, so it's
+    copied again, all of the part's share of it (Slow Season's taken-over file came without its last piece's bytes,
+    2026-12-14); its other pieces stay copied."""
+    sys.path.insert(0, os.path.join(HERE, "node", "modules"))
+    import downloads as D
+    try:
+        # (files of 250, 150, 200 bytes in pieces of 100: piece 2 has both the first's and the second's bytes)
+        e = {"id": "d5555555555", "hash": "5" * 40, "files": [["S/a", 250], ["S/b", 150], ["S/c", 200]], "pieceLength": 100, "pieces": 6, "size": 600}
+        p = {"device": "pi", "files": [0], "state": "downloaded"}
+        D.set_got(e, p, D.runs_mask([[0, 3]], 6))  # (its own file's pieces, 0-2, all copied)
+        D.regot(e, p, [1])  # (it takes the second over)
+        after = sorted(D.mask_pieces(D.got_of(e, p), 6))
+        q = {"device": "pie", "files": [2], "state": "downloading"}
+        D.regot(e, q, [1])  # (nothing copied yet: nothing to take back)
+    finally:
+        sys.path.pop(0)
+    check("A part given another file as it runs: the piece it shares with its own copied again; the rest stay copied",
+          after == [0, 1] and "got" not in q, (after, q))
+
+
+def hand_back_after_restart():
+    """(in this process, the module itself) Its pieces copied into the files the cluster's Transmission keeps, it was told
+    to check them; then it started again (pi lost power, say) before it had: what it has is as before its check (one read
+    7% and its parts were deleted, 2026-12-14). Told to check them again; its parts deleted only once it has."""
+    sys.path.insert(0, os.path.join(HERE, "node", "modules"))
+    import downloads as D
+
+    class Mem(dict):
+        def save(self):
+            pass
+
+    class Node:
+        name, simulate, state_dir = "pi", True, "."
+        mem = Mem()
+
+        def memory(self, _):
+            return self.mem
+
+        def event(self, *a, **k):
+            pass
+
+    asked, up, pct = [], [10], [0.07]
+
+    class TR:
+        def ask_tr(self, node, method, args=None, timeout=10):
+            asked.append(method)
+            if method == "torrent-get":
+                return {"torrents": [{"percentDone": pct[0], "status": 0, "recheckProgress": 0, "files": [{"bytesCompleted": int(300 * pct[0]), "length": 300}]}]}
+            if method == "session-stats":
+                return {"current-stats": {"secondsActive": up[0]}}
+            return {}
+
+    node, t0 = Node(), time.time()
+    e = {"id": "d5555555555", "hash": "5" * 40, "name": "Twin", "folder": os.path.join(HERE, "no-such-folder"), "after": "home", "split": "pieces",
+         "state": "checking", "created": t0, "paused": False, "files": [["Twin/a", 300]], "pieceLength": 100, "pieces": 3, "size": 300, "pads": [],
+         "parts": [{"device": "pie", "pieces": [0, 3], "state": "copied", "copied": [0, 0], "copiedBytes": 300}],
+         "tr": {"names": ["Twin/a"], "incomplete": None, "suffix": True, "wasRunning": True, "had": 0.0, "missing": 3}, "given": True, "givenAt": t0 - 100}
+    mem = D.book(node)
+    mem["list"].append(e)
+    keep = D.apps_mod
+    D.apps_mod = lambda n: TR()
+    try:
+        D.hand_back(node, mem, e)  # (its Transmission up 10 s, told 100 s ago: it started again since)
+        first = (e.get("given"), e in mem["list"], [d for d in mem["drops"] if d["hash"] == e["hash"]])
+        del asked[:]
+        D.hand_back(node, mem, e)  # (told again)
+        again = list(asked)
+        up[0], pct[0] = 10 ** 6, 1.0
+        e["givenAt"] -= 10  # (its check over)
+        D.hand_back(node, mem, e)
+        last = (e in mem["list"], [d["device"] for d in mem["drops"] if d["hash"] == e["hash"]])
+    finally:
+        D.apps_mod = keep
+        mem["list"] = [x for x in mem["list"] if x is not e]
+        mem["drops"] = [d for d in mem["drops"] if d["hash"] != e["hash"]]
+        sys.path.pop(0)
+    check("Its Transmission started again before it had checked what was copied into it: told to check again, its parts kept till then",
+          first == (False, True, []) and "torrent-verify" in again and "torrent-start" in again and last == (False, ["pie"]), (first, again, last))
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
     magnet_not_finished()
     turns_in_a_cycle()
     old_book_upgraded()
+    shares_and_parts()
+    pause_copy_turns()
+    hand_back_after_restart()
+    regot_shared_pieces()
     tmp = tempfile.mkdtemp(prefix="ht-downloads-test-")
     home = os.path.join(tmp, "home")
     gtk = os.path.join(home, ".config", "transmission")
@@ -1076,6 +1263,11 @@ def main():
         partway = wait_for(lambda: (lambda d: d if d and len(d["parts"]) == 3 and all(0.1 < p["pct"] < 0.6 for p in d["parts"]) else None)(entry(e12["id"])), 60, 0.2) if e12 else None
         check("A part by pieces says the time it has left (a number of seconds, not none)",
               bool(partway) and all(isinstance(p.get("eta"), (int, float)) and p["eta"] >= 0 for p in partway["parts"]), partway or entry(e12.get("id")))
+        # (the user, 2026-12-14: "show progress for total downloaded and the size of the torrent. Something like 57
+        # megabytes out of 2 gigabytes"): its card's, and each computer's of its own share
+        check("...what all its computers have downloaded so far, of its size; and each computer's, of its share",
+              bool(partway) and partway.get("want") == 6000000 and 0 < partway.get("got", 0) < 6000000 and sum(p["size"] for p in partway["parts"]) == 6000000
+              and all(0 < p.get("got", 0) < p["size"] for p in partway["parts"]), partway)
         code, a = dl(pi, "unsplit", {"id": e12.get("id")})
         d12, t12 = entry(e12.get("id")) or {}, cluster_has(h12) or {}
         check("Split by pieces, stopped partway: pi's Transmission has it, paused, while the computers copy what they have to it",
@@ -1155,6 +1347,130 @@ def main():
               code == 200 and e14.get("state") == "metadata" and bool(on14) and code2 == 200 and bool(got14) and bool(gone14)
               and all(same(os.path.join(music, *r.split("/")), os.path.join(swarm, h14, *r.split("/"))) for r, _ in files14), (a, a2, e14, cluster_has(h14)))
 
+        # 10. Which computers (the user, 2026-12-14: "have it have a checkbox for each computer that you want to download
+        # on"): what the checkboxes show (every computer, pi too; each free one ticked; its share as they're ticked), then
+        # a split between the ticked ones only
+        raw15, h15, files15 = make_torrent(swarm, "Ticked", [("t1.mkv", 700000), ("t2.mkv", 600000), ("t3.mkv", 500000)])
+        plan = lambda args: {c["name"]: c for c in dl(pi, "splitPlan", args)[1].get("computers", [])}
+        c1, p1 = dl(pi, "splitPlan", {"torrent": b64(raw15), "how": "files"})
+        cs1 = {c["name"]: c for c in p1.get("computers", [])}
+        cs2 = plan({"torrent": b64(raw15), "how": "files", "computers": ["pie", "rhubarb"]})
+        check("The checkboxes: every computer (pi too), each free one ticked, its share as many as are ticked",
+              c1 == 200 and set(cs1) == {"pi", "pie", "rhubarb"} and all(c["can"] and c["ticked"] and c["share"] == 600000 for c in cs1.values())
+              and p1.get("size") == 1800000 and p1.get("enough") and cs2.get("pi", {}).get("can") and not cs2["pi"]["ticked"] and cs2["pi"]["share"] is None
+              and cs2.get("pie", {}).get("share") == 900000, (p1, cs2))
+        code, a = dl(pi, "add", {"torrent": b64(raw15), "folder": shows, "where": "freest", "split": "files", "after": "home", "computers": ["pie", "rhubarb"]})
+        e15 = entry(a.get("id")) if code == 200 else {}
+        raw15b, _, _ = make_torrent(swarm, "One Ticked", [("o1.mkv", 300000), ("o2.mkv", 200000)])
+        code2, a2 = dl(pi, "add", {"torrent": b64(raw15b), "folder": shows, "where": "freest", "split": "files", "after": "home", "computers": ["pie"]})
+        done15 = wait_for(lambda: entry(e15["id"]) is None and (cluster_has(h15) or {}).get("percentDone") == 1, 120) if e15 else None
+        check("...split between the ticked ones only (pie and rhubarb, not pi), then on pi byte for byte; one ticked alone refused",
+              code == 200 and sorted(p["device"] for p in e15.get("parts", [])) == ["pie", "rhubarb"] and bool(done15)
+              and all(same(os.path.join(shows, *r.split("/")), os.path.join(swarm, h15, *r.split("/"))) for r, _ in files15)
+              and code2 != 200 and "two computers" in a2.get("error", ""), (a, e15, a2))
+
+        # 11. Low storage (the user, 2026-12-14: "have a checkbox to allow downloads on low storage" -> "Both", a setting
+        # of each device's): pie with just over 1 GB free can't take a share; allowed, it takes what fills it down to
+        # 1 GB free, and the others the rest
+        with open(os.path.join(tmp, "pie-state", "sim-room"), "w") as f:
+            f.write(str(10 ** 9 + 400000))
+        raw16, h16, _ = make_torrent(swarm, "Low Room Film.mkv", [(None, 3000000)], pl=65536)
+        ask16 = {"torrent": b64(raw16), "how": "pieces"}
+        short16 = wait_for(lambda: (lambda c: c if c and not c["can"] else None)(plan(ask16).get("pie")), 20)
+        cs16 = ask(ports["pie"], "POST", "/api/settings", {"module": "downloads", "key": "lowRoom", "value": True})[0]
+        plan16 = wait_for(lambda: (lambda cs: cs if cs.get("pie", {}).get("can") and cs["pie"].get("low") else None)(plan(ask16)), 20)
+        check("Low storage: pie with 1 GB and 400 KB free can't take a share; allowed (its setting), it takes 400 KB (down to 1 GB free), pi and rhubarb the rest",
+              bool(short16) and "of room" in short16.get("why", "") and cs16 == 200 and bool(plan16) and plan16["pie"]["share"] == 400000
+              and plan16["pi"]["share"] == plan16["rhubarb"]["share"] == 1300000, (short16, plan16))
+        code, a = dl(pi, "add", {"torrent": b64(raw16), "folder": movies, "where": "freest", "split": "pieces", "after": "home"})
+        e16 = entry(a.get("id")) if code == 200 else {}
+        counts16 = {p["device"]: p["pieces"][1] - p["pieces"][0] for p in e16.get("parts", [])}
+        done16 = wait_for(lambda: entry(e16["id"]) is None and (cluster_has(h16) or {}).get("percentDone") == 1, 120) if e16 else None
+        check("...split so (pie 6 pieces of 64 KB, pi and rhubarb 20 each), then on pi byte for byte",
+              code == 200 and counts16 == {"pi": 20, "rhubarb": 20, "pie": 6} and bool(done16)
+              and same(os.path.join(movies, "Low Room Film.mkv"), os.path.join(swarm, h16, "Low Room Film.mkv")), (a, counts16))
+        os.remove(os.path.join(tmp, "pie-state", "sim-room"))
+        ask(ports["pie"], "POST", "/api/settings", {"module": "downloads", "key": "lowRoom", "value": False})
+
+        # 12. Stopping the split of a torrent pi's Transmission began (the user, 2026-12-14: "when you hit stop splitting,
+        # don't delete what's there, just have it finish copying" -> "Copy them, then pi goes on")
+        raw17, h17, files17 = make_torrent(swarm, "Begun Slowly", [("a.mkv", 2000000), ("b.mkv", 2000000)], pl=65536)
+        slow17 = os.path.join(swarm, "slow-" + h17)
+        open(slow17, "w").close()
+        tr_ask(pi_tr, "torrent-add", {"metainfo": b64(raw17), "download-dir": movies})
+        begun17 = wait_for(lambda: 0.02 < ((cluster_has(h17) or {}).get("percentDone") or 0) < 0.3, 30, 0.05)
+        code, a = dl(pi, "split", {"hash": h17})
+        e17 = entry(a.get("id")) if code == 200 else {}
+        partway17 = wait_for(lambda: (lambda d: d if d and all(0.1 < p["pct"] < 0.8 for p in d["parts"]) else None)(entry(e17["id"])), 60, 0.2) if e17 else None
+        code2, a2 = dl(pi, "unsplit", {"id": e17.get("id")})
+        heard17 = set()  # (pi's last 20 events, read as it goes: a part done with its share just then says nothing)
+        told17 = wait_for(lambda: heard17.update(events()) or (lambda d: d if d and all(p["state"] != "downloading" for p in d["parts"]) else None)(entry(e17["id"])),
+                          30, 0.3) if e17 else None
+        if os.path.exists(slow17):
+            os.remove(slow17)
+        fin17 = wait_for(lambda: heard17.update(events()) or (entry(e17["id"]) is None and (cluster_has(h17) or {}).get("percentDone") == 1), 120, 0.3) if e17 else None
+        gone17 = wait_for(lambda: not any(os.path.exists(os.path.join(tmp, n + "-downloads", e17["id"] + ".p")) for n in ("pi", "pie", "rhubarb")), 30) if e17 else None
+        has17 = sorted(t for t in heard17 if t.startswith("Begun Slowly: ") and "of its share to copy to pi" in t)
+        bytes17 = [same(os.path.join(movies, *r.split("/")), os.path.join(swarm, h17, *r.split("/"))) for r, _ in files17]
+        check("A torrent pi's Transmission began, split, then stopped partway: the computers stop and copy what they have to pi, then its Transmission downloads the rest",
+              bool(begun17) and code == 200 and bool(partway17) and code2 == 200 and "isn't split any more" in a2.get("message", "") and bool(told17)
+              and bool(has17) and bool(fin17) and bool(gone17) and all(bytes17),
+              dict(begun=bool(begun17), split=a, partway=bool(partway17), unsplit=a2, told=bool(told17), said=has17, fin=bool(fin17), gone=bool(gone17),
+                   same=bytes17, now=e17 and entry(e17["id"]), tr=cluster_has(h17)))
+
+        # 13. Helping a slow one (the user, 2026-12-14: "allow computers to keep downloading the others shares if it
+        # finishes and the others still are too slow" -> "Take over part of it", "Over 2 minutes left" (here: 3 s, its
+        # speed seen 4 s first), "By pieces and by files"): rhubarb slow, by pieces
+        for n in ports:
+            with open(os.path.join(tmp, n + "-state", "sim-help"), "w") as f:
+                f.write("3 4")
+        raw18, h18, _ = make_torrent(swarm, "Slow Share.mkv", [(None, 3000000)], pl=65536)
+        with open(os.path.join(swarm, "slow-%s-rhubarb" % h18), "w") as f:
+            f.write("32768")  # (32 KB/s: a piece every 2 s, its 16 pieces 32 s)
+        code, a = dl(pi, "add", {"torrent": b64(raw18), "folder": movies, "where": "freest", "split": "pieces", "after": "home"})
+        e18, least18, took18, heard18 = (entry(a.get("id")) if code == 200 else {}), [99], set(), set()
+
+        def done18():
+            heard18.update(events())
+            d = entry(e18["id"])
+            if d:
+                for p in d["parts"]:
+                    if p["device"] == "rhubarb" and p.get("count") is not None:
+                        least18[0] = min(least18[0], p["count"])
+                    if p.get("took"):
+                        took18.add(p["device"])
+                return False
+            return (cluster_has(h18) or {}).get("percentDone") == 1
+        fin18 = wait_for(done18, 120, 0.3) if e18 else None
+        said18 = sorted(t for t in heard18 | set(events()) if t.startswith("Slow Share.mkv: ") and "takes over" in t)
+        check("Split by pieces, rhubarb slow: one done with its own share takes over pieces rhubarb hasn't begun; then on pi byte for byte",
+              code == 200 and bool(said18) and least18[0] < 15 and took18 and "rhubarb" not in took18 and bool(fin18)
+              and same(os.path.join(movies, "Slow Share.mkv"), os.path.join(swarm, h18, "Slow Share.mkv")), (said18, least18, took18, a))
+
+        # ...by files: rhubarb's second file, not begun while it's on its first (at 40 KB/s), taken over
+        raw19, h19, files19 = make_torrent(swarm, "Slow Season", [("e1.mkv", 600000), ("e2.mkv", 500000), ("e3.mkv", 400000), ("e4.mkv", 300000),
+                                                                  ("e5.mkv", 200000), ("e6.mkv", 100000)])
+        with open(os.path.join(swarm, "slow-%s-rhubarb" % h19), "w") as f:
+            f.write("40000")
+        code, a = dl(pi, "add", {"torrent": b64(raw19), "folder": shows, "where": "freest", "split": "files", "after": "home"})
+        e19, files_of, heard19 = (entry(a.get("id")) if code == 200 else {}), {}, set()
+
+        def done19():
+            heard19.update(events())
+            d = entry(e19["id"])
+            if d:
+                for p in d["parts"]:
+                    files_of.setdefault(p["device"], set()).add(p.get("files"))
+                return False
+            return (cluster_has(h19) or {}).get("percentDone") == 1
+        fin19 = wait_for(done19, 120, 0.3) if e19 else None
+        said19 = sorted(t for t in heard19 | set(events()) if t.startswith("Slow Season: ") and "takes over" in t)
+        check("Split by files, rhubarb slow: a whole file it hasn't begun taken over by one done with its own; every file on pi byte for byte",
+              code == 200 and any("1 file" in t and "rhubarb's share" in t for t in said19) and files_of.get("rhubarb", set()) >= {2, 1} and bool(fin19)
+              and all(same(os.path.join(shows, *r.split("/")), os.path.join(swarm, h19, *r.split("/"))) for r, _ in files19), (said19, files_of, a))
+        for n in ports:
+            os.remove(os.path.join(tmp, n + "-state", "sim-help"))
+
         # 5. Paused, going on, waiting while a computer records, removed
         raw5, h5, files5 = make_torrent(swarm, "Long One.mkv", [(None, 60000000)])
         code, a = dl(pi, "add", {"torrent": b64(raw5), "folder": movies, "where": "pie", "after": "home"})
@@ -1165,6 +1481,14 @@ def main():
         dl(pi, "pause", {"id": e5["id"], "paused": False})
         again = wait_for(lambda: (own_has("pie", h5) or {}).get("status") == 4, 20)
         check("Chosen by name (pie); paused, and going on again", code == 200 and bool(going) and bool(paused) and bool(again), (a, own_has("pie", h5)))
+        # (the user, 2026-12-14: "when you hit pause have an option to keep copying from the split computers" -> "All of
+        # them": a download on one computer too)
+        cp, ap = dl(pi, "pause", {"id": e5["id"], "paused": True, "copy": True})
+        paused2 = wait_for(lambda: (own_has("pie", h5) or {}).get("status") == 0 and (entry(e5["id"]) or {}).get("pauseCopy"), 20)
+        dl(pi, "pause", {"id": e5["id"], "paused": False})
+        again2 = wait_for(lambda: (own_has("pie", h5) or {}).get("status") == 4 and not (entry(e5["id"]) or {}).get("pauseCopy"), 20)
+        check("...paused to go on copying: it stops downloading there, what it has finished still copied to pi; then going on again",
+              cp == 200 and "still copied" in ap.get("message", "") and bool(paused2) and bool(again2), (ap, entry(e5["id"])))
         hts["pie"][0]["recording"] = True
         waits = wait_for(lambda: (own_has("pie", h5) or {}).get("status") == 0 and any(p["free"] is False for p in entry(e5["id"])["parts"]), 30)
         hts["pie"][0]["recording"] = False

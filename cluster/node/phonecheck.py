@@ -200,9 +200,25 @@ def pieces(work):
             pass
         time.sleep(0.5)
     out["listedStatus"] = listed
+    # ...its list changed as it runs (pieces moved to or from another computer, 2026-12-14): read again, its version
+    # said back, with its pieces' bytes (pieces 3 and 4)
+    with open(os.path.join(state2, "want.txt"), "w", encoding="utf-8") as f:
+        f.write("3 5\nver 2\n")
+    moved = None
+    for _ in range(60):
+        try:
+            with open(os.path.join(state2, "status.json"), encoding="utf-8") as f:
+                moved = json.load(f)
+            if moved.get("ver") == 2 and moved.get("done"):
+                break
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.5)
+    out["movedStatus"] = moved
     phonesys.call("pieces-stop", {"state": state2})
     out["ok"] = bool(out["start"].get("ok") and status and status.get("done") and status.get("have") == n and out["running"] and out["stopped"] and
-                     out["sets"] and out["listed"].get("ok") and listed and listed.get("done") and listed.get("of") == 4 and listed.get("have") == 4)
+                     out["sets"] and out["listed"].get("ok") and listed and listed.get("done") and listed.get("of") == 4 and listed.get("have") == 4 and
+                     moved and moved.get("ver") == 2 and moved.get("of") == 2 and moved.get("wantBytes") == 2 * plen and moved.get("left") == 0)
     return out
 
 

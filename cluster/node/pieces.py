@@ -5,16 +5,25 @@ user, 2026-11-24: "can you split up single torrents between multiple devices?" -
 Transmission can't download chosen pieces, so this does it with libtorrent (Debian's python3-libtorrent): only the
 pieces from FIRST up to (not including) END, into FOLDER (each file where the torrent puts it), seeding them while
 it runs. Where STATE/want.txt lists runs of pieces ("first end" a line: the pieces a torrent pi's Transmission began
-is missing, 2026-11-28), only those of them. STATE/prio.txt, read again as it changes, gives pieces a priority of
-their own ("first end level" a line, libtorrent's: 7 high, 1 low, 0 not downloaded, the rest normal; each file's
-priority, 2026-11-30). It says how it's going in STATE/status.json every 2 s (with "bits": which pieces it has, a
-bitfield in base64), and does what STATE/control.json says:
+is missing, 2026-11-28), only those of them; it's read again as it changes (another computer done with its own share
+takes over some of this one's, or this one some of another's: the user, 2026-12-14, "allow computers to keep
+downloading the others shares if it finishes and the others still are too slow"), with its "ver N" line said back in
+its status, so the home knows which list its word is about. STATE/prio.txt, read again as it changes, gives pieces a
+priority of their own ("first end level" a line, libtorrent's: 7 high, 1 low, 0 not downloaded, the rest normal;
+each file's priority, 2026-11-30). It says how it's going in STATE/status.json every 2 s (with "bits": which pieces it
+has, a bitfield in base64; "wantBytes" and "left": the bytes of its pieces, and of those it hasn't got yet; "busy": the
+pieces it has part of just now), and does what STATE/control.json says:
 {"paused": true} pauses it, {"stop": true} ends it (its progress kept in STATE/resume.dat, so it goes on from there
 next time). Its peers are kept few (40), with uTP, DHT and local peer discovery off, as on the cluster's Transmission.
 It listens on the address this computer reaches the internet from as well as on 0.0.0.0 (looked at again each
 minute): libtorrent 2.0 on pi turned 0.0.0.0 into only its loopback and Tailscale addresses, never its Wi-Fi's, so
 its trackers and peers were never reached and its part never began (the user, 2026-12-13: "when split, Pi never
-starts downloading").
+starts downloading"). It asks every tracker the torrent lists at once, not one at a time: Game of Thrones' first ones
+don't answer any more, and libtorrent, waiting on each in turn, found no peers in 75 s, where asking them all found
+200 in 8 s (the user, 2026-12-14: "when i tried splitting between this computer, pie, and pi none started downloading").
+One for the same part still running (the PC's service started again leaves its parts running, 2026-12-14: two then
+downloaded into the same files) is stopped first: told to (it saves where it got to), then made to; STATE/pid says
+which is the part's now, and one that finds it isn't stops.
 
   python3 pieces.py TORRENT FOLDER FIRST END STATE [--port N]
 """
@@ -22,6 +31,7 @@ starts downloading").
 import base64
 import json
 import os
+import signal
 import socket
 import sys
 import time
@@ -63,20 +73,46 @@ def save_resume(ses, h, path, wait=10):
                 return
 
 
-def read_want(path, first, end):
-    """STATE/want.txt's runs of pieces ("first end" a line), within FIRST to END -> the pieces in them; None if it
-    has none (then every piece from FIRST to END)."""
+def read_want(path, n):
+    """STATE/want.txt's runs of pieces ("first end" a line), within the torrent's n -> (the pieces in them, None if it
+    has none: then every piece from FIRST to END; its "ver N" line's N, 0 without one). Where it lists any, it's what
+    this part downloads, wherever they are (as the home moves pieces between computers, 2026-12-14)."""
     try:
         with open(path, "r", encoding="utf-8") as f:
             lines = f.read().split("\n")
     except OSError:
-        return None
-    out = set()
+        return None, 0
+    out, ver = set(), 0
     for line in lines:
         bits = line.split()
         if len(bits) == 2 and all(b.isdigit() for b in bits):
-            out.update(range(max(first, int(bits[0])), min(end, int(bits[1]))))
-    return out if out else None
+            out.update(range(max(0, int(bits[0])), min(n, int(bits[1]))))
+        elif len(bits) == 2 and bits[0] == "ver" and bits[1].isdigit():
+            ver = int(bits[1])
+    return (out if out else None), ver
+
+
+def mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+
+def busy_pieces(h):
+    """The pieces it has part of just now (libtorrent's download queue), at most 200: the home leaves them where they are
+    when it moves pieces to another computer, so what's begun isn't downloaded again."""
+    try:
+        out = []
+        for q in h.get_download_queue():
+            k = q.get("piece_index") if isinstance(q, dict) else getattr(q, "piece_index", None)
+            if k is not None:
+                out.append(int(k))
+            if len(out) >= 200:
+                break
+        return out
+    except Exception:
+        return []
 
 
 def read_prio(path, n):
@@ -120,6 +156,75 @@ def bitfield(pieces):
     return base64.b64encode(bytes(b)).decode()
 
 
+def is_pieces(pid):
+    """Whether process pid is a pieces.py, still running."""
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            return b"pieces.py" in f.read()
+    except (OSError, ValueError):
+        return False
+
+
+def owner(state):
+    """The process number STATE/pid names (the part's pieces.py now), or None."""
+    try:
+        with open(os.path.join(state, "pid"), "r", encoding="utf-8") as f:
+            return int(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def same_part(state):
+    """Other pieces.py processes running for this part (STATE among their words: one from before STATE/pid was kept,
+    too)."""
+    me, out = os.getpid(), []
+    want = os.path.realpath(state)
+    try:
+        pids = [int(x) for x in os.listdir("/proc") if x.isdigit()]
+    except OSError:
+        return out
+    for pid in pids:
+        if pid == me:
+            continue
+        try:
+            with open("/proc/%d/cmdline" % pid, "rb") as f:
+                words = [w.decode("utf-8", "replace") for w in f.read().split(b"\0") if w]
+        except OSError:
+            continue
+        if any(w.endswith("pieces.py") for w in words) and any(os.path.realpath(w) == want for w in words if w.startswith("/")):
+            out.append(pid)
+    return out
+
+
+def take_over(state):
+    """An older pieces.py for this part, still running, stopped (told to first: it saves where it got to; then made to,
+    after 25 s), before this one reads where it got to; then this one named in STATE/pid."""
+    old = set(same_part(state))
+    named = owner(state)
+    if named and named != os.getpid() and is_pieces(named):
+        old.add(named)
+    for pid in old:
+        print("pieces.py: %d still runs this part: stopped first" % pid, flush=True)
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    until = time.time() + 25
+    while time.time() < until and any(is_pieces(pid) for pid in old):
+        time.sleep(0.25)
+    for pid in old:
+        if is_pieces(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+            time.sleep(0.5)
+    path = os.path.join(state, "pid")
+    with open(path + ".new", "w", encoding="utf-8") as f:
+        f.write("%d\n" % os.getpid())
+    os.replace(path + ".new", path)
+
+
 def main():
     args = sys.argv[1:]
     port = 51416
@@ -134,14 +239,18 @@ def main():
     os.makedirs(folder, exist_ok=True)
     os.makedirs(state, exist_ok=True)
     status_file, control_file, resume_file = (os.path.join(state, n) for n in ("status.json", "control.json", "resume.dat"))
+    take_over(state)
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))  # (told to stop: where it got to saved first, below)
     ip = outward()
     ses = lt.session({"listen_interfaces": listen_on(port, ip), "enable_dht": False, "enable_lsd": False, "enable_upnp": True,
                       "enable_natpmp": True, "enable_incoming_utp": False, "enable_outgoing_utp": False, "connections_limit": 40,
+                      "announce_to_all_tiers": True, "announce_to_all_trackers": True,  # (every tracker at once: see above)
                       "user_agent": "Cluster pieces/1", "alert_mask": lt.alert.category_t.error_notification | lt.alert.category_t.storage_notification |
                       lt.alert.category_t.status_notification})
     ip_at = time.time()
     ti = lt.torrent_info(torrent)
     n = ti.num_pieces()
+    pl, last_size = ti.piece_length(), ti.piece_size(n - 1) if n else 0
     first, end = max(0, min(first, n)), max(0, min(end, n))
     atp = lt.add_torrent_params()
     if os.path.exists(resume_file):
@@ -152,8 +261,14 @@ def main():
             atp = lt.add_torrent_params()
     atp.ti = ti
     atp.save_path = folder
-    want = read_want(os.path.join(state, "want.txt"), first, end)
-    part = [i for i in range(n) if first <= i < end and (want is None or i in want)]
+    want_file = os.path.join(state, "want.txt")
+
+    def part_now():
+        """Its pieces (want.txt's, else FIRST to END), and want.txt's version."""
+        want, v = read_want(want_file, n)
+        return (list(range(first, end)) if want is None else sorted(want)), v
+    part, ver = part_now()
+    want_at = mtime(want_file)
     prio_file = os.path.join(state, "prio.txt")
 
     def priorities():
@@ -164,7 +279,7 @@ def main():
             out[i] = levels.get(i, 4)
         return out
     mine = priorities()
-    prio_at = os.path.getmtime(prio_file) if os.path.exists(prio_file) else None
+    prio_at = mtime(prio_file)
     atp.piece_priorities = mine
     atp.flags &= ~lt.torrent_flags.auto_managed
     atp.flags &= ~lt.torrent_flags.paused
@@ -177,12 +292,17 @@ def main():
             ctl = read_json(control_file)
             if ctl.get("stop"):
                 break
+            if owner(state) not in (None, os.getpid()):  # (another took this part over)
+                print("pieces.py: %s runs this part now: stopping" % owner(state), flush=True)
+                break
             if bool(ctl.get("paused")) != paused:
                 paused = bool(ctl.get("paused"))
                 h.pause() if paused else h.resume()
-            now_at = os.path.getmtime(prio_file) if os.path.exists(prio_file) else None
-            if now_at != prio_at:  # (its files' priorities changed)
-                prio_at = now_at
+            now_want, now_at = mtime(want_file), mtime(prio_file)
+            if now_want != want_at or now_at != prio_at:  # (its list of pieces changed: some moved to or from another
+                if now_want != want_at:  # computer; or its files' priorities did)
+                    part, ver = part_now()
+                want_at, prio_at = now_want, now_at
                 mine = priorities()
                 h.prioritize_pieces(mine)
             if time.time() - ip_at > 60:  # (its network changed: listened on there too)
@@ -196,13 +316,15 @@ def main():
             # (libtorrent's list of pieces is made afresh each time it's asked for: asked once here, not once a piece,
             # which kept a core busy on a torrent of 27,000 pieces)
             got = list(s.pieces) if s.has_metadata else []
-            have = sum(1 for i in chosen if i < len(got) and got[i])
-            left = sum(ti.piece_size(i) for i in chosen if not (i < len(got) and got[i]))  # (bytes: for the time it has left)
+            missing = [i for i in chosen if not (i < len(got) and got[i])]
+            have = len(chosen) - len(missing)
+            size = lambda ks: len(ks) * pl - (pl - last_size if ks and ks[-1] == n - 1 else 0)  # (bytes: the last piece may be short)
             error = s.errc.message() if s.errc and s.errc.value() else ""
             write_json(status_file, {"have": have, "of": len(chosen), "done": bool(chosen) and have == len(chosen), "down": s.download_rate,
                                      "up": s.upload_rate, "peers": s.num_peers, "state": str(s.state).split(".")[-1], "paused": paused,
                                      "error": error, "upEver": s.all_time_upload, "downEver": s.all_time_download, "at": time.time(),
-                                     "left": left, "bits": bitfield(got) if got else ""})
+                                     "left": size(missing), "wantBytes": size(chosen), "ver": ver, "busy": busy_pieces(h),
+                                     "bits": bitfield(got) if got else ""})
             for a in ses.pop_alerts():  # (a file it couldn't write, say, or where it listens: in its log)
                 if isinstance(a, (lt.file_error_alert, lt.torrent_error_alert, lt.listen_failed_alert, lt.listen_succeeded_alert)):
                     print("pieces.py: %s" % a.message(), flush=True)

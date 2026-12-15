@@ -3,14 +3,18 @@
 // download location"): what cluster/node/pieces.py does on a Pi with Debian's python3-libtorrent, here in the Cluster
 // app with its own libtorrent (2.0.16, built without OpenSSL: no HTTPS trackers), as the service (downloads.py) asks
 // for it through the app (PhoneNative's / ClusterMember.swift's "pieces-start"): only the pieces from first up to end
-// (where state/want.txt lists runs of pieces, "first end" a line, only those of them: the pieces a torrent pi's
-// Transmission began is missing, 2026-11-28; "pieces-available" says "sets" for it),
+// (where state/want.txt lists runs of pieces, "first end" a line, only those of them, wherever they are: the pieces a
+// torrent pi's Transmission began is missing, 2026-11-28; "pieces-available" says "sets" for it; read again as it
+// changes, as pieces moved to or from another computer, 2026-12-14, its "ver N" line said back in its status),
 // into the folder, seeding them while it runs, its status in state/status.json every 2 s (with "bits": which pieces it
-// has, a bitfield in base64), state/control.json obeyed ({"paused": true} pauses it, {"stop": true} ends it), its
+// has, a bitfield in base64; "wantBytes" and "left": its pieces' bytes, and those it hasn't got; "busy": the pieces it
+// has part of), state/control.json obeyed ({"paused": true} pauses it, {"stop": true} ends it), its
 // pieces' own priorities from state/prio.txt, read again as it changes ("first end level" a line, libtorrent's: 7 high,
 // 1 low, 0 not downloaded; each file's priority, 2026-11-30), its progress in state/resume.dat (every 5 minutes and as
-// it ends, so it goes on from there). Peers kept few (40), uTP, DHT and local peer discovery off, as pieces.py. Each
-// part runs on a thread of its own, with a libtorrent session of its own (as pieces.py runs as a program of its own).
+// it ends, so it goes on from there). Peers kept few (40), uTP, DHT and local peer discovery off, as pieces.py; every
+// tracker asked at once, not a tier at a time (a torrent whose first trackers are dead found no peers for minutes,
+// 2026-12-14). Each part runs on a thread of its own, with a libtorrent session of its own (as pieces.py runs as a
+// program of its own).
 #include "ht_pieces.h"
 
 #include <libtorrent/add_torrent_params.hpp>
@@ -33,6 +37,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <fstream>
@@ -159,6 +164,46 @@ std::vector<lt::download_priority_t> priorities(std::vector<int> const& part, in
     return out;
 }
 
+// state/want.txt: runs of pieces ("first end" a line) and its version ("ver N") -> the pieces listed, in order (none:
+// every piece from first to end); ver set to its version (0 without one).
+std::vector<int> want_list(std::string const& text, int n, long long& ver) {
+    std::vector<char> on(static_cast<size_t>(n), 0);
+    std::istringstream lines(text);
+    std::string line;
+    bool any = false;
+    ver = 0;
+    while (std::getline(lines, line)) {
+        std::istringstream f(line);
+        std::string a;
+        long long b = 0;
+        if (!(f >> a >> b)) {
+            continue;
+        }
+        if (a == "ver") {
+            ver = b;
+            continue;
+        }
+        char* stop = nullptr;
+        long long const from = std::strtoll(a.c_str(), &stop, 10);
+        if (stop == a.c_str() || *stop != '\0') {
+            continue;
+        }
+        for (long long i = std::max<long long>(0, from); i < std::min<long long>(b, n); ++i) {
+            on[static_cast<size_t>(i)] = 1;
+            any = true;
+        }
+    }
+    std::vector<int> out;
+    if (any) {
+        for (int i = 0; i < n; ++i) {
+            if (on[static_cast<size_t>(i)]) {
+                out.push_back(i);
+            }
+        }
+    }
+    return out;
+}
+
 char const* state_name(lt::torrent_status::state_t s) {
     switch (s) {
     case lt::torrent_status::checking_files:
@@ -214,6 +259,8 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
         p.set_bool(lt::settings_pack::enable_incoming_utp, false);
         p.set_bool(lt::settings_pack::enable_outgoing_utp, false);
         p.set_int(lt::settings_pack::connections_limit, 40);
+        p.set_bool(lt::settings_pack::announce_to_all_tiers, true);  // (every tracker at once, not a tier at a time)
+        p.set_bool(lt::settings_pack::announce_to_all_trackers, true);
         p.set_str(lt::settings_pack::user_agent, "Cluster pieces/1");
         p.set_int(lt::settings_pack::alert_mask, lt::alert_category::error | lt::alert_category::storage);
         lt::session ses{lt::session_params(p)};
@@ -221,32 +268,23 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
         int const n = ti->num_pieces();
         first = std::max(0, std::min(first, n));
         end = std::max(0, std::min(end, n));
-        std::vector<lt::download_priority_t> mine(static_cast<size_t>(n), lt::dont_download);
-        for (int i = first; i < end; ++i) {
-            mine[static_cast<size_t>(i)] = lt::default_priority;
-        }
+        long long const pl = ti->piece_length();
+        long long const last_size = n > 0 ? ti->piece_size(lt::piece_index_t(n - 1)) : 0;
         // (state/want.txt: runs of pieces, "first end" a line; only those of them, where it lists any)
-        std::istringstream runs(read_file(state + "/want.txt"));
-        std::vector<lt::download_priority_t> only(static_cast<size_t>(n), lt::dont_download);
-        bool listed = false;
-        long long from = 0, to = 0;
-        while (runs >> from >> to) {
-            for (long long i = std::max<long long>(from, first); i < std::min<long long>(to, end); ++i) {
-                only[static_cast<size_t>(i)] = lt::default_priority;
-                listed = true;
-            }
-        }
-        if (listed) {
-            mine = only;
-        }
+        std::string want_text = read_file(state + "/want.txt");
+        long long ver = 0;
         std::vector<int> ours;  // (its part's pieces; "part" is the part itself)
-        for (int i = 0; i < n; ++i) {
-            if (mine[static_cast<size_t>(i)] != lt::dont_download) {
-                ours.push_back(i);
+        auto part_now = [&]() {
+            ours = want_list(want_text, n, ver);
+            if (ours.empty()) {
+                for (int i = first; i < end; ++i) {
+                    ours.push_back(i);
+                }
             }
-        }
+        };
+        part_now();
         std::string prio = read_file(state + "/prio.txt");
-        mine = priorities(ours, n, prio);
+        std::vector<lt::download_priority_t> mine = priorities(ours, n, prio);
         std::vector<int> chosen;  // (those still wanted: a piece only in files not downloaded isn't)
         auto choose = [&]() {
             chosen.clear();
@@ -297,8 +335,13 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
                     h.resume();
                 }
             }
+            std::string const now_want = read_file(state + "/want.txt");
             std::string const now_prio = read_file(state + "/prio.txt");
-            if (now_prio != prio) {  // (its files' priorities changed)
+            if (now_want != want_text || now_prio != prio) {  // (its list of pieces changed, or its files' priorities)
+                if (now_want != want_text) {
+                    want_text = now_want;
+                    part_now();
+                }
                 prio = now_prio;
                 mine = priorities(ours, n, prio);
                 h.prioritize_pieces(mine);
@@ -307,13 +350,30 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
             }
             lt::torrent_status const s = h.status();
             int have = 0;
+            long long want_bytes = 0, left = 0;
             std::vector<unsigned char> bits;
-            if (s.has_metadata && !s.pieces.empty()) {
-                for (int i : chosen) {
-                    if (s.pieces.get_bit(lt::piece_index_t(i))) {
-                        ++have;
-                    }
+            bool const known = s.has_metadata && !s.pieces.empty();
+            for (int i : chosen) {
+                long long const size = i == n - 1 ? last_size : pl;
+                want_bytes += size;
+                if (known && i < s.pieces.size() && s.pieces.get_bit(lt::piece_index_t(i))) {
+                    ++have;
+                } else {
+                    left += size;
                 }
+            }
+            std::string busy;  // (the pieces it has part of just now, at most 200)
+            {
+                std::vector<lt::partial_piece_info> const queue = h.get_download_queue();
+                int listed = 0;
+                for (auto const& q : queue) {
+                    if (listed++ >= 200) {
+                        break;
+                    }
+                    busy += (busy.empty() ? "" : ", ") + std::to_string(static_cast<int>(q.piece_index));
+                }
+            }
+            if (known) {
                 bits.assign(static_cast<size_t>((n + 7) / 8), 0);
                 for (int i = 0; i < n && i < s.pieces.size(); ++i) {
                     if (s.pieces.get_bit(lt::piece_index_t(i))) {
@@ -334,6 +394,7 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
                << ", \"down\": " << s.download_rate << ", \"up\": " << s.upload_rate << ", \"peers\": " << s.num_peers
                << ", \"state\": " << quoted(state_name(s.state)) << ", \"paused\": " << (paused ? "true" : "false") << ", \"error\": " << quoted(error)
                << ", \"upEver\": " << s.all_time_upload << ", \"downEver\": " << s.all_time_download << ", \"at\": " << std::time(nullptr)
+               << ", \"left\": " << left << ", \"wantBytes\": " << want_bytes << ", \"ver\": " << ver << ", \"busy\": [" << busy << "]"
                << ", \"bits\": " << quoted(base64(bits)) << "}";
             write_file(status_file, js.str());
             if (clk::now() - saved > std::chrono::seconds(SAVE_EVERY_S)) {

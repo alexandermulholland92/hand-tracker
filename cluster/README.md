@@ -308,15 +308,35 @@ for that Pi.
   - **Split between computers**, if chosen: **by files** (each computer's Transmission downloads only
     its own files: the biggest first, each to the one with the least so far), or **by pieces** for
     one big file (pieces.py with libtorrent on each computer, as Transmission can't choose pieces).
-    A magnet link's file list is fetched first, on one computer. Up to 4 computers.
+    A magnet link's file list is fetched first, on one computer.
+  - **Which computers:** a checkbox for each (the home too), on **Split it between computers** when
+    adding one and on **Split between computers** in the Transmission list. Each free one is ticked at
+    first; one that can't take a share now is greyed out, with why (busy, not answering, no
+    libtorrent, short of room); each ticked one shows its share. As many as are ticked: no limit.
+    Each takes as much; one short of room for that much is left out, unless its **Allow downloads on
+    low storage** is on (its Downloads settings on the Devices tab, for all its downloads): it takes
+    what fills it down to 1 GB free, and the others share the rest.
   - **A torrent the home's Transmission has begun** can be split too: **Split between computers** on
     its card in the Transmission list. The home's Transmission pauses it and keeps what it has; only
     the pieces it's still missing (of the files it wants) are shared out, about as many to each
     computer free with libtorrent that takes a list of pieces (its part's `want.txt`: pieces.py, and
     the phones' Cluster apps as updated), at least two of them. Each part is copied into the
     Transmission's own files on the home, then its Transmission checks them and goes on, seeding it
-    once it has all of it. **Stop splitting** deletes the parts; the Transmission checks what it has
-    (the pieces copied so far too) and goes on by itself.
+    once it has all of it.
+  - **Stop splitting** (a split as it was added, or one the home's Transmission began): the
+    computers stop downloading it and copy the pieces they have to the home, one at a time; then its
+    Transmission checks them and downloads the rest. Their parts are deleted once copied. **Stop
+    copying** then keeps what's copied so far and deletes the rest.
+  - **A slow computer helped:** one done with its own share takes over part of what one still
+    downloading has left, where that one has more than 2 minutes left at its speed (watched for 30
+    seconds first): pieces it hasn't begun (by pieces) or whole files it hasn't begun (by files), as
+    much as makes the two finish about together. Each part's list has a version its computer says
+    back, so a part counts as downloaded only once its computer has it as it is now. Its line says
+    what was taken over.
+  - **Its card** says how much all its computers have downloaded so far, of its size (the files it
+    downloads), and each computer's line how much of its own share.
+  - **Pause** (any download on other computers, split or not): **Pause downloading and copying**,
+    or **Pause downloading, keep copying to** the home: what they've finished is still copied.
   - **Files**: each download on other computers has the same drop-down. A file's priority goes to the
     device downloading it: its own Transmission's priority (a file not downloaded, not wanted there),
     or, for a part by pieces, its pieces' priorities (`prio.txt` beside the part: each piece takes its
@@ -424,8 +444,10 @@ python3 cluster/test_downloads.py
 This checks downloads on other computers with three simulated (the home and two others): the most
 free network chosen, a download copied to the home and taken over there, splitting by files and by
 pieces (and a magnet link's file list first), a torrent the home's Transmission began split by the
-pieces it's missing, the home's own share of each split (none while it records), keeping on
-seeding then handing over, pausing, recording, removing, and what's refused. Its stand-in Transmissions and pieces.py "download" from
+pieces it's missing, the home's own share of each split (none while it records), the computers
+ticked, shares on low storage, a slow computer helped (by pieces and by files), a split stopped
+partway (copied, then the home's Transmission goes on), keeping on seeding then handing over,
+pausing (with copying going on, or not), recording, removing, and what's refused. Its stand-in Transmissions and pieces.py "download" from
 a folder at a steady pace.
 
 ```bash
