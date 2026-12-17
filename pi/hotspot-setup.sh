@@ -15,7 +15,9 @@
 # once: on a second interface beside a network, the hotspot shows up but no phone can join it.)
 # The hotspot comes on once the Pi has been without a network for about half a minute (at boot,
 # or out of range) and none it knows can be joined (a network it knows still in range, which it
-# dropped off, is joined again first, tried for three minutes), on 2.4 GHz channel 6. While no phone is on it, every three minutes the Pi
+# dropped off, is joined again first, tried for three minutes; one the router moved it off, by
+# steering it to its other band with a move that failed, is joined again at once), on 2.4 GHz
+# channel 6. While no phone is on it, every three minutes the Pi
 # looks for a network it knows, and joins it if one is in range (the hotspot goes off); while a
 # phone is on it, it stays. A phone on the hotspot can have the Pi join a network (Remote
 # recording's Wi-Fi), and then reaches it there, or over Tailscale.
@@ -131,6 +133,30 @@ join_known() {
   return 1
 }
 
+# Moved off by the router: it steered wlan0 to its other band (802.11v), the Wi-Fi chip went by
+# itself, and the move failed at the handshake ("IE in 3/4 msg does not match": the router's
+# security details differ on its other band, so the handshake is refused, as it should be).
+# NetworkManager takes that for a wrong password ("no-secrets") and doesn't join again by itself,
+# though the network is fine. The network wlan0 was on (its uuid), when that failure is the last
+# thing that happened to wlan0; 2 while NetworkManager hasn't given up on it yet. (pi, 2026-12-15:
+# the router steering it about once a minute, and pi off ~45 s of each minute, waiting for a look.)
+moved_off() {
+  local j last uuid
+  j=$(journalctl -q --no-pager -o cat --since "-40 sec" -u NetworkManager -u wpa_supplicant 2>/dev/null)
+  grep -qF "IE in 3/4 msg does not match" <<<"$j" || return 1
+  last=$(grep -F "device ($IF): state change:" <<<"$j" | grep -vF "failed -> disconnected" | tail -n 1)
+  case "$last" in
+    *"need-auth -> failed (reason 'no-secrets'"*) ;;
+    *"-> need-auth "*) return 2 ;;
+    *) return 1 ;;
+  esac
+  uuid=$(journalctl -q --no-pager -o cat -b -r -u NetworkManager 2>/dev/null |
+    grep -m 1 -F "device ($IF): Activation: starting connection" |
+    sed -n "s/.*(\([0-9a-f-]\{36\}\))$/\1/p")
+  [ -n "$uuid" ] && [ "$(nmcli -g 802-11-wireless.mode connection show uuid "$uuid" 2>/dev/null)" != ap ] || return 1
+  echo "$uuid"
+}
+
 # Hotspot mode (switched on from remote recording's device settings, which leaves this file in
 # the logged-in person's /run/user): the hotspot stays on whatever networks are in range, until
 # it's switched off there (or the Pi restarts).
@@ -169,6 +195,22 @@ fi
 # connected), left alone: joining it again only knocked the Pi off it (pi, 2026-11-20 14:49, when
 # iw didn't see the link for a moment).
 case "$(nmcli -g GENERAL.STATE device show "$IF" 2>/dev/null)" in [4-9]0\ *|100\ *) exit 0 ;; esac
+# Moved off by the router (moved_off, above): joined again at once, not after the half minute below.
+# (Its leaving runs this at once, through the dispatcher.)
+for _ in 1 2 3 4 5; do
+  uuid=$(moved_off)
+  r=$?
+  [ "$r" = 2 ] || break
+  sleep 1
+done
+if [ "$r" = 0 ]; then
+  if nmcli --wait 30 connection up uuid "$uuid" ifname "$IF" >/dev/null 2>&1; then
+    log "joined $(nmcli -g connection.id connection show uuid "$uuid" 2>/dev/null) again at once: the router moved it to its other band, and the move failed"
+    rm -f "$SINCE"
+    exit 0
+  fi
+  case "$(nmcli -g GENERAL.STATE device show "$IF" 2>/dev/null)" in [4-9]0\ *|100\ *) exit 0 ;; esac
+fi
 [ -f "$SINCE" ] || echo "$now" > "$SINCE"
 off=$(( now - $(cat "$SINCE") ))
 if [ "${1:-}" = now ] || [ $off -ge 25 ]; then
