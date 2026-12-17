@@ -1624,7 +1624,8 @@
       const now = p.turn ? ` · ${mine ? "putting what it has in place" : `copying what it has to ${home.name}`}${p.copyRate ? ` (${rate(p.copyRate)})` : ""}` : "";
       // (how much of its share it has, of its share: the user, 2026-12-14, "Card + each computer")
       const amount = p.size > 0 ? `${bytes(p.got || 0)} of ${bytes(p.size)} (${pct1(p.pct)})` : pct1(p.pct);
-      // (a split's part keeps within pi's Transmission's presets, one shared total: the user, 2026-12-16)
+      // (a part on another computer, split or not, keeps within pi's Transmission's presets, one shared total: the user,
+      // 2026-12-16 and 2026-12-17)
       const lim = p.limits ? ` · within ${home.name}'s limits (↓ ${p.limits.down == null ? "any" : rate(p.limits.down)} ↑ ${p.limits.up == null ? "any" : rate(p.limits.up)}, ${p.limits.peers} peers)` : "";
       words = `${amount}${left ? ` · ${left}` : ""} · ↓ ${rate(p.down)} ↑ ${rate(p.up)}${peers}${lim}${there}${now}${p.free === false ? ` (waiting: ${p.why || "busy"})` : ""}`;
     } else if (p.state === "copied") words = mine ? "in place" : `copied to ${home.name}`;
@@ -1732,9 +1733,9 @@
       // out of 2 gigabytes")
       el("div", { className: "cams" }, `${d.state === "downloading" && d.want != null ? `${bytes(d.got || 0)} of ${bytes(d.want)} · ` : ""}${where}${then} · ` +
         `into ${homeRel(d.folder, add.browsing && add.browsing.home)}${d.paused ? (d.pauseCopy ? ` · paused (still copying to ${home.name})` : " · paused") : ""}` +
-        // (a split waiting its place in pi's Transmission's queues: paused on its computers, still copying what they have)
+        // (one waiting its place in pi's Transmission's queues: paused on its computers, still copying what they have)
         (d.queued ? ` · waits its place: ${home.name}'s Transmission ${d.queued === "download" ? "downloads" : "seeds"} at most ${queueSize(d.queued)} at once` +
-          ` (split downloads among them); what's finished is still copied to ${home.name}` : "") +
+          ` (downloads on other computers among them); what's finished is still copied to ${home.name}` : "") +
         (going && !d.paused && !d.unsplit ? ` · ${timeLeft(spreadLeft(d)) || "time left not known yet"}` : "")),
       d.error ? el("div", { className: "warn-line" }, "⚠ " + d.error) : "",
       ...(going ? d.parts.map((p) => partLine(home, p, d.unsplit)) : []),

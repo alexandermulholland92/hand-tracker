@@ -813,8 +813,9 @@ def pause_copy_turns():
 def presets_and_pacing():
     """(in this process, the module itself) The user, 2026-12-16: copies to pi warm up over a minute ("1 minute"); turns
     of 5 minutes where another is waiting, 10 s between ("5 minute turns, 10 second pause"); copying held while
-    Jellyfin plays ("Hold cluster work during play": pi's turtle on); split downloads within pi's Transmission's presets
-    as one shared total ("One shared total": its queues, "How many seed at once", speeds, the turtle's, peers, uTP);
+    Jellyfin plays ("Hold cluster work during play": pi's turtle on); downloads on other computers, split or not (the
+    user, 2026-12-17: "Yes add them to the shared limits too"), within pi's Transmission's presets as one shared total
+    ("One shared total": its queues, "How many seed at once", speeds, the turtle's, peers, uTP);
     "Ask for more peers" for downloads on other computers; a download on one other computer split ("Transmission
     torrents downloading on another computer still have the option to split")."""
     sys.path.insert(0, os.path.join(HERE, "node", "modules"))
@@ -851,7 +852,7 @@ def presets_and_pacing():
         "created": created, "paused": False, "files": [[did + "/a", 1000]], "pieceLength": 100, "pieces": 10, "size": 1000, "pads": [],
         "parts": [{"device": d, "pieces": [k * 5, k * 5 + 5], "state": "downloading", "copied": [0, 0], "copiedBytes": 0} for k, d in enumerate(devices)]}
     one = {"id": "d5555555555", "hash": "5" * 40, "name": "On pie", "folder": HERE, "after": "home", "split": None, "state": "downloading",
-           "created": now - 10, "paused": False, "files": [["One/a", 1000]], "pieceLength": 100, "pieces": 10, "size": 1000, "pads": [],
+           "created": now - 45, "paused": False, "files": [["One/a", 1000]], "pieceLength": 100, "pieces": 10, "size": 1000, "pads": [],
            "parts": [{"device": "pie", "files": None, "state": "downloading", "copied": [0, 0], "copiedBytes": 0}]}
     first, second = split("d6666666666", now - 60, ["pie", "rhubarb"]), split("d7777777777", now - 30, ["pie", "rhubarb"])
     mem = D.book(node)
@@ -864,8 +865,8 @@ def presets_and_pacing():
     try:
         for n in ("pie", "rhubarb"):
             D._beats[n] = {"at": now, "free": True, "ready": True, "copyV": D.COPY_V, "pieces": True, "sets": True}
-        # pi's Transmission: the turtle on (50 KB/s each way), 2 download at once (it has 1 going), 50 peers (10 in use), 20 a torrent, uTP on
-        D._presets.update(at=now, ok=True, turtle=True, down=50000, up=50000, peers=50, perTorrent=20, dlQueue=2, seedQueue=10, utp=True,
+        # pi's Transmission: the turtle on (50 KB/s each way), 3 download at once (it has 1 going), 50 peers (10 in use), 20 a torrent, uTP on
+        D._presets.update(at=now, ok=True, turtle=True, down=50000, up=50000, peers=50, perTorrent=20, dlQueue=3, seedQueue=10, utp=True,
                           useDown=0, useUp=0, usePeers=10, downloading=1, seeding=3)
         D.plan_presets(node, mem, now)
         out["limits"] = {k: dict(v) for k, v in D._limits.items()}
@@ -904,12 +905,13 @@ def presets_and_pacing():
             getattr(D, n).update(keep[n])
         mem["list"] = [x for x in mem["list"] if x not in (first, second, one)]
         sys.path.pop(0)
-    k1, k2 = (first["id"], 0), (first["id"], 1)
-    check("Split downloads within pi's presets, one shared total: the first added runs, the next waits its place (2 at once, 1 of pi's own); the turtle's speeds and "
-          "a torrent's peers shared between its computers; uTP as pi has it; one not split left as it is",
-          out["limits"] == {k1: {"down": 25000, "up": 25000, "peers": 10, "utp": True}, k2: {"down": 25000, "up": 25000, "peers": 10, "utp": True}}
+    k1, k2, k3 = (first["id"], 0), (first["id"], 1), (one["id"], 0)
+    check("Downloads on other computers within pi's presets, one shared total, split or not: the first two added run, the next waits its place (3 at once, "
+          "1 of pi's own); the turtle's speeds shared between their three parts, a torrent's peers between its computers; uTP as pi has it",
+          out["limits"] == {k1: {"down": 16666, "up": 16666, "peers": 10, "utp": True}, k2: {"down": 16666, "up": 16666, "peers": 10, "utp": True},
+                            k3: {"down": 16666, "up": 16666, "peers": 20, "utp": True}}
           and out["queued"] == {second["id"]: "download"} and out["want"].get(k1) == (out["limits"][k1], False)
-          and out["want"].get((second["id"], 0)) == (None, True) and out["want"].get((one["id"], 0)) == (None, False), out)
+          and out["want"].get((second["id"], 0)) == (None, True) and out["want"].get(k3) == (out["limits"][k3], False), out)
     check("Copying to pi held while its turtle's on (Jellyfin playing); a turn goes on past 5 minutes only with nobody waiting; then 10 s before the next",
           out["held"] != "" and out["cutHeld"] == out["held"] and out["cutAlone"] == "" and out["cutOther"] == "another computer's turn"
           and abs(out["rest"] - D.TURN_GAP_S) < 0.01, out)

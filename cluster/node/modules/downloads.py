@@ -51,11 +51,12 @@ How:
   has pieces to send), then 10 s with none; each turn begins at 256 KB/s, twice that every 15 s, full speed after a
   minute. While pi's Transmission's turtle is on (Jellyfin playing: the turtle service turns it on), nothing is copied
   (the user: "Hold cluster work during play").
-- Split downloads keep to pi's Transmission's presets (the user, 2026-12-16: "All split downloads should follow turtle
-  mode and the other preset settings, such as seeding amount and peer limit" -> "One shared total"): pi's Transmission
-  and every split part on every computer together within its speed limits (the turtle's while it's on), its peers in
-  all (each split's per-torrent peers shared between its computers), and its queues (how many download, and seed, at
-  once: a split waiting its place is paused on its computers, still copying what it has); uTP as pi's.
+- Downloads on other computers, split or not, keep to pi's Transmission's presets (the user, 2026-12-16: "All split
+  downloads should follow turtle mode and the other preset settings, such as seeding amount and peer limit" -> "One
+  shared total"; 2026-12-17, those whole on one other computer too: "Yes add them to the shared limits too"): pi's
+  Transmission and every part on every other computer together within its speed limits (the turtle's while it's on),
+  its peers in all (each split's per-torrent peers shared between its computers), and its queues (how many download,
+  and seed, at once: one waiting its place is paused on its computers, still copying what it has); uTP as pi's.
 - Each download on other computers asks its trackers for more peers on its own button, and with "Ask for more peers"
   for every torrent (the user, 2026-12-16); each computer asks for its part.
 - Its own Transmission's peers are kept few (40 in all, 20 a torrent, 2 downloading at once), as the router hung at
@@ -133,7 +134,7 @@ CHECK_WAIT_S = 30  # a piece that came wrong (read before its computer's Transmi
 CHECK_TRIES = 4  # at most so many times: then it's kept as it came (the home's Transmission checks it as it takes it over)
 COPY_V = 2  # (what a computer says it copies by: 2, turns told apart by their number, the next given with the last piece)
 OLD_COPY = False  # (the checks: a computer as one from before 2026-12-14 copies)
-# (split downloads within pi's Transmission's presets, 2026-12-16: see above)
+# (downloads on other computers, split or not, within pi's Transmission's presets, 2026-12-16/17: see above)
 PRESETS_EVERY_S = 5  # (the home) pi's Transmission's presets and use read again this often
 PRESETS_KEEP_S = 600  # (pi's Transmission not answering: its presets as last read kept this long)
 SPEED_FLOOR = 1000  # a running split part's least share of a speed limit (bytes a second), or 2% of the limit
@@ -159,7 +160,7 @@ _turn = {"holder": None, "beat": 0.0, "told": None, "since": 0.0, "rest": 0.0}
 _presets = {"at": 0.0, "ok": False}  # (the home) pi's Transmission's presets and use, as last read (read_presets)
 _limits = {}  # (the home) (download id, part) -> what that part keeps to: {"down", "up": bytes a second or None, "peers", "utp"}
 _limits_were = {}  # (the home) the same, as last worked out (what each was given, against what it uses)
-_queued = {}  # (the home) split downloads waiting their place in pi's queues (paused on their computers) -> "download" or "seed"
+_queued = {}  # (the home) downloads on other computers waiting their place in pi's queues (paused there) -> "download" or "seed"
 _asks = {}  # (the home) download id -> when its trackers were last asked for more peers (its computers each ask once)
 _saved = [0.0]  # (the home) when the list of downloads was last written out as pieces came (take_piece)
 _seen = {}  # (the home) (download id, part) -> which pieces its computer had at its word before last, and at its last (bytes)
@@ -821,7 +822,7 @@ def reconcile(node, home, a, torrents, running, ok):
             if ready(node):
                 start_own(node)
             return
-    # (uTP as pi's Transmission has it, for a split's part: the home says so with its limits, 2026-12-16)
+    # (uTP as pi's Transmission has it, for a download's part, split or not: the home says so with its limits, 2026-12-16/17)
     utp = next((w["limits"]["utp"] for w in tr_wants if isinstance(w.get("limits"), dict) and isinstance(w["limits"].get("utp"), bool)), None)
     if utp is not None and utp != _dev["utp"]:
         try:
@@ -891,7 +892,7 @@ def reconcile(node, home, a, torrents, running, ok):
 
 
 def own_limits(node, w, t):
-    """Its own Transmission's torrent kept to what the home says: a split's part, within pi's Transmission's presets
+    """Its own Transmission's torrent kept to what the home says: a download's part, within pi's Transmission's presets
     (its speeds, its peers; the user, 2026-12-16: "One shared total"); none said, no speed limit and its peers as ever."""
     lim = w.get("limits") if isinstance(w.get("limits"), dict) else {}
     want = {"downloadLimited": isinstance(lim.get("down"), (int, float)), "uploadLimited": isinstance(lim.get("up"), (int, float)),
@@ -1208,7 +1209,7 @@ def pieces_reconcile(node, home, wants, ok):
         d = pieces_dir(node, w["id"])
         ctl = os.path.join(d, ".pieces")
         os.makedirs(ctl, exist_ok=True)
-        # (paused or not; a split's part kept within pi's Transmission's presets: its speeds (bytes a second), peers and
+        # (paused or not; a part kept within pi's Transmission's presets: its speeds (bytes a second), peers and
         # uTP, 2026-12-16; and "Ask for more peers": when, its trackers asked once each time it changes)
         said = {"paused": bool(w.get("paused") or not ok)}
         lim = w.get("limits") if isinstance(w.get("limits"), dict) else {}
@@ -2343,7 +2344,7 @@ def wants_for(node, mem, worker, reps):
                     w["stats"] = True  # (a computer from before 2026-12-14 says which only with how far each file has got)
             if (e.get("tr") or {}).get("unsplit"):  # (its split stopped: no more downloading; which pieces it has, said)
                 w.update(paused=True, stats=True, bits=True)
-            # (a split's part: within pi's Transmission's presets, or paused while it waits its place in its queues; its
+            # (a part, split or not: within pi's Transmission's presets, or paused while it waits its place in its queues; its
             # Transmission's copy stopped as the rest was split between computers: paused for good. Copying goes on)
             if _limits.get((e["id"], idx)):
                 w["limits"] = _limits[(e["id"], idx)]
@@ -2611,8 +2612,9 @@ def take_piece(node, did, idx, r, at, data, k=None):
         return 200, {"ok": True, "next": [len(rs), 0] if end else [r, at], **(more_of(e, idx, p, k) if end else {})}
 
 
-# ----- split downloads within pi's Transmission's presets (the user, 2026-12-16: "All split downloads should follow
-# turtle mode and the other preset settings, such as seeding amount and peer limit" -> "One shared total") -----
+# ----- downloads on other computers within pi's Transmission's presets (the user, 2026-12-16: "All split downloads
+# should follow turtle mode and the other preset settings, such as seeding amount and peer limit" -> "One shared total";
+# 2026-12-17, those whole on one other computer too: "Yes add them to the shared limits too") -----
 PRESET_FIELDS = ["alt-speed-enabled", "alt-speed-down", "alt-speed-up", "speed-limit-down-enabled", "speed-limit-down", "speed-limit-up-enabled",
                  "speed-limit-up", "peer-limit-global", "peer-limit-per-torrent", "download-queue-enabled", "download-queue-size",
                  "seed-queue-enabled", "seed-queue-size", "queue-stalled-enabled", "utp-enabled", "units"]
@@ -2620,7 +2622,8 @@ PRESET_FIELDS = ["alt-speed-enabled", "alt-speed-down", "alt-speed-up", "speed-l
 
 def read_presets(node):
     """(the home) Its Transmission's presets (the turtle, its speed limits, peers, queues, uTP), and what its own torrents
-    use of them now (their speeds, peers, how many download and seed), for split downloads to keep within: plan_presets."""
+    use of them now (their speeds, peers, how many download and seed), for downloads on other computers to keep within:
+    plan_presets."""
     A = apps_mod(node) if getattr(node, "modules", None) is not None else None
     if not A:
         return
@@ -2680,9 +2683,10 @@ def would_use(rate, given):
 
 
 def plan_presets(node, mem, now):
-    """(the home) What each split download's parts keep to now, as one shared total with its Transmission's own torrents
-    (the user, 2026-12-16: "One shared total"): its queues first (how many download at once, then how many seed (the
-    user: "How many seed at once"), split downloads after its own, the first added first: one waiting its place is
+    """(the home) What each download's parts on other computers (split or not: the user, 2026-12-17, "Yes add them to
+    the shared limits too") keep to now, as one shared total with its Transmission's own torrents (the user,
+    2026-12-16: "One shared total"): its queues first (how many download at once, then how many seed (the user: "How
+    many seed at once"), downloads on other computers after its own, the first added first: one waiting its place is
     paused on its computers (_queued), what they've finished still copied here); then its speed limits (the turtle's
     while it's on) and its peers in all, less what its own torrents use now, shared out between the parts running by
     what each uses (share_out); a torrent's peers shared between the computers of a split; uTP as it has it."""
@@ -2696,8 +2700,8 @@ def plan_presets(node, mem, now):
     seed_free = None if P["seedQueue"] is None else P["seedQueue"] - P["seeding"]
     running = []
     for e in sorted(mem["list"], key=lambda e: e.get("created", 0)):
-        if not is_split(e) or e["state"] not in ("downloading", "metadata", "seeding") or e.get("paused") or (e.get("tr") or {}).get("unsplit") \
-                or e["id"] in _finishing:
+        # (every one in its book is on other computers: one on pi alone is its Transmission's own)
+        if e["state"] not in ("downloading", "metadata", "seeding") or e.get("paused") or (e.get("tr") or {}).get("unsplit") or e["id"] in _finishing:
             continue
         downloading = e["state"] != "seeding" and any(p["state"] == "downloading" and not p.get("stopped") for p in e["parts"])
         if downloading:
@@ -2715,7 +2719,7 @@ def plan_presets(node, mem, now):
         if was.get(did) != why:
             e = entry_of(mem, did)
             n = P["dlQueue"] if why == "download" else P["seedQueue"]
-            node.event("downloads", "%s waits its place: %s's Transmission %s at most %d at once (split downloads among them)." % (
+            node.event("downloads", "%s waits its place: %s's Transmission %s at most %d at once (downloads on other computers among them)." % (
                 e["name"], node.name, "downloads" if why == "download" else "seeds", n))
     if not running:
         return
