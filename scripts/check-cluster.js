@@ -298,8 +298,9 @@ app.whenReady().then(async () => {
       try {
         await js("window.__asked = []; window.confirm = (q) => (window.__asked.push(q), true); document.getElementById('handTrackerLink').click(); null");
         const offered = await until(async () => gotten.length && /Downloading Hand Tracker/.test(await js("document.getElementById('message').textContent")) && js("window.__asked"));
+        // (worded as "Cluster couldn't find it" where its installs say it was installed here, as on a computer that has it)
         check("...not on this computer: its download offered, this system's file from the Latest build",
-          !!offered && /Hand Tracker isn't on this computer yet\. Download it/.test(offered[0]) && gotten.length === 1 && fileRe.test(gotten[0]) && /\/latest-build\/(HandTracker-|hand-tracker_)/.test(gotten[0]), { offered, gotten });
+          !!offered && /(Hand Tracker isn't on this computer yet|Cluster couldn't find Hand Tracker on this computer)\. Download it/.test(offered[0]) && gotten.length === 1 && fileRe.test(gotten[0]) && /\/latest-build\/(HandTracker-|hand-tracker_)/.test(gotten[0]), { offered, gotten });
       } finally {
         shell.openExternal = realOpen;
         delete process.env.HT_CLUSTER_OPEN_APP_MISSING;

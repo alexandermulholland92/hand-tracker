@@ -8,7 +8,9 @@
 // changes, as pieces moved to or from another computer, 2026-12-14, its "ver N" line said back in its status),
 // into the folder, seeding them while it runs, its status in state/status.json every 2 s (with "bits": which pieces it
 // has, a bitfield in base64; "wantBytes" and "left": its pieces' bytes, and those it hasn't got; "busy": the pieces it
-// has part of), state/control.json obeyed ({"paused": true} pauses it, {"stop": true} ends it), its
+// has part of), state/control.json obeyed ({"paused": true} pauses it, {"stop": true} ends it; "down", "up", "peers"
+// and "utp" kept to where it says them: a split's part within pi's Transmission's presets, 2026-12-16; "announce", a
+// time, asks its trackers for more peers once each time it changes), its
 // pieces' own priorities from state/prio.txt, read again as it changes ("first end level" a line, libtorrent's: 7 high,
 // 1 low, 0 not downloaded; each file's priority, 2026-11-30), its progress in state/resume.dat (every 5 minutes and as
 // it ends, so it goes on from there). Peers kept few (40), uTP, DHT and local peer discovery off, as pieces.py; every
@@ -104,6 +106,23 @@ bool said(std::string const& json, char const* key) {
     }
     at = json.find_first_not_of(" \t\r\n", at + 1);
     return at != std::string::npos && json.compare(at, 4, "true") == 0;
+}
+
+// ({"key": 123.5}: its number, 0 where it isn't there or isn't one)
+double number(std::string const& json, char const* key) {
+    std::string k = std::string("\"") + key + "\"";
+    size_t at = json.find(k);
+    if (at == std::string::npos) {
+        return 0;
+    }
+    at = json.find(':', at + k.size());
+    if (at == std::string::npos) {
+        return 0;
+    }
+    char const* start = json.c_str() + at + 1;
+    char* end = nullptr;
+    double const v = std::strtod(start, &end);
+    return end == start ? 0 : v;
 }
 
 std::string quoted(std::string const& s) {
@@ -321,6 +340,8 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
         auto saved = clk::now();
         bool paused = false;
         std::string problem;
+        std::string kept = "?";  // (the limits it keeps to now, as control.json said them last)
+        double asked = number(read_file(control_file), "announce");  // (asked before it began: it asks as it starts anyway)
         while (!part->stop) {
             std::string const ctl = read_file(control_file);
             if (said(ctl, "stop")) {
@@ -333,6 +354,29 @@ void run(std::shared_ptr<Part> part, std::shared_ptr<lt::torrent_info> ti, std::
                     h.pause();
                 } else {
                     h.resume();
+                }
+            }
+            // (a split's part kept within pi's Transmission's presets, as the home says: its speeds in bytes a second,
+            // its peers and uTP; none said, as before. And "Ask for more peers": its trackers asked once each time
+            // "announce" changes, 2026-12-16)
+            double const down = number(ctl, "down"), up = number(ctl, "up"), peers = number(ctl, "peers");
+            bool const utp = said(ctl, "utp");
+            std::string const now_kept = std::to_string(down) + " " + std::to_string(up) + " " + std::to_string(peers) + (utp ? " u" : "");
+            if (now_kept != kept) {
+                kept = now_kept;
+                lt::settings_pack q;
+                q.set_int(lt::settings_pack::download_rate_limit, down > 0 ? static_cast<int>(down) : 0);
+                q.set_int(lt::settings_pack::upload_rate_limit, up > 0 ? static_cast<int>(up) : 0);
+                q.set_int(lt::settings_pack::connections_limit, peers > 0 ? static_cast<int>(peers) : 40);
+                q.set_bool(lt::settings_pack::enable_incoming_utp, utp);
+                q.set_bool(lt::settings_pack::enable_outgoing_utp, utp);
+                ses.apply_settings(q);
+            }
+            double const ask = number(ctl, "announce");
+            if (ask > 0 && ask != asked) {
+                asked = ask;
+                if (!paused) {
+                    h.force_reannounce();
                 }
             }
             std::string const now_want = read_file(state + "/want.txt");

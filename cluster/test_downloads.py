@@ -809,6 +809,118 @@ def pause_copy_turns():
           out == [None, [e["id"], 0], None], out)
 
 
+
+def presets_and_pacing():
+    """(in this process, the module itself) The user, 2026-12-16: copies to pi warm up over a minute ("1 minute"); turns
+    of 5 minutes where another is waiting, 10 s between ("5 minute turns, 10 second pause"); copying held while
+    Jellyfin plays ("Hold cluster work during play": pi's turtle on); split downloads within pi's Transmission's presets
+    as one shared total ("One shared total": its queues, "How many seed at once", speeds, the turtle's, peers, uTP);
+    "Ask for more peers" for downloads on other computers; a download on one other computer split ("Transmission
+    torrents downloading on another computer still have the option to split")."""
+    sys.path.insert(0, os.path.join(HERE, "node", "modules"))
+    import downloads as D
+
+    class Mem(dict):
+        def save(self):
+            pass
+
+    class Node:
+        name, simulate, state_dir = "pi", True, "."
+        mem = Mem()
+
+        def memory(self, _):
+            return self.mem
+
+        def event(self, *a, **k):
+            pass
+
+    node, now, inf = Node(), time.time(), float("inf")
+    # Warm-up: 256 KB/s at first, twice that each quarter of WARM_S, full speed after
+    r0, r1 = D.warm_rate(0), D.warm_rate(D.WARM_S / 4)
+    warm = (r0 == D.WARM_START and abs(r1 / r0 - 2) < 0.01 and D.warm_rate(D.WARM_S) is None and D.warm_bytes(D.WARM_S) == inf
+            and 0 < D.warm_bytes(D.WARM_S / 4) < D.warm_bytes(D.WARM_S / 2) and D.warm_chunk(0) == 128 << 10 and D.warm_chunk(D.WARM_S) == D.PIECE)
+    # A speed limit shared out: one using little keeps what it uses, the rest share what's left; never below the floor
+    s1 = D.share_out(1000000, 200000, [("a", 100000), ("b", inf), ("c", inf)])
+    s2 = D.share_out(None, 0, [("a", 5)])
+    s3 = D.share_out(50000, 60000, [("a", inf), ("b", inf)])
+    check("Copies warm up (256 KB/s, twice that every 15 s, full after a minute); a speed limit shared out as each would use it, none below the floor",
+          warm and s1 == {"a": 100000, "b": 350000, "c": 350000} and s2 == {"a": None} and s3 == {"a": 1000, "b": 1000}, (r0, r1, s1, s2, s3))
+
+    split = lambda did, created, devices: {
+        "id": did, "hash": did[1:].ljust(40, "0")[:40], "name": did, "folder": HERE, "after": "home", "split": "pieces", "state": "downloading",
+        "created": created, "paused": False, "files": [[did + "/a", 1000]], "pieceLength": 100, "pieces": 10, "size": 1000, "pads": [],
+        "parts": [{"device": d, "pieces": [k * 5, k * 5 + 5], "state": "downloading", "copied": [0, 0], "copiedBytes": 0} for k, d in enumerate(devices)]}
+    one = {"id": "d5555555555", "hash": "5" * 40, "name": "On pie", "folder": HERE, "after": "home", "split": None, "state": "downloading",
+           "created": now - 10, "paused": False, "files": [["One/a", 1000]], "pieceLength": 100, "pieces": 10, "size": 1000, "pads": [],
+           "parts": [{"device": "pie", "files": None, "state": "downloading", "copied": [0, 0], "copiedBytes": 0}]}
+    first, second = split("d6666666666", now - 60, ["pie", "rhubarb"]), split("d7777777777", now - 30, ["pie", "rhubarb"])
+    mem = D.book(node)
+    mem["list"] += [first, second, one]
+    names = ("_presets", "_limits", "_limits_were", "_queued", "_asks", "_seen", "_reports", "_beats", "_turn")
+    keep = {n: dict(getattr(D, n)) for n in names}
+    keep_fns = D.nudge, D.split_between
+    D.nudge = lambda *x: None
+    out = {}
+    try:
+        for n in ("pie", "rhubarb"):
+            D._beats[n] = {"at": now, "free": True, "ready": True, "copyV": D.COPY_V, "pieces": True, "sets": True}
+        # pi's Transmission: the turtle on (50 KB/s each way), 2 download at once (it has 1 going), 50 peers (10 in use), 20 a torrent, uTP on
+        D._presets.update(at=now, ok=True, turtle=True, down=50000, up=50000, peers=50, perTorrent=20, dlQueue=2, seedQueue=10, utp=True,
+                          useDown=0, useUp=0, usePeers=10, downloading=1, seeding=3)
+        D.plan_presets(node, mem, now)
+        out["limits"] = {k: dict(v) for k, v in D._limits.items()}
+        out["queued"] = dict(D._queued)
+        want = {(w["id"], w["part"]): w for w in D.wants_for(node, mem, "pie", {})}
+        out["want"] = {k: (w.get("limits"), w["paused"]) for k, w in want.items()}
+        out["held"] = D.held(node)
+        D._turn.update(holder=[first["id"], 0], since=now - 1, beat=now, told=None, rest=0)
+        out["cutHeld"] = D.cut_turn(node, mem, [first["id"], 0], now)
+        # The turtle off: a turn goes on past TURN_S only while no other computer has pieces waiting
+        D._presets.update(turtle=False, down=None, up=None)
+        D._turn.update(since=now - D.TURN_S - 1, othersFor=None)
+        out["cutAlone"] = D.cut_turn(node, mem, [first["id"], 0], now)
+        first["parts"][1]["batch"] = {"k": 1}
+        D._turn.update(othersFor=None)
+        out["cutOther"] = D.cut_turn(node, mem, [first["id"], 0], now)
+        first["parts"][1]["batch"] = None
+        D._turn.update(holder=None, since=now)
+        D.end_turn(node, now)
+        out["rest"] = D._turn["rest"] - now
+        # Ask for more peers: every download on other computers, each of its computers once
+        out["asked"] = D.ask_peers(node)
+        out["announce"] = {w["id"]: w.get("announce") for w in D.wants_for(node, mem, "rhubarb", {})}
+        # A computer's words about its Transmission's copy and its part by pieces of one download, told apart
+        reps = {(one["hash"], False): {"pct": 0.5}, (one["hash"], True): {"pct": 0.25}}
+        out["reps"] = (D.rep_of(reps, one, one["parts"][0]), D.rep_of(reps, one, {"pieces": [0, 5]}))
+        # A download on one other computer split: pie has pieces 0-3, the other 6 shared out; pie's copy stopped, what it has copied
+        D._seen[(one["id"], 0)] = (None, bytes([0xF0, 0x00]))
+        out["could"] = D.can_split_more(one)
+        D.split_between = lambda node, size, whole, pieces=False, sets=False, only=None: (["pi", "rhubarb"], {}, {"pi": size / 2, "rhubarb": size / 2}, {})
+        out["split"] = D.split_other(node, {"id": one["id"]})
+    finally:
+        D.nudge, D.split_between = keep_fns
+        for n in names:
+            getattr(D, n).clear()
+            getattr(D, n).update(keep[n])
+        mem["list"] = [x for x in mem["list"] if x not in (first, second, one)]
+        sys.path.pop(0)
+    k1, k2 = (first["id"], 0), (first["id"], 1)
+    check("Split downloads within pi's presets, one shared total: the first added runs, the next waits its place (2 at once, 1 of pi's own); the turtle's speeds and "
+          "a torrent's peers shared between its computers; uTP as pi has it; one not split left as it is",
+          out["limits"] == {k1: {"down": 25000, "up": 25000, "peers": 10, "utp": True}, k2: {"down": 25000, "up": 25000, "peers": 10, "utp": True}}
+          and out["queued"] == {second["id"]: "download"} and out["want"].get(k1) == (out["limits"][k1], False)
+          and out["want"].get((second["id"], 0)) == (None, True) and out["want"].get((one["id"], 0)) == (None, False), out)
+    check("Copying to pi held while its turtle's on (Jellyfin playing); a turn goes on past 5 minutes only with nobody waiting; then 10 s before the next",
+          out["held"] != "" and out["cutHeld"] == out["held"] and out["cutAlone"] == "" and out["cutOther"] == "another computer's turn"
+          and abs(out["rest"] - D.TURN_GAP_S) < 0.01, out)
+    check("Ask for more peers reaches every download on other computers (each computer told once); a computer's two kinds of word about one download told apart",
+          out["asked"] == 3 and all(out["announce"].get(x["id"]) for x in (first, second)) and out["reps"] == ({"pct": 0.5}, {"pct": 0.25}), out)
+    p0 = one["parts"][0]
+    check("A download on one other computer split: its computer stops its copy and copies the pieces it has; the 6 it hadn't got shared out by pieces",
+          out["could"] and out["split"].get("ok") and one["split"] == "pieces" and p0["state"] == "downloaded" and p0.get("stopped") and p0["ranges"] == [[0, 0, 400]]
+          and [(p["device"], p["pieces"], p["want"]) for p in one["parts"][1:]] == [("pi", [4, 7], [[4, 7]]), ("rhubarb", [7, 10], [[7, 10]])]
+          and not D.can_split_more(one), (out, one["parts"]))
+
 def regot_shared_pieces():
     """(in this process, the module itself) A part given another file as it runs (taken over from a slow one, or
     downloaded after all): a piece it shares with one of its own files was copied with only that file's bytes, so it's
@@ -899,6 +1011,7 @@ def main():
     old_book_upgraded()
     shares_and_parts()
     pause_copy_turns()
+    presets_and_pacing()
     hand_back_after_restart()
     regot_shared_pieces()
     tmp = tempfile.mkdtemp(prefix="ht-downloads-test-")

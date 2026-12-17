@@ -1214,13 +1214,22 @@ def act_torrents(node, args):
 
 def act_reannounce(node, args):
     """Its trackers asked for more peers now: these torrents', or every torrent's (Transmission asks those it
-    may: a tracker is asked at most once a minute or so)."""
+    may: a tracker is asked at most once a minute or so). Downloads on other computers too, each computer asking for
+    its part (downloads.py): every one, or those of these torrents (one the cluster's Transmission began, split between
+    computers just now) (the user, 2026-12-16: "also respond when you tap "Ask tracker for peers" for all downloads")."""
     ids = [int(i) for i in (args.get("ids") or []) if str(i).isdigit()]
     try:
         ask_tr(node, "torrent-reannounce", {"ids": ids} if ids else {})
+        hashes = None
+        if ids:
+            got = ask_tr(node, "torrent-get", {"ids": ids, "fields": ["hashString"]}).get("torrents") or []
+            hashes = {str(t.get("hashString") or "").lower() for t in got}
     except (RuntimeError, OSError) as e:
         return {"ok": False, "error": str(e)}
-    return {"ok": True, "message": "Asked the trackers for more peers%s." % ("" if ids else " for every torrent")}
+    dl = node.modules.get("downloads")
+    n = dl.mod.ask_peers(node, hashes) if dl and hasattr(dl.mod, "ask_peers") and dl.mod.is_home(node) else 0
+    elsewhere = " and %d download%s on other computers" % (n, "" if n == 1 else "s") if n and not ids else ""
+    return {"ok": True, "message": "Asked the trackers for more peers%s%s." % ("" if ids else " for every torrent", elsewhere)}
 
 
 def act_queue(node, args):

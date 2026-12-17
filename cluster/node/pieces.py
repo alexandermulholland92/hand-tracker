@@ -14,7 +14,11 @@ each file's priority, 2026-11-30). It says how it's going in STATE/status.json e
 has, a bitfield in base64; "wantBytes" and "left": the bytes of its pieces, and of those it hasn't got yet; "busy": the
 pieces it has part of just now), and does what STATE/control.json says:
 {"paused": true} pauses it, {"stop": true} ends it (its progress kept in STATE/resume.dat, so it goes on from there
-next time). Its peers are kept few (40), with uTP, DHT and local peer discovery off, as on the cluster's Transmission.
+next time); "down" and "up" (bytes a second), "peers" and "utp", where it says them, are what it keeps to (a split's
+part within pi's Transmission's presets, 2026-12-16: the user, "All split downloads should follow turtle mode and the
+other preset settings"), and "announce" (a time) asks its trackers for more peers once each time it changes ("Ask for
+more peers"). Its peers are kept few (40), with uTP, DHT and local peer discovery off, as on the cluster's Transmission,
+where control.json doesn't say otherwise.
 It listens on the address this computer reaches the internet from as well as on 0.0.0.0 (looked at again each
 minute): libtorrent 2.0 on pi turned 0.0.0.0 into only its loopback and Tailscale addresses, never its Wi-Fi's, so
 its trackers and peers were never reached and its part never began (the user, 2026-12-13: "when split, Pi never
@@ -287,6 +291,8 @@ def main():
     h.prioritize_pieces(mine)
     saved = time.time()
     paused = False
+    kept = None  # (the limits it keeps to now: as control.json said last)
+    asked = read_json(control_file).get("announce")  # (asked for more peers before it began: it asks as it starts anyway)
     try:
         while True:
             ctl = read_json(control_file)
@@ -298,6 +304,16 @@ def main():
             if bool(ctl.get("paused")) != paused:
                 paused = bool(ctl.get("paused"))
                 h.pause() if paused else h.resume()
+            lim = tuple(ctl.get(k) for k in ("down", "up", "peers", "utp"))
+            if lim != kept:  # (its speeds, peers and uTP, as the home says: none said, as before)
+                kept = lim
+                num = lambda v: int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0
+                ses.apply_settings({"download_rate_limit": num(lim[0]), "upload_rate_limit": num(lim[1]), "connections_limit": num(lim[2]) or 40,
+                                    "enable_incoming_utp": lim[3] is True, "enable_outgoing_utp": lim[3] is True})
+            if ctl.get("announce") and ctl.get("announce") != asked:  # ("Ask for more peers")
+                asked = ctl.get("announce")
+                if not paused:
+                    h.force_reannounce()
             now_want, now_at = mtime(want_file), mtime(prio_file)
             if now_want != want_at or now_at != prio_at:  # (its list of pieces changed: some moved to or from another
                 if now_want != want_at:  # computer; or its files' priorities did)

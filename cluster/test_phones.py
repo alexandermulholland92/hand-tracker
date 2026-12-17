@@ -128,7 +128,7 @@ def unit_checks(tmp):
                             "    s = importlib.util.spec_from_file_location(n, os.path.join(sys.argv[1], 'modules', n + '.py')); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m\n"
                             "d, j = load('downloads'), load('jobs')\n"
                             "print(d.ready(type('N', (), {'simulate': False})()), d.ACTIONS['getLibtorrent'].get('hidden'), j.password_set(None), "
-                            "d.room(type('N', (), {'simulate': False, 'state_dir': os.path.join(sys.argv[2], 'state')})())[1] == 4 << 30, "
+                            "d.room(type('N', (), {'simulate': False, 'state_dir': os.path.join(sys.argv[2], 'state'), 'setting': lambda self, *a: None})())[1] == 4 << 30, "
                             "d.ACTIONS['getTransmission'].get('hidden'))", NODE, tmp],
                            capture_output=True, text=True, timeout=60)
         check("A phone (not simulated) can download: its app's own Transmission, not a Pi's transmission-daemon",

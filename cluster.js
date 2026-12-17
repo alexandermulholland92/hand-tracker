@@ -1450,7 +1450,7 @@
   // to the home (its Transmission, as before), a computer by name, or the one with the most free network; it can be
   // split between computers, by files or by pieces; and once it's copied to the home, the home takes it over or the
   // computer keeps seeding it. Those choices are remembered on each device.
-  let spread = { at: 0, list: [], computers: [], error: null, has: false };
+  let spread = { at: 0, list: [], computers: [], error: null, has: false, hold: "", presets: null };
   const DL_KEY = "cluster.addOn";
   function dlPrefs() {
     try {
@@ -1471,7 +1471,8 @@
     if (!hasDownloads(home) || !home.answering || (!now && Date.now() - spread.at < 8000)) return;
     spread.at = Date.now();
     const a = await api.action({ target: home.target, module: "downloads", action: "list", args: {} }).catch((e) => ({ error: e.message }));
-    spread = { at: Date.now(), list: a.downloads || [], computers: a.computers || [], error: a.ok ? null : a.error, has: !!a.ok };
+    spread = { at: Date.now(), list: a.downloads || [], computers: a.computers || [], error: a.ok ? null : a.error, has: !!a.ok,
+      hold: a.hold || "", presets: a.presets || null };
     if (tab === "transmission") renderTransmission();
   }
 
@@ -1605,8 +1606,15 @@
   function partLine(home, p, unsplit) {
     const mine = p.device === home.name; // (the home's own share: put in place there, not copied over)
     let words;
+    // (copying to the home waits while its Transmission's turtle is on: the user, 2026-12-16, "Hold cluster work during play")
+    const held = spread.hold ? ` (copying waits: ${spread.hold})` : "";
     if (!p.heard) words = "not answering";
-    else if (p.state === "downloading" && unsplit) words = "stopped downloading: saying which pieces it has";
+    else if (p.stopped && p.state !== "copied") {
+      // (its Transmission's copy stopped as the rest was split between computers: what it has copied, in its turns)
+      const there = p.copied > 0 && p.size ? `, ${pct1(p.copied / p.size)} on ${home.name}` : "";
+      words = `stopped (the rest is split between computers): ${p.turn ? `copying the ${bytes(p.size)} it has to ${home.name}${p.copyRate ? ` (${rate(p.copyRate)})` : ""}` :
+        `the ${bytes(p.size)} it has waits its turn to copy to ${home.name}${held}`}${there}`;
+    } else if (p.state === "downloading" && unsplit) words = "stopped downloading: saying which pieces it has";
     else if (p.state === "downloading") {
       // (a split's pieces copied as they're finished, in short turns: how much is there so far, and its turn now; the
       // user, 2026-12-14: "copies pieces to pi from other computers as soon as they're downloaded")
@@ -1616,13 +1624,15 @@
       const now = p.turn ? ` · ${mine ? "putting what it has in place" : `copying what it has to ${home.name}`}${p.copyRate ? ` (${rate(p.copyRate)})` : ""}` : "";
       // (how much of its share it has, of its share: the user, 2026-12-14, "Card + each computer")
       const amount = p.size > 0 ? `${bytes(p.got || 0)} of ${bytes(p.size)} (${pct1(p.pct)})` : pct1(p.pct);
-      words = `${amount}${left ? ` · ${left}` : ""} · ↓ ${rate(p.down)} ↑ ${rate(p.up)}${peers}${there}${now}${p.free === false ? ` (waiting: ${p.why || "busy"})` : ""}`;
+      // (a split's part keeps within pi's Transmission's presets, one shared total: the user, 2026-12-16)
+      const lim = p.limits ? ` · within ${home.name}'s limits (↓ ${p.limits.down == null ? "any" : rate(p.limits.down)} ↑ ${p.limits.up == null ? "any" : rate(p.limits.up)}, ${p.limits.peers} peers)` : "";
+      words = `${amount}${left ? ` · ${left}` : ""} · ↓ ${rate(p.down)} ↑ ${rate(p.up)}${peers}${lim}${there}${now}${p.free === false ? ` (waiting: ${p.why || "busy"})` : ""}`;
     } else if (p.state === "copied") words = mine ? "in place" : `copied to ${home.name}`;
     else if (p.turn) {
       const left = p.copyRate > 0 && p.size ? timeLeft((p.size - p.copied) / p.copyRate) : "";
       words = `downloaded, ${mine ? "putting it in place" : `copying to ${home.name}`}: ${pct1(p.size ? p.copied / p.size : 0)}${p.copyRate ? ` (${rate(p.copyRate)})` : ""}${left ? ` · ${left}` : ""}`;
     } else {
-      words = `downloaded${p.copied > 0 && p.size ? `, ${pct1(p.copied / p.size)} ${mine ? "in place" : `on ${home.name}`}` : ""}: waiting its turn to ${mine ? "be put in place" : `copy to ${home.name}`}${p.free === false ? ` (${p.why || "busy"})` : ""}`;
+      words = `downloaded${p.copied > 0 && p.size ? `, ${pct1(p.copied / p.size)} ${mine ? "in place" : `on ${home.name}`}` : ""}: waiting its turn to ${mine ? "be put in place" : `copy to ${home.name}`}${p.free === false ? ` (${p.why || "busy"})` : held}`;
     }
     const what = p.files != null ? ` (${p.files} file${p.files === 1 ? "" : "s"})` : p.count != null ? ` (${p.count} piece${p.count === 1 ? "" : "s"})` :
       p.pieces ? ` (pieces ${p.pieces[0] + 1} to ${p.pieces[1]})` : "";
@@ -1655,6 +1665,22 @@
         pauseAsk.add(d.id);
         renderTransmission();
       } }));
+    }
+    // (its trackers asked for more peers now, each of its computers for its part: the user, 2026-12-16, "Downloads that are
+    // split or on another computer should be able to ask the tracker for peers on their own")
+    if ((going && !d.paused && !d.unsplit && !d.queued) || d.state === "seeding") {
+      buttons.push(el("button", { textContent: "Ask for more peers", title: "Each of its computers asks its trackers for more peers now",
+        onclick: () => send("reannounce", {}) }));
+    }
+    // (one downloading on one other computer, split between computers now: the user, 2026-12-16, "Transmission torrents
+    // downloading on another computer still have the option to split")
+    if (d.canSplit && !dlSplitOpen.has(d.id)) {
+      buttons.push(el("button", { textContent: "Split between computers", title: "The pieces it hasn't got shared out between the computers you tick",
+        onclick: () => {
+          picks.delete("sp:" + d.id);
+          dlSplitOpen.add(d.id);
+          renderTransmission();
+        } }));
     }
     const chooser = asking ? el("div", { className: "buttons" },
       el("button", { textContent: "Pause downloading and copying", onclick: () => { pauseAsk.delete(d.id); send("pause", { paused: true }); } }),
@@ -1706,11 +1732,15 @@
       // out of 2 gigabytes")
       el("div", { className: "cams" }, `${d.state === "downloading" && d.want != null ? `${bytes(d.got || 0)} of ${bytes(d.want)} · ` : ""}${where}${then} · ` +
         `into ${homeRel(d.folder, add.browsing && add.browsing.home)}${d.paused ? (d.pauseCopy ? ` · paused (still copying to ${home.name})` : " · paused") : ""}` +
+        // (a split waiting its place in pi's Transmission's queues: paused on its computers, still copying what they have)
+        (d.queued ? ` · waits its place: ${home.name}'s Transmission ${d.queued === "download" ? "downloads" : "seeds"} at most ${queueSize(d.queued)} at once` +
+          ` (split downloads among them); what's finished is still copied to ${home.name}` : "") +
         (going && !d.paused && !d.unsplit ? ` · ${timeLeft(spreadLeft(d)) || "time left not known yet"}` : "")),
       d.error ? el("div", { className: "warn-line" }, "⚠ " + d.error) : "",
       ...(going ? d.parts.map((p) => partLine(home, p, d.unsplit)) : []),
       el("div", { className: "buttons" }, buttons),
       chooser,
+      dlSplitOpen.has(d.id) ? dlSplitBox(home, d) : "",
       // (its files, each priority sent to the computer downloading it; one the cluster's Transmission began has them on
       // its own card in the list below)
       d.fromTr ? "" : torrentFiles(home, "dl:" + d.id, {
@@ -1760,9 +1790,56 @@
       } })));
   }
 
+  // A download on one other computer, split between computers (the user, 2026-12-16: "Transmission torrents downloading
+  // on another computer still have the option to split"): its computer stops downloading it and copies what it has; the
+  // pieces it hasn't got are shared out between the computers ticked (it too, where ticked), each copied as it's finished.
+  const dlSplitOpen = new Set(); // (downloads whose Split between computers is open: its checkboxes)
+  const queueSize = (which) => {
+    const ps = spread.presets || {};
+    const n = which === "download" ? ps.dlQueue : ps.seedQueue;
+    return n == null ? "a few" : n;
+  };
+  function dlSplitBox(home, d) {
+    const pk = "sp:" + d.id;
+    const close = () => {
+      dlSplitOpen.delete(d.id);
+      picks.delete(pk);
+    };
+    if (!d.canSplit) {
+      close();
+      return "";
+    }
+    const list = pickList(home, pk, { id: d.id, how: "pieces" }, d.id);
+    const plan = pickOf(pk).plan;
+    const go = el("button", { textContent: "Split it", className: "main", disabled: !(plan && plan.enough) });
+    go.onclick = async () => {
+      go.disabled = true;
+      const a = await api.action({ target: home.target, module: "downloads", action: "split", args: { id: d.id, computers: pickedNames(pickOf(pk)) } })
+        .catch((e) => ({ error: e.message }));
+      say(a.message || a.error || "Done.", !a.ok);
+      if (a.ok) close();
+      loadSpread(true);
+      renderTransmission();
+    };
+    const on = d.parts.length ? d.parts[0].device : "its computer";
+    return el("div", { className: "field" }, el("b", {}, "Split it between computers"),
+      el("div", { className: "hint" }, `${on} stops downloading it and copies the pieces it has to ${home.name}; the pieces it hasn't got are shared out ` +
+        `between the computers ticked (${on} too, if ticked) and copied to ${home.name} as they're downloaded.`),
+      list, el("div", { className: "buttons" }, go, el("button", { textContent: "Cancel", onclick: () => {
+        close();
+        renderTransmission();
+      } })));
+  }
+
   const pauseAsk = new Set(); // (downloads whose Pause offers its two ways)
   function renderSpread(home) {
     for (const k of [...pauseAsk]) if (spread.has && !spread.list.some((d) => d.id === k)) pauseAsk.delete(k);
+    for (const k of [...dlSplitOpen]) {
+      if (spread.has && !spread.list.some((d) => d.id === k)) {
+        dlSplitOpen.delete(k);
+        picks.delete("sp:" + k);
+      }
+    }
     $("dlBox").hidden = !spread.list.length && !spread.error;
     const scrolled = keepScrolls($("dlList"));
     $("dlList").replaceChildren(spread.error ? el("div", { className: "warn-line" }, "⚠ " + spread.error) : "", ...spread.list.map((d) => spreadCard(home, d)));
