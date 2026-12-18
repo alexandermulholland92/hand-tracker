@@ -3,14 +3,16 @@
 ht-cluster-root - the Cluster service's few root jobs. sudo lets the account the service runs as
 run this, and only this, without a password (/etc/sudoers.d/ht-cluster, made by cluster/setup.sh).
 It takes nothing from that account but the job's name: whatever it installs, it downloads itself
-from this project's GitHub "Latest build" release and checks first.
+from this project's GitHub "Latest build" release (the service's own files: main's newest commit) and
+checks first.
 
   ht-cluster-root install-hand-tracker   the latest build's Hand Tracker .deb for this Pi, put in
   ht-cluster-root install-app APP        another of the project's apps from the latest build, put in (APP: hand-mouse,
                                          remote-recording, recording-converter, 3d-models, hand-tracker-cluster,
                                          cluster-call)
-  ht-cluster-root update-cluster         the latest build's cluster/node files, into /opt/ht-cluster (with the
-                                         Cluster page's files, which the service serves itself, in web/)
+  ht-cluster-root update-cluster         main's newest commit's cluster/node files, into /opt/ht-cluster (with the
+                                         Cluster page's files, which the service serves itself, in web/), put in
+                                         use only if that version's service starts (--selftest)
   ht-cluster-root page                   the Cluster page's files for the version of the service that's here,
                                          when its update didn't bring them (done by the helper from before)
   ht-cluster-root os-check              apt-get update, then which packages have updates
@@ -68,6 +70,7 @@ AS_ROOT = hasattr(os, "getuid") and os.getuid() == 0
 TESTING = not AS_ROOT
 API = (os.environ.get("HT_CLUSTER_GITHUB_API") if TESTING else None) or "https://api.github.com"
 RAW = (os.environ.get("HT_CLUSTER_GITHUB_RAW") if TESTING else None) or "https://raw.githubusercontent.com"
+GIT = (os.environ.get("HT_CLUSTER_GITHUB_GIT") if TESTING else None) or "https://github.com"  # (its git server: main's newest commit)
 BASE = (os.environ.get("HT_CLUSTER_ROOT_DIR") if TESTING else None) or "/"
 
 
@@ -183,6 +186,47 @@ def release():
         raise Failed("GitHub's latest build doesn't say which commit it is.")
     rel["commit"] = commit
     return rel
+
+
+def main_head():
+    """main's newest commit, as GitHub's git server says it (what git ls-remote asks: not GitHub's API, whose limits a
+    look every minute from each device would use up). The service follows it at once (the user, 2026-12-17: "Can you
+    make cluster refresh updates faster?" -> "Also drop the 30-min wait"), not a build of the apps."""
+    req = urllib.request.Request(GIT + "/%s.git/info/refs?service=git-upload-pack" % REPO, headers={"User-Agent": "git/2 (ht-cluster)"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as res:
+            data = res.read(4 << 20)
+    except OSError as e:
+        raise Failed("Couldn't read main's newest commit from GitHub: %s" % e)
+    m = re.search(rb"([0-9a-f]{40}) refs/heads/main(?![\w/.-])", data)
+    if not m:
+        raise Failed("GitHub didn't say which commit main is on.")
+    return m.group(1).decode("ascii")
+
+
+def selftest(folder):
+    """A new version's check before it's put in use (it's main's newest commit, not a build whose checks passed): its
+    service loads its code and every module, then stops (ht_cluster.py --selftest), as the account the service runs as.
+    -> None, or what went wrong."""
+    cmd = [sys.executable, "-I", "-B", os.path.join(folder, "ht_cluster.py"), "--selftest"]  # (-B: nothing written there)
+    kw, env = {}, dict(os.environ)
+    if AS_ROOT and (os.environ.get("SUDO_UID") or "0") != "0":
+        import pwd
+        pw = pwd.getpwuid(int(os.environ["SUDO_UID"]))
+        kw = {"user": pw.pw_uid, "group": pw.pw_gid, "extra_groups": os.getgrouplist(pw.pw_name, pw.pw_gid)}
+        env.update(HOME=pw.pw_dir, USER=pw.pw_name, LOGNAME=pw.pw_name)
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env, cwd=folder, **kw)
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        return str(e)[:300]
+    if r.returncode == 0:
+        return None
+    said = [l for l in (r.stdout or "").splitlines() if l.startswith("{")]
+    try:
+        return "; ".join(json.loads(said[-1]).get("errors") or [])[:300] or "it ended with %d" % r.returncode
+    except (IndexError, ValueError, AttributeError):
+        lines = (r.stderr or r.stdout or "").strip().splitlines()
+        return (lines[-1] if lines else "it ended with %d" % r.returncode)[:300]
 
 
 def download(url, dest, size=None, sha256=None):
@@ -390,8 +434,7 @@ def verify_cluster():
 
 
 def update_cluster():
-    rel = release()
-    commit = rel["commit"]
+    commit = main_head()
     current = current_dir() or os.path.join(INSTALL, "none")
     try:
         with open(os.path.join(current, "VERSION"), "r", encoding="utf-8") as f:
@@ -423,6 +466,10 @@ def update_cluster():
         for d in dirs:
             os.chmod(os.path.join(root_dir, d), 0o755)
     os.chmod(part, 0o755)
+    why = selftest(part)
+    if why:  # (the version in use kept: one that doesn't start would leave this device unable to update itself)
+        shutil.rmtree(part, ignore_errors=True)
+        raise Failed("version %s didn't start here (%s), so the one in use is kept" % (commit[:7], why))
     shutil.rmtree(dest, ignore_errors=True)
     os.replace(part, dest)
     if WINDOWS:  # (the launcher starts it from there when this service ends: no link, no helper of its own to put in)

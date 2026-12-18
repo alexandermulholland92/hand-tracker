@@ -4,9 +4,11 @@ each with a switch of its own for this Pi. They're all off on a Pi until switche
 already on the Pi (put in by hand) is taken as it is and shows on.
   Wi-Fi recovery (pi/wifi-watchdog.sh): the Wi-Fi chip's driver reloaded when the chip locks up, and the
     Pi restarted if that doesn't bring it back; IPv6 switched on for its network while the router passes
-    nothing over IPv4, so the Pi stays online over IPv6, and off again once IPv4 works.
+    nothing over IPv4, so the Pi stays online over IPv6, and off again once IPv4 works; the network joined
+    again when its router answers but nothing gets through it to the internet for a minute (looked at
+    every 15 s; pi, 2026-12-17).
   Tailscale recovery (pi/tailscale-watchdog.sh): Tailscale started again when it stays offline although
-    the Pi has a network.
+    the Pi has a network (not while nothing gets through to the internet at all: that can't help then).
   Network tuning (pi/network-tuning.sh): the Wi-Fi rejoin fix (no IPv6 in the saved Wi-Fi networks), BBR,
     and Tailscale's packets first on Wi-Fi.
   Freeze restart + kept logs (pi/freeze-restart.sh): the Pi restarted when it freezes for 30 s, 10 s
@@ -49,10 +51,10 @@ EVERY = 60
 # (setting, script in pi/, name in the app, its switch, the files that say it's on a Pi)
 FIXES = [
     ("wifiWatchdog", "wifi-watchdog", "Wi-Fi recovery",
-     "Wi-Fi recovery: the Wi-Fi chip's driver reloaded when it locks up, the device restarted if that fails, IPv6 while the router's IPv4 is out",
+     "Wi-Fi recovery: the Wi-Fi chip's driver reloaded when it locks up, the device restarted if that fails, IPv6 while the router's IPv4 is out, the network joined again when nothing gets through the router",
      ["/usr/local/sbin/hand-tracker-wifi-watchdog", "/etc/systemd/system/hand-tracker-wifi-watchdog.timer"]),
     ("tailscaleWatchdog", "tailscale-watchdog", "Tailscale recovery",
-     "Tailscale recovery: Tailscale restarted when it stays offline with a network",
+     "Tailscale recovery: Tailscale restarted when it stays offline with a network that reaches the internet",
      ["/usr/local/sbin/hand-tracker-tailscale-watchdog", "/etc/systemd/system/hand-tracker-tailscale-watchdog.timer"]),
     ("networkTuning", "network-tuning", "Network tuning",
      "Network tuning: the Wi-Fi rejoin fix (no IPv6 on Wi-Fi), BBR, Tailscale's packets first",

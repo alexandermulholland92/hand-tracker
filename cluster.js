@@ -49,7 +49,10 @@
   const servedByDevice = !!document.querySelector('meta[name="ht-cluster-page"]');
   const VIA_KEY = "cluster.via"; // (on hand-tracker.com: the device it goes through)
   const api = (window.desktop && window.desktop.cluster) || phoneCluster() || browserCluster() || websiteCluster();
-  const REFRESH_MS = 4000;
+  // (every 3 s, and a tap's change shown in about a second: the user, 2026-12-17, "Can you make cluster refresh updates
+  // faster?" -> "Taps and every 3 seconds")
+  const REFRESH_MS = 3000;
+  const LIST_MS = REFRESH_MS - 500; // (Transmission's lists: with each refresh, not every other)
   // (an app of the project's not on this device, offered by its kind, as This computer's / phone's apps offer it:
   // desktopApps() and phoneApps() set it; Hand Tracker ↗ asks it, where Hand Tracker isn't here)
   let offerApp = null;
@@ -676,7 +679,7 @@
     } else if (a && a.confirm && !confirm(`${pi.name}: ${a.confirm}`)) return;
     const answer = await api.action({ target: pi.target, module, action, args }).catch((e) => ({ error: e.message }));
     say(`${pi.name}: ${answer.message || answer.error || "Done."}`, !!answer.error && !answer.ok);
-    setTimeout(refresh, 600);
+    refreshSoon(600);
   }
 
   async function set(pi, module, change) {
@@ -977,6 +980,11 @@
     $("updateAll").disabled = !live;
   }
 
+  // (after a tap: the devices again soon, and again a moment later, when what it changed has come through)
+  function refreshSoon(ms) {
+    setTimeout(refresh, ms);
+    setTimeout(refresh, ms + 1500);
+  }
   async function refresh() {
     if (asking || !api) return;
     asking = true;
@@ -1100,6 +1108,9 @@
   const trGraph = new Map();
   const trAsking = new Set();
   let trSent = null; // (limits just sent: shown until the Pi's word catches up)
+  let copySent = null; // (Copies at most just chosen: shown until the home's word catches up)
+  // (the most the other computers copy to the home a second, bytes: the user, 2026-12-17, "Both lists together", no limit first)
+  const COPY_CAPS = [null, 256 << 10, 512 << 10, 1 << 20, 2 << 20, 4 << 20, 5 << 20, 8 << 20, 10 << 20];
   const SPAN_MS = { "1h": 3600e3, "24h": 86400e3, "7d": 7 * 86400e3 };
   const SPAN_AGO = { "1h": "1 h ago", "24h": "24 h ago", "7d": "7 days ago" };
 
@@ -1312,7 +1323,7 @@
       say(`${home.name}: ${a.message || a.error || "Done."}`, !a.ok);
       if (!a.ok) trSent = null;
       renderTransmission();
-      setTimeout(refresh, 600);
+      refreshSoon(600);
     };
     const n = (id) => Number($(id).value);
     $("trDlQueue").onchange = () => send({ downloadQueue: $("trDlQueue").checked });
@@ -1322,11 +1333,29 @@
     $("trPeerAll").onchange = () => send({ peerLimit: n("trPeerAll") });
     $("trPeerOne").onchange = () => send({ peerLimitPerTorrent: n("trPeerOne") });
     $("trPeersAll").onclick = () => act(home, "apps", "reannounce", {}).then(() => loadTorrents(true));
+    // How fast the other computers copy their pieces to the home, at most (a home from before has no such setting)
+    const dst = (mod(home.node, "downloads") || {}).status || {};
+    $("trCopyLine").hidden = !("copyCap" in dst);
+    if (!$("trCopyLine").hidden) {
+      $("trCopyTo").textContent = home.name;
+      const words = (v) => (v == null ? "No limit" : v >= 1 << 20 ? `${v / (1 << 20)} MB/s` : `${v >> 10} KB/s`);
+      const cur = copySent && Date.now() < copySent.until ? copySent.bps : dst.copyCap ?? null;
+      $("trCopyCap").replaceChildren(...COPY_CAPS.map((v) => el("option", { value: v == null ? "" : String(v), textContent: words(v), selected: v === cur })));
+      $("trCopyCap").onchange = async () => {
+        const bps = $("trCopyCap").value ? Number($("trCopyCap").value) : null;
+        copySent = { bps, until: Date.now() + 15000 };
+        const a = await api.action({ target: home.target, module: "downloads", action: "copyCap", args: { bps } }).catch((e) => ({ error: e.message }));
+        say(`${home.name}: ${a.message || a.error || "Done."}`, !a.ok);
+        if (!a.ok) copySent = null;
+        renderTransmission();
+        refreshSoon(600);
+      };
+    }
   }
 
   async function loadTorrents(now = false) {
     const home = trHome();
-    if (!home || !home.answering || (!now && Date.now() - torrents.at < 8000)) return;
+    if (!home || !home.answering || (!now && Date.now() - torrents.at < LIST_MS)) return;
     torrents.at = Date.now();
     const a = await api.action({ target: home.target, module: "apps", action: "torrents", args: {} }).catch((e) => ({ error: e.message }));
     torrents = { at: Date.now(), list: a.torrents || [], error: a.ok ? null : a.error };
@@ -1360,7 +1389,7 @@
         say("Moving them in…");
         const a = await api.action({ target: home.target, module: "apps", action: "migrate", args: {} }).catch((e) => ({ error: e.message }));
         say(a.message || a.error, !a.ok);
-        setTimeout(refresh, 800);
+        refreshSoon(800);
       };
       return line.replaceChildren(`${home.name} keeps Transmission's files. Its window app's torrents aren't in the cluster's Transmission yet. `, go);
     }
@@ -1439,7 +1468,7 @@
       if (!confirm(`Give the torrents back to the Transmission window app on ${home.name}? The cluster's Transmission stops and its folders stop being shared; open the window app to go on.`)) return;
       const a = await api.action({ target: home.target, module: "apps", action: "giveBack", args: {} }).catch((e) => ({ error: e.message }));
       say(a.message || a.error, !a.ok);
-      setTimeout(refresh, 800);
+      refreshSoon(800);
     };
     loadTorrents();
     loadSpread();
@@ -1466,9 +1495,20 @@
   }
   const hasDownloads = (home) => !!(home && mod(home.node, "downloads") && mod(home.node, "downloads").on);
 
+  // (after a tap: Transmission's lists at once (the home's word), and again a moment later, when the computers it
+  // concerns, told at once, have said how they are now)
+  function reloadLists() {
+    loadSpread(true);
+    loadTorrents(true);
+    setTimeout(() => {
+      loadSpread(true);
+      loadTorrents(true);
+    }, 1500);
+  }
+
   async function loadSpread(now = false) {
     const home = trHome();
-    if (!hasDownloads(home) || !home.answering || (!now && Date.now() - spread.at < 8000)) return;
+    if (!hasDownloads(home) || !home.answering || (!now && Date.now() - spread.at < LIST_MS)) return;
     spread.at = Date.now();
     const a = await api.action({ target: home.target, module: "downloads", action: "list", args: {} }).catch((e) => ({ error: e.message }));
     spread = { at: Date.now(), list: a.downloads || [], computers: a.computers || [], error: a.ok ? null : a.error, has: !!a.ok,
@@ -1651,8 +1691,7 @@
       if (ask && !confirm(ask)) return;
       const a = await api.action({ target: home.target, module: "downloads", action, args: { id: d.id, ...args } }).catch((e) => ({ error: e.message }));
       say(a.message || a.error || "Done.", !a.ok);
-      loadSpread(true);
-      loadTorrents(true);
+      reloadLists();
     };
     const buttons = [];
     const going = d.state === "downloading" || d.state === "metadata";
@@ -1778,8 +1817,7 @@
         .catch((e) => ({ error: e.message }));
       say(a.message || a.error || "Done.", !a.ok);
       if (a.ok) close();
-      loadSpread(true);
-      loadTorrents(true);
+      reloadLists();
       renderTransmission();
     };
     return el("div", { className: "field" }, el("b", {}, "Split it between computers"),
@@ -1819,7 +1857,7 @@
         .catch((e) => ({ error: e.message }));
       say(a.message || a.error || "Done.", !a.ok);
       if (a.ok) close();
-      loadSpread(true);
+      reloadLists();
       renderTransmission();
     };
     const on = d.parts.length ? d.parts[0].device : "its computer";
@@ -1919,8 +1957,7 @@
       add.file = null;
       $("trFileName").textContent = "";
       picks.delete("add");
-      loadTorrents(true);
-      loadSpread(true);
+      reloadLists();
     }
   };
 
@@ -2084,7 +2121,7 @@
         const a = await api.action({ target: home.target, module: "jobs", action: "jobPassword", args: { job: j.id, password: pw.value } }).catch((e) => ({ error: e.message }));
         pw.value = "";
         say(a.message || a.error, !a.ok);
-        setTimeout(refresh, 500);
+        refreshSoon(500);
       };
       card.append(el("div", { className: "warn-line" }, `It runs as root: ${home.name} needs the cluster password again to go on (it restarted). `, pw, " ", go));
     }
@@ -2124,7 +2161,7 @@
   async function jobAction(home, action, j) {
     const a = await api.action({ target: home.target, module: "jobs", action, args: { job: j.id } }).catch((e) => ({ error: e.message }));
     say(a.message || a.error || "Done.", !!a.error);
-    setTimeout(refresh, 400);
+    refreshSoon(400);
   }
 
   async function saveResults(home, j) {
@@ -2211,7 +2248,7 @@
       .then((a) => `${p.name}: ${a.ok ? "set" : a.error}`).catch((e) => `${p.name}: ${e.message}`)));
     for (const id of ["pwOld", "pwNew", "pwAgain"]) $(id).value = "";
     $("pwSaid").textContent = said.join(" · ");
-    setTimeout(refresh, 600);
+    refreshSoon(600);
   };
 
   function resetForm() {
@@ -2358,15 +2395,16 @@
     say(`Started ${title}${count ? "" : ""}.`);
     $("newJob").hidden = true;
     resetForm();
-    setTimeout(refresh, 500);
+    refreshSoon(500);
   }
 
   // ---------- this phone's apps: a newer build from GitHub's "Latest build", as the Pis take theirs ----------
   // Android (the app's AppUpdates plugin: AppUpdatePlugin.java): this phone's Hand Tracker apps update
-  // by themselves on Wi-Fi (an hourly look, as often as Android lets it: usually within a few hours), Cluster too, unless the phone is recording or saving a
+  // by themselves on Wi-Fi (a look every 10 minutes, as often as Android lets it: the user, 2026-12-17, "Can you make cluster
+  // refresh updates faster?"; GitHub's API asked only for a build not seen yet), Cluster too, unless the phone is recording or saving a
   // take (AppUpdateJob.java); Update does it now, and Install puts on one that isn't here. Android asks
   // once before Cluster updates an app it didn't install itself; until then, those wait for Update.
-  // The page looks when it opens and once a day while open, with a notice when there's a newer build.
+  // The page looks when it opens and every 10 minutes while open (it was once a day), with a notice when there's a newer build.
   // iPhone: an app can't install apps there, so only the notice, for a build with Cluster's iPhone
   // app in it; installing stays with AltServer.
   const RELEASE = "https://api.github.com/repos/alexandermulholland92/hand-tracker/releases/tags/latest-build";
@@ -2478,7 +2516,7 @@
     const U = cap && cap.Plugins && cap.Plugins.AppUpdates;
     const ios = !U && !!cap && typeof cap.getPlatform === "function" && cap.getPlatform() === "ios";
     if (!U && !ios) return;
-    const DAY = 86400000;
+    const LOOK_MS = 10 * 60000; // (GitHub again: every 10 minutes while the page is open)
     const SELF = "com.handtracker.cluster";
     const st = { apps: [], latest: null, canInstall: true, error: "", busy: false, line: {}, looked: 0, recording: "", auto: "", silent: false };
     const mine = () => {
@@ -2539,7 +2577,7 @@
             st.error = `Couldn't ask GitHub for the newest build: ${(e && e.message) || e}`;
           }
         }
-        // (once: Android 13 and later ask whether Cluster may notify, for the daily look's notice)
+        // (once: Android 13 and later ask whether Cluster may notify, for the look's notices)
         if (st.latest && !remember("clusterAskedNotices")) {
           remember("clusterAskedNotices", "1");
           U.notices().catch(() => {});
@@ -2724,7 +2762,7 @@
         st.recording ? el("div", { className: "warn-line" }, `Waiting: ${st.recording} is recording or saving a take. The apps update once it stops.`) : null,
         ...rows,
         el("div", { className: "buttons" }, all),
-        st.auto ? el("div", { className: "hint" }, `Last hourly look: ${st.auto}`) : null,
+        st.auto ? el("div", { className: "hint" }, `Last look: ${st.auto}`) : null,
         el("div", { className: "hint" }, "The apps update by themselves on Wi-Fi, usually within a few hours of a new build (Android decides how often Cluster may look, by how much it's used), except while this phone records or saves a take. Android asks once before Cluster updates an app it didn't install itself, and before it installs one; after that, from Android 12, they update without asking. Cluster updates itself while it isn't open; with Update, it goes last and closes."),
       ].filter(Boolean));
     }
@@ -2763,13 +2801,13 @@
         show();
       };
     }
-    // (back from Android's settings or its question: the apps again; GitHub again after a day)
+    // (back from Android's settings or its question: the apps again; GitHub again after 10 minutes)
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && !st.busy) look(Date.now() - st.looked > DAY);
+      if (!document.hidden && !st.busy) look(Date.now() - st.looked > LOOK_MS);
     });
     setInterval(() => {
-      if (!document.hidden && !st.busy && Date.now() - st.looked > DAY) look();
-    }, 3600000);
+      if (!document.hidden && !st.busy && Date.now() - st.looked > LOOK_MS) look();
+    }, 60000);
     look();
   }
 
@@ -2834,7 +2872,7 @@
     const answers = await Promise.all(live.map((p) => api.action({ target: p.target, module: "updates", action: "updateHandTracker", args: {} }).catch((e) => ({ error: e.message }))));
     const bad = answers.map((a, i) => (a.error ? `${live[i].name}: ${a.error}` : null)).filter(Boolean);
     say(bad.length ? bad.join(" · ") : `Asked ${live.length} device${live.length === 1 ? "" : "s"} to update Hand Tracker.`, bad.length > 0);
-    setTimeout(refresh, 600);
+    refreshSoon(600);
   };
 
   if (window.desktop && window.desktop.getInfo) window.desktop.getInfo().then((i) => i && i.version && ($("buildInfo").textContent = `v${i.version}`), () => {});
@@ -2992,7 +3030,7 @@
   memberStatus();
   setInterval(() => {
     if (!document.hidden) memberStatus();
-  }, 5000);
+  }, REFRESH_MS);
   setInterval(() => {
     if (!document.hidden) refresh();
   }, REFRESH_MS);

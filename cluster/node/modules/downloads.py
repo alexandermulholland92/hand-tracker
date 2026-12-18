@@ -120,7 +120,10 @@ MIN_MEMORY = 300 << 20
 NET_WINDOW_S = 60
 UNSPLIT_WAIT_S = 120  # (a split stopped) a computer whose word lists no pieces by then: only its whole files are copied
 TIE_BYTES = 50000  # networks this close (bytes/s) count as as busy: the home first (nothing to copy), then the less busy
-BEAT_S = 4.5  # how often a computer says how it's doing (its tick's every EVERY s)
+# how often a computer says how it's doing (its tick's every EVERY s; woken at once by a nudge): every 3 s, and a tap on
+# the page told to the computers it concerns at once (the user, 2026-12-17, "Can you make cluster refresh updates
+# faster?" -> "Taps and every 3 seconds")
+BEAT_S = 3
 # (a split's pieces copied to the home as they're finished, not once its part is: the user, 2026-12-14, "Can you have it
 # so that a split download copies pieces to pi from other computers as soon as they're downloaded?" -> "Every split",
 # and "One at a time": in short turns, each computer sending what it has finished since its last)
@@ -130,6 +133,13 @@ TURN_S = 300  # a computer's turn: batch after batch, this long at most where an
 TURN_GAP_S = 10  # between one turn and the next: nothing copied
 WARM_S = 60  # (a computer) each turn begins at WARM_START bytes a second, twice that every WARM_S / 4: full speed after WARM_S
 WARM_START = 256 << 10
+# (a computer, once warm) a piece holds about CHUNK_S seconds' worth at the speed its pieces have been going, MIN_CHUNK
+# to MAX_PIECE: few answers waited for (the user, 2026-12-17: "why can't copies to pi go above 1.8mb?" -> "yes go ahead")
+CHUNK_S = 5
+MIN_CHUNK = 1 << 20
+# (the home) the most the other computers copy to it a second, as the app offers (the user, 2026-12-17: "set max copy
+# to pi speed with a dropdown menu listing different speeds" -> "Both lists together", "No limit" first): bytes
+COPY_CAPS = [256 << 10, 512 << 10, 1 << 20, 2 << 20, 4 << 20, 5 << 20, 8 << 20, 10 << 20]
 CHECK_WAIT_S = 30  # a piece that came wrong (read before its computer's Transmission wrote it out) is sent again after this,
 CHECK_TRIES = 4  # at most so many times: then it's kept as it came (the home's Transmission checks it as it takes it over)
 COPY_V = 2  # (what a computer says it copies by: 2, turns told apart by their number, the next given with the last piece)
@@ -169,6 +179,9 @@ _hashes = {}  # (the home) download id -> its pieces' SHA-1s (20 bytes each), fr
 _wrong = {}  # (the home) download id -> {piece: [times it came wrong, when last]}
 _starts = {}  # (the home) (download id, its number of files) -> where each file begins among the torrent's bytes
 _checking = {}  # (the home) downloads with pieces being checked just now: id -> how many checks
+_checks = collections.deque()  # (the home) pieces waiting to be checked (check_later): (node, entry, todo)
+_checker = {"thread": None}
+_home_cap = {"bps": None}  # (the home) its Copies at most (COPY_CAPS; None: no limit), as its list keeps it
 _writing = {}  # (the home) downloads with a piece being written just now: id -> how many
 _finishing = set()  # (the home) downloads being joined or handed to pi just now
 _rates = {}  # (the home) (download id, part) -> [its speed while it downloads (bytes a second, smoothed), since when]
@@ -969,12 +982,16 @@ def copy_part(node, home, w):
     says where to go on from after each; with the last, the next turn's where this computer's is next too). The home's
     own part is put in place so too, written straight into its files here. Each turn begins slowly (warm_rate: the user,
     2026-12-16, "make the copies to pi warmup slowly instead of max speed" -> "1 minute"), but for the home's own part,
-    which crosses no network."""
+    which crosses no network; keeps to the most the home says a second (cap_wait); and goes over one connection kept open,
+    its pieces about CHUNK_S seconds' worth once warm (chunk_size: a new connection each piece began slowly again, and
+    each small piece waited for its answer)."""
+    keep = {}
     try:
         c = w["copy"]
         base = os.path.join(downloads_dir(node), w["id"]) if not w.get("pieces") else pieces_dir(node, w["id"])
         since, moved = time.time(), 0
         local = home["name"] == node.name
+        pace = {"cap": cap_of(c), "free": 0.0, "speed": None}
         while c:
             ranges, names, k = c["ranges"], c["names"], None if OLD_COPY else c.get("k")
             r, at = c["from"]
@@ -983,18 +1000,20 @@ def copy_part(node, home, w):
                 if _copy["stop"]:
                     return
                 i, s, e = ranges[r]
-                n = max(0, min(PIECE if local else warm_chunk(time.time() - since), e - s - at))
+                n = max(0, min(PIECE if local else chunk_size(time.time() - since, pace), e - s - at))
                 data = read_part(node, base, names[str(i)], s + at, n, OLD_COPY) if n else b""
                 q = "id=%s&part=%d&r=%d&at=%d" % (w["id"], int(w["part"]), r, at) + ("&b=%d" % k if k is not None else "")
                 code, ans = None, None
+                began = time.time()
                 for t in range(PIECE_TRIES):
                     if home["name"] == node.name:  # (the home's own part: nothing sent)
                         code, ans = take_piece(node, w["id"], int(w["part"]), r, at, data, k)
                     else:
-                        code, ans = node.ask(home["target"], "PUT", "/api/downloads/piece?" + q, data=data, timeout=120)
+                        code, ans = node.ask(home["target"], "PUT", "/api/downloads/piece?" + q, data=data, timeout=120, keep=keep)
                     if code is not None and code < 500:
                         break
                     time.sleep(PIECE_WAITS[min(t, len(PIECE_WAITS) - 1)])
+                took = time.time() - began
                 if not isinstance(ans, dict) or not isinstance(ans.get("next"), list):
                     raise RuntimeError("%s didn't take it: %s" % (home["name"], (ans or {}).get("error") if isinstance(ans, dict) else ans))
                 if code != 200 and ans.get("stop"):
@@ -1003,14 +1022,23 @@ def copy_part(node, home, w):
                 more = ans.get("more")
                 c = more if not OLD_COPY and isinstance(more, dict) and isinstance(more.get("ranges"), list) and isinstance(more.get("from"), list) \
                     and isinstance(more.get("names"), dict) else None
+                if "cap" in ans:  # (the home's Copies at most, changed meanwhile)
+                    pace["cap"] = cap_of(ans)
                 moved += len(data)
                 _copy["rate"] = int(moved / max(0.5, time.time() - since))
                 if not local:
+                    if len(data) >= 256 << 10 and took > 0:  # (how fast its pieces go: what the next one holds)
+                        v = len(data) / took
+                        pace["speed"] = v if pace["speed"] is None else 0.5 * pace["speed"] + 0.5 * v
                     warm_wait(since, moved)
+                    cap_wait(pace, len(data), began)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as e:
         _copy["error"] = "Copying %s to %s: %s" % (w.get("name"), home["name"], e)
         node.event("downloads", _copy["error"], bad=True)
     finally:
+        close = getattr(node, "close_kept", None)
+        if close:
+            close(keep)
         _copy.update(what=None, rate=0)
         if not OLD_COPY:
             beat_soon(node)  # (its turn's over: the home hears so now, and whose is next)
@@ -1037,6 +1065,41 @@ def warm_chunk(t):
     return PIECE if v is None else int(min(PIECE, max(64 << 10, v * 0.5)))
 
 
+def chunk_size(t, pace):
+    """How much a turn's piece holds t seconds into it: half a second's worth while it warms up (warm_chunk); then about
+    CHUNK_S seconds' worth at the speed its pieces have been going (pace["speed"]), MIN_CHUNK to MAX_PIECE (the most a
+    home takes, one from before too); and never more than a second's worth of the home's most (pace["cap"]), so a turn
+    kept to it goes evenly."""
+    if warm_rate(t) is not None:
+        n = warm_chunk(t)
+    else:
+        n = min(MAX_PIECE, max(MIN_CHUNK, (pace.get("speed") or 0) * CHUNK_S))
+    if pace.get("cap"):
+        n = min(n, max(64 << 10, pace["cap"]))
+    return int(n)
+
+
+def cap_of(d):
+    """The most a second a turn's word from the home says (bytes), or None (no limit, or a home from before)."""
+    v = d.get("cap") if isinstance(d, dict) else None
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
+
+
+def cap_wait(pace, n, began):
+    """Keeps a turn to the home's most a second (pace["cap"], bytes; None: no limit): a piece of n bytes takes at least
+    n / cap seconds, from when it began or when the one before may have ended, if later (told to stop: at once)."""
+    cap = pace.get("cap")
+    if not cap:
+        pace["free"] = 0.0
+        return
+    pace["free"] = max(pace.get("free") or 0.0, began) + n / float(cap)
+    while not _copy["stop"]:
+        left = pace["free"] - time.time()
+        if left <= 0:
+            return
+        time.sleep(min(1.0, left))
+
+
 def warm_wait(since, moved):
     """Waits, in a turn's first WARM_S, till what it has sent (moved, since its turn began) is within warm_bytes (told to
     stop: at once)."""
@@ -1057,9 +1120,10 @@ def beat_soon(node):
 
 
 def act_nudge(node, args):
-    """(a computer) The home says its turn to copy has come: its word said at once, which has what to copy."""
+    """(a computer) The home says its turn to copy has come, or something changed on the page: its word said at once,
+    and so it hears what (what to copy, a download paused, its files' priorities...)."""
     if not OLD_COPY:
-        _dev["beat"] = 0
+        beat_soon(node)
     return {"ok": True}
 
 
@@ -1638,7 +1702,8 @@ def start_batch(e, idx, p, now):
 def copy_of(e, p):
     """What a computer's told to copy in its turn (as wants_for and take_piece's next say it)."""
     bt = p["batch"]
-    return {"go": True, "k": bt["k"], "from": p["copied"], "ranges": bt["ranges"], "names": {str(i): e["files"][i][0] for i, _, _ in bt["ranges"]}}
+    return {"go": True, "k": bt["k"], "from": p["copied"], "ranges": bt["ranges"], "names": {str(i): e["files"][i][0] for i, _, _ in bt["ranges"]},
+            "cap": _home_cap["bps"]}
 
 
 def can_start(p, b):
@@ -2517,7 +2582,7 @@ def take_piece(node, did, idx, r, at, data, k=None):
         mine = _turn["holder"] == [did, idx]
         if last and ((k is not None and k == last.get("k") and not (bt and bt["k"] == k)) or
                      (k is None and [r, at] == last.get("end") and not (mine and bt and [r, at] == p["copied"]))):
-            return 200, {"ok": True, "next": [last["n"], 0], **more_of(e, idx, p, k)}  # (its turn's last piece, sent again: here)
+            return 200, {"ok": True, "next": [last["n"], 0], "cap": _home_cap["bps"], **more_of(e, idx, p, k)}  # (its turn's last piece, sent again: here)
         if not mine or not bt:
             return 409, {"error": "It isn't that computer's turn to copy.", "next": p["copied"], "stop": True}
         if k is not None and k != bt["k"]:
@@ -2586,30 +2651,53 @@ def take_piece(node, did, idx, r, at, data, k=None):
         todo = [(q, por) for q, por in ((q, piece_here(e, q)) for q in done) if por]
         if todo:
             _checking[did] = _checking.get(did, 0) + 1
+            check_later(node, e, todo)
         # (the list of downloads written out at a batch's end, and every 5 s between: not with each piece, 200 KB and
         # more each time; what isn't is only copied again)
         if end or cut or now - _saved[0] >= 5:
             _saved[0] = now
             mem.save()
         end = end or bool(cut)
-    try:
-        wrong = check_pieces(node, e, todo) if todo else []
-    finally:
-        if todo:
-            with _lock:
-                _checking[did] -= 1
-                if not _checking[did]:
-                    del _checking[did]
     with _lock:
         now = time.time()
-        if wrong:
-            came_wrong(node, e, wrong, now)
-        if wrong or end:
-            if end:
-                settle(node, e, idx, p)
-                grant(node, mem, now, asking=p["device"] if k is not None else None)
+        if end:
+            settle(node, e, idx, p)  # (not while its pieces are being checked: grant settles it once they are)
+            grant(node, mem, now, asking=p["device"] if k is not None else None)
             mem.save()
-        return 200, {"ok": True, "next": [len(rs), 0] if end else [r, at], **(more_of(e, idx, p, k) if end else {})}
+        return 200, {"ok": True, "next": [len(rs), 0] if end else [r, at], "cap": _home_cap["bps"], **(more_of(e, idx, p, k) if end else {})}
+
+
+def check_later(node, e, todo):
+    """(the home, in _lock; _checking counted already) Pieces all here now, checked by a thread of their own while the
+    next piece comes in, not before the computer sending them hears where to go on from (the user, 2026-12-17: "yes go
+    ahead"); one that came wrong is sent again in a later turn, as before (came_wrong)."""
+    _checks.append((node, e, todo))
+    t = _checker["thread"]
+    if t is None or not t.is_alive():
+        t = threading.Thread(target=checker, daemon=True, name="piece-checks")
+        _checker["thread"] = t
+        t.start()
+
+
+def checker():
+    while True:
+        with _lock:
+            if not _checks:
+                _checker["thread"] = None
+                return
+            node, e, todo = _checks.popleft()
+        try:
+            wrong = check_pieces(node, e, todo)
+        except Exception:  # (whatever it was: counted done, lest Remove and settle wait for it for ever)
+            wrong = []
+        with _lock:
+            did = e["id"]
+            _checking[did] = _checking.get(did, 1) - 1
+            if _checking[did] <= 0:
+                del _checking[did]
+            if wrong:
+                came_wrong(node, e, wrong, time.time())
+                book(node).save()
 
 
 # ----- downloads on other computers within pi's Transmission's presets (the user, 2026-12-16: "All split downloads
@@ -2752,6 +2840,7 @@ def more_of(e, idx, p, k):
 def home_tick(node):
     mem = book(node)
     now = time.time()
+    _home_cap["bps"] = mem.get("copyCap") if mem.get("copyCap") in COPY_CAPS else None
     if now - _presets.get("tried", 0) >= PRESETS_EVERY_S:  # (not while holding the lock: its Transmission may be slow to answer)
         _presets["tried"] = now
         read_presets(node)
@@ -3845,6 +3934,30 @@ def ask_peers(node, hashes=None, did=None):
     return len(these)
 
 
+def speed_words(v):
+    return ("%g MB" % (v / float(1 << 20))) if v >= 1 << 20 else "%d KB" % (v >> 10)
+
+
+def act_copy_cap(node, args):
+    """(the home) The most the other computers copy to it a second (the user, 2026-12-17: "make a setting in clusters top
+    transmission settings to set max copy to pi speed with a dropdown menu listing different speeds to choose from"):
+    bps, one of COPY_CAPS, or None: no limit. A turn going on keeps to it from its next piece (cap_wait)."""
+    if not is_home(node):
+        return {"ok": False, "error": "Ask the device that keeps the list of downloads."}
+    v = args.get("bps")
+    if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or int(v) not in COPY_CAPS):
+        return {"ok": False, "error": "That isn't one of the speeds offered."}
+    v = None if v is None else int(v)
+    with _lock:
+        mem = book(node)
+        mem["copyCap"] = v
+        _home_cap["bps"] = v
+        mem.save()
+    said = "Copies to %s: %s." % (node.name, "no limit" if v is None else "at most %s a second" % speed_words(v))
+    node.event("downloads", said)
+    return {"ok": True, "message": said, "copyCap": v}
+
+
 def act_reannounce(node, args):
     """(the home) A download on other computers: its trackers asked for more peers now, by each of its computers."""
     if not is_home(node):
@@ -3901,6 +4014,7 @@ ACTIONS = {
     "splitPlan": {"run": act_split_plan, "hidden": True},
     "unsplit": {"run": act_unsplit, "hidden": True},
     "reannounce": {"run": act_reannounce, "hidden": True},
+    "copyCap": {"run": act_copy_cap, "hidden": True},
     "files": {"run": act_files, "hidden": True},
     "filePriority": {"run": act_file_priority, "hidden": True},
     "getTransmission": {"title": "Get Transmission (to take part in downloads)", "run": act_get_transmission,
@@ -3909,6 +4023,29 @@ ACTIONS = {
                       "confirm": "Download and install libtorrent here (a few MB from Debian)?", "hidden": PHONE},  # (a phone's app has it built in)
 }
 ROUTES = {"PUT /api/downloads/piece": route_piece}
+
+
+def told_at_once(run):
+    """(the home) A change made on the page reaches the computers at once, not at their next word: each computer with a
+    part of a download (before the change and after it) nudged, so says its word now and hears what changed."""
+    def go(node, args):
+        home = is_home(node)
+        before = part_devices(node) if home else set()
+        answer = run(node, args)
+        if home and isinstance(answer, dict) and answer.get("ok"):
+            for name in sorted(before | part_devices(node)):
+                nudge(node, name)
+        return answer
+    return go
+
+
+def part_devices(node):
+    with _lock:
+        return {p["device"] for e in book(node)["list"] for p in e.get("parts") or [] if p.get("device")}
+
+
+for _name in ("add", "pause", "after", "remove", "split", "unsplit", "copyCap", "filePriority"):
+    ACTIONS[_name]["run"] = told_at_once(ACTIONS[_name]["run"])
 
 
 def tick(node):
@@ -3927,6 +4064,7 @@ def status(node):
     parts = []
     if out["home"]:
         mem = book(node)
+        out["copyCap"] = mem.get("copyCap") if mem.get("copyCap") in COPY_CAPS else None  # (its Copies at most: the app's menu)
         n = len(mem["list"])
         copying = next((e["name"] for e in mem["list"] if _turn["holder"] and e["id"] == _turn["holder"][0]), None)
         parts.append("Keeps the list of downloads on other computers: %d%s" % (n, " (copying %s here)" % copying if copying else ""))

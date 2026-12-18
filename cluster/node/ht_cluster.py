@@ -655,9 +655,14 @@ class Node:
         ip = next((a for a in me.get("ips", []) if ":" not in a), None)
         return ip if not ip or self.port == PORT else "%s:%d" % (ip, self.port)
 
-    def ask(self, target, method, path, body=None, data=None, timeout=30):
+    def ask(self, target, method, path, body=None, data=None, timeout=30, keep=None):
         """A request to another Pi's service (as the app makes them): -> (status, JSON or bytes), or
-        (None, why). body: JSON; data: bytes as they are (a file's piece)."""
+        (None, why). body: JSON; data: bytes as they are (a file's piece). keep: a dict that keeps its connection open
+        for the next request to the same computer (a turn's pieces copied to the home, the user, 2026-12-17: a new
+        connection each piece began slowly again each time), closed with close_kept; one the other end has closed
+        meanwhile is opened again, once."""
+        if keep is not None:
+            return self._ask_kept(target, method, path, body, data, timeout, keep)
         host, _, port = str(target).partition(":")
         port = int(port or PORT)
         headers = {"X-HT-Cluster": "1", "Host": "%s:%d" % (host, port)}
@@ -686,6 +691,60 @@ class Node:
             return None, str(e)
         finally:
             conn.close()
+
+    def _ask_kept(self, target, method, path, body, data, timeout, keep):
+        host, _, port = str(target).partition(":")
+        port = int(port or PORT)
+        headers = {"X-HT-Cluster": "1", "Host": "%s:%d" % (host, port)}
+        key = self.phone_key_for(target)
+        if key:
+            headers["X-HT-Cluster-Key"] = key
+        payload = None
+        if body is not None:
+            payload = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        elif data is not None:
+            payload = data
+            headers["Content-Type"] = "application/octet-stream"
+        if keep.get("to") != (host, port):
+            self.close_kept(keep)
+        for _ in range(2):
+            conn, fresh = keep.get("conn"), False
+            if conn is None:
+                conn, fresh = http.client.HTTPConnection(host, port, timeout=timeout), True
+                keep.update(conn=conn, to=(host, port))
+            try:
+                if not fresh:
+                    conn.timeout = timeout
+                    if conn.sock is not None:
+                        conn.sock.settimeout(timeout)
+                conn.request(method, path, body=payload, headers=headers)
+                res = conn.getresponse()
+                raw = res.read()
+            except (OSError, http.client.HTTPException) as e:
+                self.close_kept(keep)
+                if fresh:
+                    return None, str(e)
+                continue  # (it had closed it, an idle one, say: once more on a new one)
+            if res.will_close:
+                self.close_kept(keep)
+            if (res.getheader("Content-Type") or "").startswith("application/json"):
+                try:
+                    return res.status, json.loads(raw.decode("utf-8") or "{}")
+                except ValueError:
+                    return res.status, {"error": "Its answer wasn't readable."}
+            return res.status, raw
+        return None, "the connection kept closing"
+
+    @staticmethod
+    def close_kept(keep):
+        conn = keep.pop("conn", None)
+        keep.pop("to", None)
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
 
     def cluster(self, fresh=False):
         """The other Pis running this service: [{name, target, node: what /api/node said}], looked
@@ -1177,6 +1236,8 @@ class Node:
     def send_bytes(self, h, code, data, ctype="application/octet-stream", headers=None):
         try:
             h.send_response(code)
+            if code >= 400:  # (a request turned away may have left its body unread: its connection not kept open after it)
+                h.send_header("Connection", "close")
             h.send_header("Content-Type", ctype)
             h.send_header("Content-Length", str(len(data)))
             h.send_header("Cache-Control", "no-store")
@@ -1303,13 +1364,34 @@ class WebServer(http.server.ThreadingHTTPServer):
                 pass
 
 
+def selftest():
+    """--selftest: this copy's own code and every one of its modules loads, and nothing more (no service started,
+    nothing written): ht-cluster-root's check of a new version before it's put in use, since the service follows main's
+    newest commit (the user, 2026-12-17) rather than a build its checks passed. One module that doesn't load fails it:
+    without its Updates, say, a device would never update itself again. -> exit code (0: it loads)."""
+    errors = []
+    for f in sorted(os.listdir(MODULES_DIR)) if os.path.isdir(MODULES_DIR) else []:
+        if f.endswith(".py") and not f.startswith("_"):
+            try:
+                Module(os.path.join(MODULES_DIR, f))
+            except BaseException as e:  # (SystemExit too: a module's own exit is a failure here)
+                errors.append("%s: %s: %s" % (f, type(e).__name__, e))
+    if not os.path.isfile(os.path.join(MODULES_DIR, "updates.py")):
+        errors.append("it has no Updates module")
+    print(json.dumps({"ok": not errors, "errors": errors}), flush=True)
+    return 0 if not errors else 1
+
+
 def main():
     p = argparse.ArgumentParser(description="Cluster's service on a Raspberry Pi (or a Windows PC)")
     p.add_argument("--port", type=int, default=PORT)
     p.add_argument("--simulate", action="store_true")
+    p.add_argument("--selftest", action="store_true", help="load this copy's code and modules, then stop (an update's check)")
     args = p.parse_args()
     if os.name == "nt" and not args.simulate:  # (the modules read it as they load)
         os.environ.setdefault("HT_CLUSTER_PLATFORM", "windows")
+    if args.selftest:
+        sys.exit(selftest())
     node = Node(simulate=args.simulate, port=args.port)
     Handler.node = node
     if args.simulate:

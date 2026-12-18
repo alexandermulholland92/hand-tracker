@@ -846,6 +846,31 @@ def presets_and_pacing():
     s3 = D.share_out(50000, 60000, [("a", inf), ("b", inf)])
     check("Copies warm up (256 KB/s, twice that every 15 s, full after a minute); a speed limit shared out as each would use it, none below the floor",
           warm and s1 == {"a": 100000, "b": 350000, "c": 350000} and s2 == {"a": None} and s3 == {"a": 1000, "b": 1000}, (r0, r1, s1, s2, s3))
+    # (2026-12-17: "why can't copies to pi go above 1.8mb?" -> "yes go ahead"; "set max copy to pi speed with a dropdown
+    # menu") Once warm, pieces of about CHUNK_S seconds' worth (1 to 8 MB), no more than a second's worth of the home's
+    # Copies at most, which a turn keeps to
+    sizes = (D.chunk_size(0, {"speed": 50 << 20}), D.chunk_size(D.WARM_S, {"speed": 3 << 20}), D.chunk_size(D.WARM_S, {"speed": 100 << 10}),
+             D.chunk_size(D.WARM_S, {"speed": None}), D.chunk_size(D.WARM_S, {"speed": 3 << 20, "cap": 256 << 10}))
+    caps = (D.cap_of({"cap": 1 << 20}), D.cap_of({"cap": None}), D.cap_of({}), D.cap_of({"cap": True}), D.cap_of(None))
+    pace, t0 = {"cap": 1 << 20, "free": 0.0}, time.time()
+    for _ in range(3):
+        D.cap_wait(pace, 256 << 10, time.time())
+    took = time.time() - t0
+    check("Copies once warm: pieces of about 5 s' worth (1 to 8 MB), at most a second's worth of the home's most a second, kept to it",
+          sizes == (D.warm_chunk(0), D.MAX_PIECE, D.MIN_CHUNK, D.MIN_CHUNK, 256 << 10) and caps == (1 << 20, None, None, None, None)
+          and 0.7 <= took <= 1.3, (sizes, caps, took))
+    was = D.is_home
+    D.is_home = lambda n: True
+    try:
+        said = [D.act_copy_cap(node, {"bps": 512 << 10})]
+        kept = (D._home_cap["bps"], D.book(node).get("copyCap"))
+        said += [D.act_copy_cap(node, {"bps": 3 << 20}), D.act_copy_cap(node, {"bps": "fast"}), D.act_copy_cap(node, {"bps": None})]
+        after = (D._home_cap["bps"], D.book(node).get("copyCap"))
+    finally:
+        D.is_home = was
+    check("Copies to pi at most: one of the speeds offered kept (and said), any other refused, no limit again",
+          [a.get("ok") for a in said] == [True, False, False, True] and kept == (512 << 10, 512 << 10) and after == (None, None)
+          and said[0].get("message") == "Copies to pi: at most 512 KB a second." and said[3].get("message") == "Copies to pi: no limit.", (said, kept, after))
 
     split = lambda did, created, devices: {
         "id": did, "hash": did[1:].ljust(40, "0")[:40], "name": did, "folder": HERE, "after": "home", "split": "pieces", "state": "downloading",

@@ -24,11 +24,12 @@ import java.util.concurrent.Executors;
 /**
  * AppUpdates — Cluster's own app on Android (the "cluster" flavor) updating this phone's Hand
  * Tracker apps, itself too, from GitHub's "Latest build" release (AppUpdates.java; cluster.js:
- * This phone's apps). They also update by themselves every hour on Wi-Fi, unless the phone is
- * recording (AppUpdateJob.java).
+ * This phone's apps). They also update by themselves on Wi-Fi, a look every 10 minutes, unless the
+ * phone is recording (AppUpdateJob.java).
  *   apps() -> { apps: [{ pkg, name, installed, commit, updated, self, ours }], canInstall,
- *       recording (an app's name, or null), auto (what the hourly look did last), silent (Android 12+) }
- *   latest() -> { commit, published, apps: { pkg: { asset, size, sha256, url } } }
+ *       recording (an app's name, or null), auto (what the last look did), silent (Android 12+) }
+ *   latest() -> { commit, published, apps: { pkg: { asset, size, sha256, url } } } (GitHub's API asked only
+ *       for a build not seen yet: AppUpdates.latest(ctx))
  *   install({ pkgs, force? }) -> { done: [pkg], failed: [{ pkg, error }], asks: [pkg] }: each
  *       downloaded, checked and installed in turn, Cluster itself last (updating itself closes it);
  *       refused while the phone records, unless force; "progress" { pkg, name, stage: "download" |
@@ -37,8 +38,8 @@ import java.util.concurrent.Executors;
  *   launch({ pkg }) -> { opened }: one of the apps started, or brought up (cluster.js: Hand Tracker ↗ at the top of
  *       Cluster's page; the user, 2026-11-30: "Have cluster include a hand tracker page"); opened false: not on
  *       this phone (the page offers to install it)
- *   notices() -> { granted }: notifications allowed (Android 13 and later ask), for the hourly look's
- * When it opens, the hourly look is scheduled.
+ *   notices() -> { granted }: notifications allowed (Android 13 and later ask), for the look's notices
+ * When it opens, the look every 10 minutes is scheduled.
  */
 @CapacitorPlugin(name = "AppUpdates", permissions = {@Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS})})
 public class AppUpdatePlugin extends Plugin {
@@ -85,7 +86,7 @@ public class AppUpdatePlugin extends Plugin {
     public void latest(PluginCall call) {
         pool.execute(() -> {
             try {
-                call.resolve(JSObject.fromJSONObject(AppUpdates.latest()));
+                call.resolve(JSObject.fromJSONObject(AppUpdates.latest(getContext())));
             } catch (Exception e) {
                 call.reject(msg(e));
             }

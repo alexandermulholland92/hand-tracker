@@ -267,6 +267,7 @@
           <label><input type="checkbox" id="trDlQueue" /> Download at most <input type="number" id="trDlSize" min="1" max="50" /> at once <span class="hint">(off: all at once)</span></label>
           <label><input type="checkbox" id="trSeedQueue" /> Seed at most <input type="number" id="trSeedSize" min="1" max="100" /> at once <span class="hint">(off: every finished torrent seeds)</span></label>
           <label>Peers: at most <input type="number" id="trPeerAll" min="10" max="1000" /> in all, <input type="number" id="trPeerOne" min="2" max="300" /> for each torrent</label>
+          <label id="trCopyLine" hidden>Copies to <span id="trCopyTo">pi</span> from the other computers: at most <select id="trCopyCap"></select> <span class="hint">(one computer at a time)</span></label>
           <div class="hint">More peers can make torrents faster, but too many can make the home router hang (it did at 200 in all and 50 for each torrent).</div>
         </div>
       </div>

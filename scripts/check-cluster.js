@@ -535,6 +535,26 @@ app.whenReady().then(async () => {
     check("...changed there: Transmission told", !!set, fakeState());
     const shown = await until(() => js("document.getElementById('trDlSize').value === '2' && document.getElementById('trPeerAll').value === '100' && document.getElementById('trSeedQueue').checked && !document.getElementById('trSeedSize').disabled"), 20000);
     check("...and the page shows it", !!shown, await js("document.getElementById('trLimits').innerText"));
+    // Copies to pi at most (the user, 2026-12-17: "set max copy to pi speed with a dropdown menu listing different speeds
+    // to choose from" -> "Both lists together", no limit first)
+    const capMenu = await until(() => js("!document.getElementById('trCopyLine').hidden && [...document.getElementById('trCopyCap').options].map((o) => o.textContent).join(',')"));
+    const capWas = await js("document.getElementById('trCopyCap').value");
+    check("Copies to it from the other computers at most: a menu of speeds, no limit chosen at first",
+      capMenu === "No limit,256 KB/s,512 KB/s,1 MB/s,2 MB/s,4 MB/s,5 MB/s,8 MB/s,10 MB/s" && capWas === "", [capMenu, capWas]);
+    await change("trCopyCap", String(2 << 20));
+    const capKept = await until(async () => {
+      const n = await ask(port, "GET", "/api/node");
+      const d = (n.modules || []).find((m) => m.name === "downloads");
+      return d && d.status && d.status.copyCap === 2 << 20;
+    });
+    const capShown = await until(() => js(`document.getElementById('trCopyCap').value === '${2 << 20}' && document.getElementById('trCopyCap').selectedOptions[0].textContent`));
+    check("...2 MB/s chosen: kept there, and the page shows it", !!capKept && capShown === "2 MB/s", [capKept, capShown]);
+    await change("trCopyCap", "");
+    await until(async () => {
+      const n = await ask(port, "GET", "/api/node");
+      const d = (n.modules || []).find((m) => m.name === "downloads");
+      return d && d.status && d.status.copyCap === null;
+    });
     await shot("6-transmission-limits");
 
     // Downloads on other computers (the user, 2026-11-24: "decentralize the transmission downloads from pi so any device
@@ -819,7 +839,7 @@ app.whenReady().then(async () => {
     const notice = await until(() => hjs("!document.getElementById('appNotice').hidden && document.getElementById('appNotice').innerText"), 20000);
     check("This phone's apps: a notice when GitHub has a newer build, naming the older ones here",
       !!notice && /build bbbbbbb/.test(notice) && /Hand Tracker, Recording Converter, Cluster/.test(notice) && !/Hand Mouse/.test(notice) && /3 newer/.test(await hjs("document.getElementById('phoneAppsBtn').textContent")), notice);
-    check("...and Android asked once whether it may notify (the hourly look's notices)", (await hjs("window.__notices")) === 1, await hjs("window.__notices"));
+    check("...and Android asked once whether it may notify (the look's notices)", (await hjs("window.__notices")) === 1, await hjs("window.__notices"));
     await hjs("[...document.querySelectorAll('#appNotice button')].find((b) => b.textContent === 'See all').click(); null");
     const appList = () => hjs("document.getElementById('phoneAppsBox').innerText");
     const appsListed = await until(async () => {
@@ -833,8 +853,8 @@ app.whenReady().then(async () => {
     const installs = () => hjs("JSON.stringify(window.__appInstalls)");
     const lookAgain = "[...document.querySelectorAll('#phoneAppsBox button')].find((b) => b.textContent === 'Look again').click(); null";
     await hjs(`window.__appRecording = 'Hand Tracker'; window.__appAuto = '16:40: Waiting: Hand Tracker is recording or saving a take (looks again within an hour).'; ${lookAgain}`);
-    const waiting = await until(async () => /Waiting: Hand Tracker is recording or saving a take/.test(await appList()) && /Last hourly look: 16:40/.test(await appList()));
-    check("While this phone records: the apps wait, it says so, with what the hourly look did last", !!waiting, await appList());
+    const waiting = await until(async () => /Waiting: Hand Tracker is recording or saving a take/.test(await appList()) && /Last look: 16:40/.test(await appList()));
+    check("While this phone records: the apps wait, it says so, with what the last look did", !!waiting, await appList());
     await hjs("[...document.querySelectorAll('#phoneAppsBox button')].find((b) => b.textContent.startsWith('Update all')).click(); null");
     await sleep(800);
     check("...and Update all doesn't update meanwhile", (await installs()) === "[]" && /recording or saving a take/.test(await hjs("document.getElementById('message').textContent")),

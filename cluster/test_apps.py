@@ -468,6 +468,33 @@ def main():
         check("...and with no folder chosen, into Transmission's usual one", code == 200 and a.get("ok") and len(added) == 2 and added[-1]["downloadDir"] is None,
               (a, added))
 
+        # A shared folder deleted (the user, 2026-12-17: "remove pi:videos from its network and transmission sharing";
+        # an empty ~/videos, deleted): out of Transmission's share, and Transmission carries on as it is
+        last_share = lambda: ([l for l in open(log).read().splitlines() if " nfs-share " in l] or [""])[-1]
+        n1, pid1 = starts(), open(marker).read()
+        code, a = act(pi_port, "add", {"magnet": "magnet:?xt=urn:btih:clips", "folder": os.path.join(home, "Clips", "x")})
+        time.sleep(4)
+        check("A download into a new folder (~/Clips): shared; Transmission on pi, the home, carries on as it is (its folders are all there)",
+              code == 200 and last_share().endswith("nfs-share Clips Downloads Music Videos") and starts() == n1 and open(marker).read() == pid1,
+              (a, last_share(), starts(), n1))
+        shutil.rmtree(os.path.join(home, "Clips"))
+        gone = wait_for(lambda: last_share().endswith("nfs-share Downloads Music Videos"), 20)
+        said = wait_for(lambda: any("~/Clips isn't shared for Transmission any more" in e.get("text", "")
+                                    for e in ask(pi_port, "GET", "/api/node")[1].get("events", [])[-8:]), 10)
+        time.sleep(6)  # (several of the home's looks at its folders, and of pi's words with it)
+        check("...deleted: out of Transmission's share (so off the network), said, and Transmission not started again",
+              gone and said and starts() == n1 and open(marker).read() == pid1 and (tr_ask(old, "session-stats") or {}).get("who") == "pi",
+              (last_share(), starts(), n1))
+        check("...nor shared again while a torrent still saves into it and it isn't there", last_share().endswith("nfs-share Downloads Music Videos"), last_share())
+        mem_file = os.path.join(tmp, "pi-state", "apps.json")
+        m = json.load(open(mem_file))
+        check("...and kept so through a restart (its note and its list agree)", m.get("names") == ["Downloads", "Music", "Videos"] and
+              (m.get("started") or {}).get("names") == ["Downloads", "Music", "Videos"], m)
+        os.makedirs(os.path.join(home, "Clips", "x"))
+        check("...shared again once it's back", wait_for(lambda: last_share().endswith("nfs-share Clips Downloads Music Videos"), 20), last_share())
+        time.sleep(4)
+        check("...and still Transmission not started again", starts() == n1 and open(marker).read() == pid1, (starts(), n1))
+
         # A Windows PC in the cluster (the user, 2026-11-22: Transmission on this PC "when it's free"), its Linux for it
         # set up (simulated: here it starts the stand-in Transmission as a Pi does)
         pc_port, pc_tr = free_port(), free_port()

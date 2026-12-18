@@ -39,8 +39,11 @@ Hand Tracker page. Hand Tracker's own Cluster page has none.
 **This phone's apps** (phones only), from GitHub's **Latest build**, the release the Pis update from:
 - **Android:** Cluster and this phone's other Hand Tracker apps (Hand Tracker, Hand Mouse, Remote
   Recording, Recording Converter) update by themselves.
-  - **When:** usually within a few hours of a new build, on Wi-Fi (a build is over 200 MB), even while Cluster
-    is closed (`AppUpdateJob.java`). Cluster updates itself only while it isn't open.
+  - **When:** a look every 10 minutes, on Wi-Fi (a build is over 200 MB), as often as Android lets it, even
+    while Cluster is closed (`AppUpdateJob.java`); the page also looks every 10 minutes while it's open.
+    Each look reads the latest build's tag from GitHub's git server, and asks GitHub's API (60 an hour
+    for the whole home network) only for a build the phone hasn't seen yet. Cluster updates itself only
+    while it isn't open.
   - **Not while the phone records:** nothing updates while it's recording or saving a take (cameras
     on alone don't hold it). Hand Tracker and Remote Recording say so (the page every 30 seconds
     meanwhile, `remote-record-ui.js`; `AppStateProvider.java`, which only Hand Tracker's own apps may
@@ -142,9 +145,14 @@ for that Pi.
   switch and its own "now" button.
   - **Hand Tracker:** the newest build from GitHub's
     [Latest build](https://github.com/alexandermulholland92/hand-tracker/releases/tag/latest-build),
-    within about 10 minutes of it coming out. It waits while Hand Tracker is recording or saving a
-    take. Afterwards Hand Tracker restarts, and Sentry comes back on if it was on.
-  - **This service:** the same build's `cluster/node`; the service then restarts itself.
+    within about 2 minutes of it coming out (its tag on GitHub's git server is looked at every minute;
+    GitHub's API is asked then, and once an hour). An idle Pi tries it first; the others put it in as
+    soon as that Pi's check passes. It waits while Hand Tracker is recording or saving a take.
+    Afterwards Hand Tracker restarts, and Sentry comes back on if it was on.
+  - **This service:** main's newest commit's `cluster/node`, looked for every minute (GitHub's git
+    server: no limit used up) and put in at once on every device, without waiting for a build. The new
+    version is started once first (`--selftest`) and only put in use if it starts; the service then
+    restarts itself.
   - **Raspberry Pi OS:** apt's updates (never removing a package), checked every 6 hours. These also
     wait while Hand Tracker records. If they need a restart, the app says so with **Restart this
     Pi**; the Pi is never restarted by itself.
@@ -156,9 +164,13 @@ for that Pi.
   - **Wi-Fi recovery** (`pi/wifi-watchdog.sh`): the Wi-Fi chip's driver reloaded when the chip
     locks up, and the Pi restarted if that doesn't bring it back. While the router passes nothing
     over IPv4 (or hands out no addresses), IPv6 is switched on for its network, so the Pi stays
-    online over IPv6 (Tailscale through its relays), and off again once IPv4 works.
+    online over IPv6 (Tailscale through its relays), and off again once IPv4 works. When the router
+    answers but nothing gets through it to the internet (nor Tailscale) for a minute (looked at every
+    15 seconds), the network is joined again (then after 10 minutes, half an hour, and hourly while
+    that lasts).
   - **Tailscale recovery** (`pi/tailscale-watchdog.sh`): Tailscale started again when it stays
-    offline although the Pi has a network (over IPv4 or IPv6).
+    offline although the Pi has a network (over IPv4 or IPv6), but not while nothing gets through to
+    the internet at all (restarting it can't help then).
   - **Network tuning** (`pi/network-tuning.sh`): the Wi-Fi rejoin fix (no IPv6 in the saved Wi-Fi
     networks, except while Wi-Fi recovery has it on for one), BBR, and Tailscale's packets first on Wi-Fi.
   - **Freeze restart + kept logs** (`pi/freeze-restart.sh`): the Pi restarted when it freezes for
@@ -272,7 +284,9 @@ for that Pi.
     isn't free while it records, gets too hot, runs short of memory or its battery runs low. When
     its Pi stops being free, or goes quiet, it moves on; it can also be moved by hand.
   - **On another Pi:** the home's folders are shared over NFS (only to Tailscale's addresses) and
-    mounted there at their own paths, for Transmission alone, so every torrent keeps its folder.
+    mounted there at their own paths, for Transmission alone, so every torrent keeps its folder. A
+    shared folder deleted from the home isn't shared any more (within a minute; Transmission carries
+    on as it is), and one that torrents save into is shared again once it's there.
   - **Its old address:** the home still answers there (port 9092, the window app's, from Tailscale
     and the home network) and passes it on.
   - **Its speeds:** its speed limits (the turtle's when on) are kept on that Pi's Wi-Fi by Linux.
@@ -361,9 +375,12 @@ for that Pi.
   - **Copying to the home:** one computer at a time (the home's Wi-Fi), in short turns (up to 64 MB
     each): each part in turn, the one whose last turn was longest ago first, sends the pieces it has
     finished that the home hasn't. Pieces go as they're finished (said by its computer at two words
-    in a row), while it still downloads, whether it's split or on one other computer. Sent in 4 MB
-    pieces, each tried again after a stall; a turn that stops goes on from where it got to. The home
-    checks each piece against the torrent once all of it is there, and asks again a while later for
+    in a row), while it still downloads, whether it's split or on one other computer. A turn begins
+    slowly (256 KB/s, full speed after a minute) and goes over one connection kept open, in pieces of
+    about 5 seconds' worth (1 to 8 MB), each tried again after a stall; a turn that stops goes on from
+    where it got to. **Copies to pi from the other computers: at most** (the Transmission tab's
+    settings) keeps every turn to a speed (256 KB/s to 10 MB/s; no limit at first). The home checks
+    each piece against the torrent once all of it is there, while the next comes in, and asks again a while later for
     one that came wrong (waiting twice as long each time; after 4 times it's kept as it came, for its
     Transmission to get again as it takes it over). Files arrive as `<name>.part`, renamed once every
     part is there. The home never overwrites a file it has: such a
@@ -371,7 +388,8 @@ for that Pi.
   - **When a computer downloads:** its **Downloads** on; not while it records (**Download while its
     cameras run** off), is too hot or short of memory, or is on battery (**Download on battery**
     off; never under 30 %): its downloads wait, paused, meanwhile, and so does its copying.
-  - **How:** each computer says how it is to the home every 5 seconds (free or not, its room, how
+  - **How:** each computer says how it is to the home every 3 seconds, and at once when you tap
+    something on its downloads (free or not, its room, how
     busy its network is, its torrents); the home answers with what it should have (each torrent,
     which of its files, paused or not, its turn to copy) and what to remove.
   - **On the Pis:** its Transmission runs as your account (`ht-cluster-own-transmission`, started by

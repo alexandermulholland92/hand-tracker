@@ -1,11 +1,15 @@
 """
 updates.py - Cluster module: keeps this Pi up to date by itself. Each part has its own switch
 for this Pi, and its own "now" button:
-  Hand Tracker - the newest build on GitHub's "Latest build" release, as soon as it's out, once
-    Hand Tracker isn't recording or saving a take; then Hand Tracker is restarted (if it was
+  Hand Tracker - the newest build on GitHub's "Latest build" release, as soon as it's out (its tag on GitHub's git
+    server, looked at every minute; GitHub's API asked then, and once an hour), once Hand Tracker isn't recording or
+    saving a take; then Hand Tracker is restarted (if it was
     running) and Sentry turned back on (if it was on).
-  This service - the same build's cluster/node files, as soon as the build is out, on every Pi (it doesn't wait for
-    a first Pi's try: the user, 2026-11-25, "Service never waits"); it then restarts itself with them.
+  This service - main's newest commit's cluster/node files, looked for every minute (from GitHub's git server, not its
+    API: no limit used up) and put in at once on every device, without waiting for a build of the apps (the user,
+    2026-12-17: "Can you make cluster refresh updates faster?" -> "Also drop the 30-min wait"; nor for a first Pi's
+    try: 2026-11-25, "Service never waits"). ht-cluster-root starts the new version once first (--selftest) and puts it
+    in use only if it starts; the service then restarts itself with it.
   Raspberry Pi OS - apt's updates (none removing a package), looked for every 6 hours and put in
     once Hand Tracker isn't recording. If they need the Pi restarted, it says so (Restart Pi);
     it isn't restarted by itself.
@@ -13,9 +17,10 @@ ht-cluster-root does the installing, and downloads and checks everything itself.
 
 A new build's Hand Tracker goes to one Pi first (the user, 2026-11-22, from a capture rig fleet's own rollouts: "an
 idle Pi, no cameras"): an idle Pi (not recording, not running Transmission; the first by name, so every Pi picks the
-same one) puts it in by itself, then checks the build without opening a camera: this service on that build with all
+same one) puts it in by itself, then checks the build without opening a camera: this service up to date with all
 its modules started, Hand Tracker on it and answering (if it was running). The others put Hand Tracker in by
-themselves 30 minutes after that check passed; not at all if it failed (each Pi's button still updates it). With
+themselves as soon as that check passed (no 30 minutes' wait since 2026-12-17: see above); not at all if it failed
+(each Pi's button still updates it). With
 no idle Pi, a Pi not recording goes ahead once the build is 2 hours old (a lone Pi too). Each Pi's status says which
 build it tried first and how that went, and how many commits behind its service and Hand Tracker are. While
 Hand Tracker is being put in, it won't start a recording (/tmp/hand-tracker-updating); an update waits while it
@@ -28,6 +33,7 @@ any a power cut damaged put back.
 import datetime
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -44,18 +50,23 @@ SETTINGS = [
 ]
 
 REPO = "alexandermulholland92/hand-tracker"
-CHECK_EVERY = 600  # GitHub's release, at most this often (a check that changed nothing is free)
+CHECK_EVERY = 600  # GitHub's release (its API), this often while GitHub's git server can't be read
+CHECK_SLOW = 3600  # ...and once an hour while it can: the latest build's tag there says at once when there's a new build
+# (GitHub's API allows this network 60 an hour without a sign-in, shared by every device and phone on it; the phones
+# look every 10 minutes since 2026-12-17, asking it only for a build they haven't seen either)
+NEW_BUILD_GAP = 120  # (a new build's tag seen while GitHub's API still says the one before: asked again this long after)
+MAIN_EVERY = 60  # main's newest commit and the latest build's tag, this often (GitHub's git server: see above)
 OS_EVERY = 6 * 3600
 RETRY_AFTER = 3600  # a failed update, tried again after this (or at once from its button)
 MISSING = "not in GitHub's latest build yet"
 NOT_THERE = "Up to date (GitHub's latest build hasn't got it yet)"
-SOAK_S = 30 * 60  # (the others follow this long after the first Pi's check passed: the user's choice)
+SOAK_S = 0  # (the others follow this long after the first Pi's check passed: 30 minutes until the user, 2026-12-17, "Also drop the 30-min wait")
 TRIAL_STALE_S = 3600  # (a first Pi that hasn't finished its check in this time: another may go first)
 NO_IDLE_S = 2 * 3600  # (no idle Pi to go first: a Pi not recording goes ahead once the build is this old)
 CHECK_HT_S = 180  # (Hand Tracker answering again after its restart)
 UPDATING_FLAG = "/tmp/hand-tracker-updating"  # (Hand Tracker won't start a recording while it's there: remote-record.js)
 if os.environ.get("HT_CLUSTER_SIM_FAST"):
-    SOAK_S, TRIAL_STALE_S, NO_IDLE_S, CHECK_HT_S = 6, 60, 3600, 10
+    TRIAL_STALE_S, NO_IDLE_S, CHECK_HT_S = 60, 3600, 10
 
 _lock = threading.Lock()  # (one update at a time)
 _want = {}  # what a button asked for: {"check", "handTracker", "cluster", "os": {"force": bool}}
@@ -130,6 +141,55 @@ def check_release(node):
     mem["release"] = {"commit": commit if len(commit) == 40 else None, "at": rel.get("published_at") or rel.get("created_at"), "deb": deb}
     mem["checkError"] = None
     mem.save()
+
+
+def check_main(node):
+    """main's newest commit, from GitHub's git server (as git ls-remote asks it: not GitHub's API, so a look every minute
+    uses up none of its limits): what this service follows. Also the latest build's tag there: the commit of GitHub's
+    "Latest build" (none while a new one is being put out), which says when GitHub's API has a new build to ask for."""
+    mem = node.memory("updates")
+    if node.simulate and not os.environ.get("HT_CLUSTER_GITHUB_GIT"):
+        return  # (a test's service with no stand-in for it: the latest build's commit, as before)
+    git = (os.environ.get("HT_CLUSTER_GITHUB_GIT") if node.simulate else None) or "https://github.com"
+    req = urllib.request.Request(git + "/%s.git/info/refs?service=git-upload-pack" % REPO, headers={"User-Agent": "git/2 (ht-cluster)"})
+    mem["mainCheckedAt"] = time.time()
+    try:
+        with urllib.request.urlopen(req, timeout=20) as res:
+            data = res.read(4 << 20)
+    except (OSError, ValueError) as e:
+        mem["mainError"] = "Couldn't reach GitHub's git server: %s" % e
+        mem.save()
+        return
+    # (an annotated tag's commit is on its "^{}" line)
+    t = re.search(rb"([0-9a-f]{40}) refs/tags/latest-build\^\{\}", data) or re.search(rb"([0-9a-f]{40}) refs/tags/latest-build(?![\w/.^-])", data)
+    mem["buildTag"] = t.group(1).decode("ascii") if t else ""
+    m = re.search(rb"([0-9a-f]{40}) refs/heads/main(?![\w/.-])", data)
+    if not m:
+        mem["mainError"] = "GitHub's git server didn't say which commit main is on"
+        mem.save()
+        return
+    commit = m.group(1).decode("ascii")
+    if (mem.get("main") or {}).get("commit") != commit:
+        mem["main"] = {"commit": commit, "seenAt": time.time()}
+    mem["mainError"] = None
+    mem.save()
+
+
+def release_due(mem, now):
+    """Whether GitHub's API is asked for the latest build now: as soon as the latest build's tag on GitHub's git server
+    (looked at every minute) is a commit not seen yet; else once an hour (every 10 minutes while that can't be read)."""
+    since = now - mem.get("checkedAt", 0)
+    tag = mem.get("buildTag")
+    if mem.get("mainError") or not mem.get("mainCheckedAt") or tag is None:
+        return since > CHECK_EVERY
+    if tag and tag != (mem.get("release") or {}).get("commit"):
+        return since > (CHECK_EVERY if mem.get("checkError") else NEW_BUILD_GAP)
+    return since > CHECK_SLOW
+
+
+def service_target(mem):
+    """The commit this service follows: main's newest, once looked at (else the latest build's, as before)."""
+    return (mem.get("main") or {}).get("commit") or (mem.get("release") or {}).get("commit")
 
 
 def failed_lately(mem, part, target):
@@ -235,30 +295,30 @@ def updating_flag(node, on):
 
 def update_cluster(node, asked=None):
     mem = node.memory("updates")
-    rel = mem.get("release") or {}
+    target = service_target(mem)
     if node.version == "dev":
         _state["cluster"] = "Running from a copy of the code: not updated by itself"
         return
-    if not rel.get("commit"):
+    if not target:
         _state["cluster"] = "No build on GitHub yet"
         return
-    if node.version == rel["commit"] and asked is None:
+    if node.version == target and asked is None:
         _state["cluster"] = "Up to date"
         clear_failure(node, "cluster")
         return
-    f = failed_lately(mem, "cluster", rel["commit"])
+    f = failed_lately(mem, "cluster", target)
     if f and asked is None:
         _state["cluster"] = NOT_THERE if f["error"] == MISSING else "Didn't update: %s (tries again later)" % f["error"]
         return
-    _state["cluster"] = "Updating to %s…" % short(rel["commit"])
+    _state["cluster"] = "Updating to %s…" % short(target)
     answer = node.root("update-cluster", timeout=900)
     if not answer.get("ok") and answer.get("missing"):
         # (a copy put in before a build had it: kept until one does, asked again with the next build)
-        note_failure(node, "cluster", rel["commit"], MISSING)
+        note_failure(node, "cluster", target, MISSING)
         _state["cluster"] = NOT_THERE
         return
     if not answer.get("ok"):
-        note_failure(node, "cluster", rel["commit"], answer.get("error") or "it didn't update")
+        note_failure(node, "cluster", target, answer.get("error") or "it didn't update")
         node.event("updates", "This service didn't update: %s" % answer.get("error"), bad=True)
         _state["cluster"] = "Didn't update: %s" % answer.get("error")
         return
@@ -393,7 +453,11 @@ def tick(node):
             if verify(node):
                 keep_asked(mem, asked)
                 return
-            if "check" in asked or now - mem.get("checkedAt", 0) > CHECK_EVERY:
+            if "check" in asked or now - mem.get("mainCheckedAt", 0) > MAIN_EVERY - 5:
+                _doing["what"] = "check"
+                check_main(node)
+                note_behind(node)
+            if "check" in asked or release_due(mem, time.time()):
                 _doing["what"] = "check"
                 check_release(node)
                 note_behind(node)
@@ -433,7 +497,8 @@ def hhmm(t):
 
 
 def cluster_outdated(node, rel):
-    return bool(rel.get("commit")) and node.version not in ("dev", rel["commit"])
+    target = service_target(node.memory("updates"))
+    return bool(target) and node.version not in ("dev", target)
 
 
 def ht_outdated(node, rel):
@@ -503,7 +568,7 @@ def plan(node, rel):
             return False, "%s tries it first" % first[0]
         mem["trial"] = {"commit": c, "state": "updating", "at": now}
         mem.save()
-        node.event("updates", "Trying build %s's Hand Tracker here first: the others put it in 30 minutes after its check passes." % short(c))
+        node.event("updates", "Trying build %s's Hand Tracker here first: the others put it in as soon as its check passes." % short(c))
         return True, None
     if recording(node):
         return False, "recording"
@@ -533,16 +598,16 @@ def trial_progress(node, rel):
     t.update(state="passed" if ok else "failed", at=time.time(), error=None if ok else why)
     mem.save()
     if ok:
-        node.event("updates", "Build %s checked out here (no camera opened): the others put its Hand Tracker in by themselves 30 minutes from now." % short(rel["commit"]))
+        node.event("updates", "Build %s checked out here (no camera opened): the others put its Hand Tracker in by themselves now." % short(rel["commit"]))
     else:
         node.event("updates", "Build %s didn't pass its check here: %s. The others won't put its Hand Tracker in by themselves." % (short(rel["commit"]), why), bad=True)
 
 
 def self_check(node, rel):
-    """The first Pi's check of a build, no camera opened: this service is on it with all its modules started, and
-    Hand Tracker (if it's here) is on it and answers (if it's running). -> (ok, why not)."""
+    """The first Pi's check of a build, no camera opened: this service up to date (main's newest commit) with all its
+    modules started, and Hand Tracker (if it's here) on the build and answering (if it's running). -> (ok, why not)."""
     if node.setting("updates", "cluster") and cluster_outdated(node, rel):
-        return False, "this service isn't on it"
+        return False, "this service isn't up to date"
     broken = sorted(m.name for m in node.modules.values() if m.error)
     if broken:
         return False, "this service's %s didn't start" % ", ".join(broken)
@@ -572,7 +637,8 @@ def waiting(node, part, why):
 def behind_words(mem, part, out):
     """" (3 commits behind)" while that part isn't up to date and GitHub said how far behind it is."""
     b = mem.get("behind") or {}
-    n = b.get(part) if b.get("for") == (mem.get("release") or {}).get("commit") else None
+    head = service_target(mem) if part == "cluster" else (mem.get("release") or {}).get("commit")
+    n = b.get(part) if b.get(part + "For", b.get("for")) == head else None
     return " (%d commit%s behind)" % (n, "" if n == 1 else "s") if n and not out[part]["state"].startswith("Up to date") else ""
 
 
@@ -592,20 +658,24 @@ def compare(node, base, head):
 
 
 def note_behind(node):
-    """How far behind the latest build this service and Hand Tracker are (counted when a build comes out)."""
+    """How far behind this service is from main's newest commit, and Hand Tracker from the latest build (counted when
+    either changes: GitHub's compare, once for each)."""
     mem = node.memory("updates")
-    head = (mem.get("release") or {}).get("commit")
-    if not head:
+    rel_head = (mem.get("release") or {}).get("commit")
+    if not rel_head:
         return
     r = rig(node)
     inst = (r.installed(node) if r and not WINDOWS else None) or {}
-    out = {"for": head}
-    for part, base in (("cluster", node.version if len(node.version) == 40 else None), ("handTracker", inst.get("commit"))):
-        old = mem.get("behind") or {}
-        out[part] = old.get(part) if old.get("for") == head and old.get(part + "Base") == base else compare(node, base, head)
-        out[part + "Base"] = base
-    mem["behind"] = out
-    mem.save()
+    old = mem.get("behind") or {}
+    out = {"for": rel_head}
+    for part, base, head in (("cluster", node.version if len(node.version) == 40 else None, service_target(mem)),
+                             ("handTracker", inst.get("commit"), rel_head)):
+        same = old.get(part + "For", old.get("for")) == head and old.get(part + "Base") == base
+        out[part] = old.get(part) if same else compare(node, base, head)
+        out[part + "Base"], out[part + "For"] = base, head
+    if out != old:
+        mem["behind"] = out
+        mem.save()
 
 
 def status(node):
@@ -615,6 +685,7 @@ def status(node):
     auto = {k: bool(node.setting("updates", k)) for k in ("handTracker", "cluster", "os")}
     out = {
         "latest": {"commit": rel.get("commit"), "at": rel.get("at"), "checkedAt": mem.get("checkedAt"), "error": mem.get("checkError")},
+        "main": {"commit": (mem.get("main") or {}).get("commit"), "checkedAt": mem.get("mainCheckedAt"), "error": mem.get("mainError")},
         "handTracker": {"state": _state["handTracker"] or ("Off" if not auto["handTracker"] else "Not looked yet"), "auto": auto["handTracker"]},
         "cluster": {"state": _state["cluster"] or ("Off" if not auto["cluster"] else "Not looked yet"), "auto": auto["cluster"], "version": node.version},
         "os": {"state": _state["os"] or ("Off" if not auto["os"] else "Not looked yet"), "auto": auto["os"],
@@ -637,6 +708,8 @@ def status(node):
         warn.append("Restart this device to finish its system updates")
     if mem.get("checkError"):
         warn.append(mem["checkError"])
+    if mem.get("mainError") and auto["cluster"]:
+        warn.append(mem["mainError"])
     for part, title in (("handTracker", "Hand Tracker"), ("cluster", "This service"), ("os", "Raspberry Pi OS")):
         if out[part]["state"].startswith("Didn't"):
             warn.append("%s: %s" % (title, out[part]["state"]))

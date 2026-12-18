@@ -11,7 +11,11 @@
 # or is logged out. When that has lasted 3 looks in a row while the Pi has a way out (a default route, IPv4 or IPv6),
 # tailscaled is restarted; after a restart it waits at least 5 minutes before another. Each restart is
 # written to the journal (journalctl -t hand-tracker-tailscale-watchdog). Without a network, or when
-# Tailscale was turned off on purpose (tailscale down), it does nothing.
+# Tailscale was turned off on purpose (tailscale down), it does nothing. Nor when nothing gets through to
+# the internet at all (port 443 of 1.1.1.1 or 8.8.8.8 over the network's way out, or of their IPv6
+# addresses): restarting tailscaled can't help then, and it comes back by itself once the internet does
+# (pi, 2026-12-17 07:43 to 09:00: its router passed nothing on, and the 15 restarts didn't help; each one
+# changed resolv.conf, which restarted Home Assistant). The Wi-Fi recovery joins the network again then.
 set -euo pipefail
 
 CHECK=/usr/local/sbin/hand-tracker-tailscale-watchdog
@@ -35,10 +39,41 @@ fi
 cat > "$CHECK" <<'EOF'
 #!/bin/bash
 # hand-tracker-tailscale-watchdog: one look (pi/tailscale-watchdog.sh). Restarts tailscaled after 3
-# offline looks in a row while there's a default route (IPv4 or IPv6); at most once in 5 minutes.
-STATE=/run/hand-tracker-tailscale-watchdog
+# offline looks in a row while there's a default route (IPv4 or IPv6) and the internet answers through
+# it; at most once in 5 minutes.
+STATE=${TS_WATCHDOG_STATE:-/run/hand-tracker-tailscale-watchdog}
 mkdir -p "$STATE"
 say() { logger -t hand-tracker-tailscale-watchdog "$*"; }
+# Whether the internet answers through the way out (port 443 of two well-known addresses over the default
+# route's device, IPv4 first, then IPv6): yes or no. (TS_WATCHDOG_INTERNET: the checks' answer instead.)
+internet() {
+  if [ -n "${TS_WATCHDOG_INTERNET:-}" ]; then echo "$TS_WATCHDOG_INTERNET"; return; fi
+  python3 - <<'PY'
+import re, socket, subprocess
+for six, hosts in ((False, ("1.1.1.1", "8.8.8.8")), (True, ("2606:4700:4700::1111", "2001:4860:4860::8888"))):
+    try:
+        out = subprocess.run(["ip", "-6" if six else "-4", "route", "show", "default"], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        continue
+    m = re.search(r"\bdev (\S+)", out)
+    if not m:
+        continue
+    for host in hosts:
+        s = socket.socket(socket.AF_INET6 if six else socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, m.group(1).encode())
+            s.settimeout(3)
+            s.connect((host, 443))
+            print("yes")
+            raise SystemExit
+        except OSError:
+            pass
+        finally:
+            s.close()
+print("no")
+PY
+}
 # (a way out over IPv6 counts too: the Wi-Fi recovery's IPv6 fallback, the router's IPv4 out)
 if ! { ip -4 route show default; ip -6 route show default; } 2>/dev/null | grep -q .; then
   echo 0 > "$STATE/bad"; exit 0          # (no network: nothing Tailscale could do)
@@ -64,7 +99,11 @@ else:
     print("ok")
 ')
 case "$verdict" in
-  ok|off) echo 0 > "$STATE/bad"; exit 0 ;;
+  ok|off)
+    echo 0 > "$STATE/bad"
+    [ "$verdict" = ok ] && [ -e "$STATE/no-internet" ] && say "Tailscale online again"
+    rm -f "$STATE/no-internet"
+    exit 0 ;;
 esac
 bad=$(( $(cat "$STATE/bad" 2>/dev/null || echo 0) + 1 ))
 echo "$bad" > "$STATE/bad"
@@ -72,6 +111,17 @@ echo "$bad" > "$STATE/bad"
 last=$(cat "$STATE/restarted" 2>/dev/null || echo 0)
 now=$(date +%s)
 [ $(( now - last )) -lt 300 ] && exit 0
+if [ "$(internet)" != yes ]; then
+  # (nothing gets through to the internet at all: restarting tailscaled can't help, and it comes back by
+  #  itself once the internet does; the Wi-Fi recovery joins the network again meanwhile)
+  if [ ! -e "$STATE/no-internet" ]; then
+    say "Tailscale offline for $bad minutes (${verdict#bad }), but nothing gets through to the internet either: tailscaled isn't restarted (it can't help)"
+    touch "$STATE/no-internet"
+  fi
+  echo 0 > "$STATE/bad"
+  exit 0
+fi
+rm -f "$STATE/no-internet"
 say "Tailscale offline for $bad minutes with a network (${verdict#bad }): restarting tailscaled"
 echo "$now" > "$STATE/restarted"
 echo 0 > "$STATE/bad"

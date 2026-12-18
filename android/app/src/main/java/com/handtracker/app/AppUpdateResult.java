@@ -10,7 +10,7 @@ import android.os.Build;
 /**
  * How an app's install through Android's PackageInstaller went (AppUpdates.install): done, or not
  * with Android's reason, or Android asking first. Its question is shown here when Cluster is in use
- * (the Update button), or, for an hourly update with no one looking, put in a notification to answer
+ * (the Update button), or, for an update by itself with no one looking, put in a notification to answer
  * later (AppUpdates.autoUpdate). Passed on to whoever waits for it (AppUpdates.update).
  */
 public class AppUpdateResult extends BroadcastReceiver {
@@ -50,7 +50,7 @@ public class AppUpdateResult extends BroadcastReceiver {
             return;
         }
         if (status == PackageInstaller.STATUS_SUCCESS) {
-            AppUpdates.resultLater(ctx, pkg, true, null); // (one an hourly look left installing: in its note)
+            AppUpdates.resultLater(ctx, pkg, true, null); // (one a look left installing: in its note)
             tell(pkg, true, null);
             return;
         }

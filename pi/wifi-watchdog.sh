@@ -8,7 +8,8 @@
 #                                           # Wi-Fi come back (off for about half a minute)
 #     sudo bash wifi-watchdog.sh --remove   # take it away
 #
-# A timer looks once a minute, from 3 minutes after the Pi starts. When wlan0 has been off a network for
+# A timer looks every 15 s, from 3 minutes after the Pi starts: once a minute at all of what follows, in
+# between only at whether anything gets through the router (below). When wlan0 has been off a network for
 # 3 looks in a row and, in at least 2 of them, the chip's driver (brcmfmac) wrote that the chip is in
 # trouble (PSM's watchdog, scans timing out or suppressed, a firmware trap, the bus down, or wlan0 gone),
 # or wlan0 is on a network whose router hasn't answered in any of them (it passes nothing: pi, 2026-11-26,
@@ -35,7 +36,18 @@
 # IPv6. IPv6 goes off again once IPv4 works for 3 looks in a row (with no IPv4 address at all, the network
 # is joined again every 20 minutes to ask for one), or when nothing gets through over IPv6 either for 3
 # looks (then it isn't tried again for half an hour). While the Pi gets through over IPv6, a silent router
-# isn't a reason to reload the driver. Everything it does goes to the journal:
+# isn't a reason to reload the driver.
+#
+# The network joined again when nothing gets through its router: while wlan0 is on a network whose router
+# answers its pings, but nothing gets through to the internet over IPv4 (port 443 of 1.1.1.1 or 8.8.8.8)
+# and Tailscale (where it's here and on) doesn't reach its servers either, for a minute (looked at every
+# 15 s), the network is joined again (pi, 2026-12-16 23:07 to 12-17 01:09 and 12-17 07:43 to 09:00: its
+# router answered all along and pings to the internet went through, but nothing over TCP or UDP did;
+# joining the network again brought it all back within seconds; besides those, 7 such drops of 1 to 5
+# minutes in a day, and many shorter ones, which ended by themselves within the minute). Not while Hand Tracker records or saves a take or packages are being
+# installed (it waits for those). When that doesn't help (the router's own internet out), the network is
+# joined again 10 minutes later, then half an hour later, then every hour, until the internet gets through.
+# Everything it does goes to the journal:
 #     journalctl -t hand-tracker-wifi-watchdog
 #     hand-tracker-wifi-watchdog status        (what it has seen)
 set -euo pipefail
@@ -77,7 +89,8 @@ fi
 
 cat > "$CHECK" <<'PY'
 #!/usr/bin/python3
-# hand-tracker-wifi-watchdog (from pi/wifi-watchdog.sh): one look at the Wi-Fi, once a minute (its timer).
+# hand-tracker-wifi-watchdog (from pi/wifi-watchdog.sh): one look at the Wi-Fi, every 15 s (its timer): all of
+# it once a minute (look), in between only whether anything gets through the router (quick).
 #   hand-tracker-wifi-watchdog              one look
 #   hand-tracker-wifi-watchdog status       what it has seen and done
 #   hand-tracker-wifi-watchdog reload-now   the driver reloaded now, to see the Wi-Fi come back (a test)
@@ -87,6 +100,8 @@ cat > "$CHECK" <<'PY'
 # on its network does (then it's the router that has stopped, not wlan0), or it gets through over IPv6 while
 # its router's IPv4 is out (IPv6 switched on for that: the IPv6 fallback, FALLBACK). The chip counts as in
 # trouble when its driver (brcmfmac) writes one of TROUBLE's lines to the kernel's log, or wlan0 disappears.
+# On a network whose router answers but passes nothing on (no internet over IPv4, Tailscale offline), the
+# network is joined again after NO_NET seconds (no_way_out; looked at every QUICK seconds).
 import collections, fcntl, json, os, re, socket, subprocess, sys, syslog, time, urllib.request
 
 IF = "wlan0"
@@ -115,6 +130,10 @@ V6_DEAD = 3        # looks with nothing through over IPv6 either: IPv6 off again
 V6_PAUSE = 1800    # ... and not tried again for half an hour
 NO_ADDRESS = 2     # joins of a network in 10 minutes that got no address (its DHCP not answering): IPv6 for its next
 REJOIN = 20        # looks over IPv6 with no IPv4 address at all: the network joined again, to ask for one
+LOOK = 60          # seconds between the full looks (all of the above counts these looks) ...
+QUICK = 15         # ... and between the quick ones (only whether anything gets through the router: the timer's)
+NO_NET = 60        # seconds on a network whose router answers but passes nothing on: the network joined again ...
+NO_NET_GAP = (600, 1800, 3600)   # ... and when that didn't help, again 10 minutes later, then half an hour, then hourly
 
 
 def run(cmd, timeout):
@@ -239,6 +258,21 @@ class Pi:
             finally:
                 s.close()
         return False
+
+    def tailscale_online(self):
+        """Whether Tailscale reaches its servers (True or False: as hand-tracker-tailscale-watchdog tells it), or
+        None when it isn't here, is switched off (tailscale down) or doesn't answer."""
+        out = run(["tailscale", "status", "--json"], 15)
+        try:
+            d = json.loads(out or "")
+        except ValueError:
+            return None
+        state = d.get("BackendState") if isinstance(d, dict) else None
+        if state in (None, "Stopped", "NoState", "NeedsLogin", "NeedsMachineAuth"):
+            return None
+        health = " ".join(str(h) for h in (d.get("Health") or [])).lower()
+        return (state == "Running" and bool((d.get("Self") or {}).get("Online")) and
+                not any(w in health for w in ("coordination server", "logged out", "home derp", "not connected")))
 
     def tailscale_off_ipv6(self, on):
         """Tailscale's own packets kept off IPv6 on wlan0 (on), or let through again: direct over IPv6, its
@@ -415,7 +449,7 @@ class Pi:
 
     def say(self, msg):
         syslog.openlog("hand-tracker-wifi-watchdog")
-        syslog.syslog(msg)
+        syslog.syslog(syslog.LOG_NOTICE, msg)
         print(msg)
 
     def wait(self, s):
@@ -474,6 +508,9 @@ class Fake(Pi):
     def internet(self, six):
         return self.w.get("inet6" if six else "inet4", not six)   # (unless said: IPv4 gets through, IPv6 doesn't)
 
+    def tailscale_online(self):
+        return self.w.get("tailscale")   # (True, False, or None: not here, unless said)
+
     def tailscale_off_ipv6(self, on):
         if self.w.get("tsOff", False) != on:   # (only a change noted)
             self.w["tsOff"] = on
@@ -525,6 +562,11 @@ class Fake(Pi):
 
 def minutes(n):
     return "%d minute%s" % (n, "" if n == 1 else "s")
+
+
+def how_long(secs):
+    """secs as said: "45 seconds", "1 minute", "12 minutes"."""
+    return "%d seconds" % secs if secs < 60 else minutes(int(secs // 60))
 
 
 def load():
@@ -761,7 +803,68 @@ def v6_off_network(pi, s):
         return
 
 
+def no_way_out(pi, s, name, gw):
+    """wlan0 on a network whose router answers its pings, but nothing gets through to the internet over IPv4
+    and Tailscale (where it's here and on) doesn't reach its servers: the network joined again once that has
+    lasted NO_NET seconds (looked at every QUICK s: the user, 2026-12-17, "Make it catch shorter drops too"; pi, 2026-12-16 23:07 to 12-17 01:09 and 12-17 07:43 to 09:00: its router answered all along and
+    pings to the internet went through, but nothing over TCP or UDP did, and Tailscale was out; joining the
+    network again brought it all back within seconds). Not while Hand Tracker records or saves a take or
+    packages are being installed (it waits for those). When that doesn't help, joined again after
+    NO_NET_GAP (10 minutes, half an hour, then hourly)."""
+    n = s.get("noNet")
+    if pi.internet(False) or pi.tailscale_online() is True:
+        if n and n.get("rejoins"):
+            pi.say("The internet gets through %s's router again, %s after it stopped (the network joined again %d time%s)."
+                   % (name, minutes(max(1, int((pi.now() - n["since"]) // 60))), n["rejoins"],
+                      "" if n["rejoins"] == 1 else "s"))
+        s.pop("noNet", None)
+        return
+    if not n:
+        n = s["noNet"] = {"since": pi.now(), "looks": 0, "rejoins": 0}
+    n["looks"] += 1
+    if pi.now() - n["since"] < NO_NET - 3:
+        return   # (3 s to spare: the timer's looks come a little early or late)
+    if n["rejoins"] and pi.now() - n["at"] < NO_NET_GAP[min(n["rejoins"], len(NO_NET_GAP)) - 1] - 5:
+        return
+    why = pi.busy()
+    if why:
+        if n.get("waiting") != why:
+            n["waiting"] = why
+            pi.say("On %s, nothing has got through its router (%s) to the internet for %s, but the network isn't "
+                   "joined again now: %s." % (name, gw, how_long(pi.now() - n["since"]), why))
+        return
+    n.pop("waiting", None)
+    uuid = pi.con_uuid()
+    if not uuid:
+        return
+    n["rejoins"] += 1
+    n["at"] = pi.now()
+    pi.say("On %s, its router (%s) answers, but nothing has got through it to the internet for %s (Tailscale "
+           "offline too): joining %s again%s." % (name, gw, how_long(pi.now() - n["since"]), name,
+                                                  "" if n["rejoins"] == 1 else " (time %d)" % n["rejoins"]))
+    if not pi.rejoin(uuid):
+        pi.say("Joining %s again didn't work (NetworkManager refused, or took over a minute)." % name)
+
+
+def quick(pi, s):
+    """A look between the minute's ones (every QUICK s): only whether anything gets through wlan0's router to
+    the internet (no_way_out), so a network whose router stops passing things on is joined again after
+    NO_NET seconds; everything else waits for the next full look."""
+    if "noNet" not in s and pi.internet(False):
+        return   # (the internet answers: nothing more to look at)
+    name, _ = pi.network()
+    if not name or name.startswith("the hotspot") or fallback_on():
+        s.pop("noNet", None)   # (off a network, on the hotspot, or the IPv6 fallback on: the full looks' cases)
+        return
+    if s.get("routerOnly"):
+        return   # (its router has stopped by itself: the full looks watch for it to answer again)
+    gw, answers, pinged = pi.gateway()
+    if gw and answers and pinged:
+        no_way_out(pi, s, name, gw)
+
+
 def look(pi, s):
+    s["full"] = pi.now()
     s["looks"] = s.get("looks", 0) + 1
     lines, s["cursor"] = pi.kernel(s.get("cursor"))
     trouble = [l for l in lines if TROUBLE.search(l)]
@@ -782,8 +885,9 @@ def look(pi, s):
     if name and not name.startswith("the hotspot"):
         gw, answers, pinged = pi.gateway()
         if v6_on_network(pi, s, name, gw, pinged):
-            pass   # (through over IPv6 while its router's IPv4 is out: nothing to reload)
+            s.pop("noNet", None)   # (through over IPv6 while its router's IPv4 is out: nothing to reload)
         elif answers is False:
+            s.pop("noNet", None)
             other = pi.neighbour(gw)
             if other:
                 # (wlan0 reaches its network: the router has stopped by itself, and reloading wlan0 wouldn't help)
@@ -794,11 +898,18 @@ def look(pi, s):
             else:
                 silent = True
                 why = "its router (%s) doesn't answer, nor anything else on its network" % gw
-        elif answers and s.get("routerOnly"):
-            pi.say("Its router (%s) answers again." % gw)
-            s.pop("routerOnly", None)
-    elif not name:
-        v6_off_network(pi, s)
+        else:
+            if answers and s.get("routerOnly"):
+                pi.say("Its router (%s) answers again." % gw)
+                s.pop("routerOnly", None)
+            if gw and pinged and not fallback_on():
+                no_way_out(pi, s, name, gw)   # (its router answers: does anything get through it?)
+            else:
+                s.pop("noNet", None)
+    else:
+        s.pop("noNet", None)
+        if not name:
+            v6_off_network(pi, s)
     on = bool(name) and (moving or not trouble) and not silent
     s["last"] = {"at": pi.now(), "on": name if on else None, "trouble": len(trouble),
                  "why": "" if on else (why or "nothing received, with the chip in trouble")}
@@ -873,6 +984,11 @@ def status(pi, s):
     fb = fallback_on()
     print("IPv6 fallback: " + ("on for %s since %s (its router's IPv4 out)" % (fb[2], time.strftime("%m-%d %H:%M", time.localtime(fb[1])))
                                if fb else "off"))
+    n = s.get("noNet")
+    if n:
+        print("Nothing through its router to the internet for %s (since %s): the network joined again %d time%s"
+              % (how_long(pi.now() - n.get("since", pi.now())), time.strftime("%m-%d %H:%M", time.localtime(n.get("since", 0))),
+                 n.get("rejoins", 0), "" if n.get("rejoins") == 1 else "s"))
 
 
 def main():
@@ -896,7 +1012,12 @@ def main():
                 return 0   # (the Pi is being restarted)
             pi.say("The Pi wasn't restarted (asked %s ago): looking again." % minutes(int((pi.now() - s["restarting"]) // 60)))
             s.pop("restarting")
-        code = reload_now(pi, s) if what == "reload-now" else look(pi, s) or 0
+        if what == "reload-now":
+            code = reload_now(pi, s)
+        elif pi.now() - s.get("full", 0) >= LOOK - 5:
+            code = look(pi, s) or 0
+        else:
+            code = quick(pi, s) or 0
         save(s)
         return code
 
@@ -915,16 +1036,18 @@ After=NetworkManager.service
 Type=oneshot
 ExecStart=$CHECK
 TimeoutStartSec=5min
+# (its own start and finish every 15 s left out of the journal: what it does is said at notice)
+LogLevelMax=notice
 EOF
 
 cat > "$UNIT.timer" <<EOF
 [Unit]
-Description=Hand Tracker: look at the Wi-Fi chip once a minute
+Description=Hand Tracker: look at the Wi-Fi every 15 s
 
 [Timer]
 OnBootSec=3min
-OnUnitActiveSec=1min
-AccuracySec=5s
+OnUnitActiveSec=15s
+AccuracySec=1s
 
 [Install]
 WantedBy=timers.target
@@ -932,7 +1055,8 @@ EOF
 
 systemctl daemon-reload
 systemctl enable --now hand-tracker-wifi-watchdog.timer
-echo "Set up: the Wi-Fi is looked at once a minute (journalctl -t hand-tracker-wifi-watchdog for what it does)."
+systemctl restart hand-tracker-wifi-watchdog.timer   # (a timer already going keeps its old times until then)
+echo "Set up: the Wi-Fi is looked at every 15 s (journalctl -t hand-tracker-wifi-watchdog for what it does)."
 
 if [ "${1:-}" = "--test" ]; then
   systemd-run --quiet --unit="hand-tracker-wifi-watchdog-test-$(date +%s)" --on-active=20s --timer-property=AccuracySec=1s "$CHECK" reload-now

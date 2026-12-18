@@ -61,11 +61,12 @@ OLD_PORT = 9092  # on its home: the window app's old address, passed on to it
 LEASE_S = 60  # a Pi running it says so at least this often, or it's taken as gone
 FENCE_S = 45  # a Pi that can't reach the home this long stops it by itself (before the home starts it elsewhere)
 BEAT_S = 10
+FOLDERS_S = 60  # (the home) how often the folders torrents save into are looked at: new ones shared, gone ones not
 HOT_C = 80
 LOW_BATTERY = 30
 MIN_MEMORY = 300 << 20
 if os.environ.get("HT_CLUSTER_SIM_FAST"):  # (the checks: its waits shorter)
-    LEASE_S, FENCE_S, BEAT_S = 12, 8, 2
+    LEASE_S, FENCE_S, BEAT_S, FOLDERS_S = 12, 8, 2, 3
 ALLOWED = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "::1/128", "100.64.0.0/10", "fd7a:115c:a1e0::/48", "192.168.1.0/24")]
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.+-]{0,59}$")
 
@@ -385,12 +386,14 @@ def home_tick(node):
     except (RuntimeError, OSError):
         pass
     sample_traffic(node)
-    # New folders torrents save into (added from its web page, say): shared too.
-    if now - mem.get("foldersAt", 0) > 60 and runner:
+    # New folders torrents save into (added from its web page, say): shared too, once they're there. And a shared
+    # folder that isn't there any more not shared (whether or not it's up).
+    if now - mem.get("foldersAt", 0) > FOLDERS_S and runner:
         mem["foldersAt"] = now
+        drop_gone(node, mem)
         try:
             dirs = {t.get("downloadDir") for t in ask_tr(node, "torrent-get", {"fields": ["downloadDir"]}).get("torrents", [])}
-            new = sorted({top_of(d) for d in dirs if d and top_of(d)} - set(mem.get("names") or []))
+            new = sorted(n for n in {top_of(d) for d in dirs if d and top_of(d)} - set(mem.get("names") or []) if is_folder(n))
             outside = sorted(d for d in dirs if d and not top_of(d))
             if new:
                 share(node, sorted(set(mem.get("names") or []) | set(new)))
@@ -527,14 +530,37 @@ def act_traffic(node, args):
             "points": [[t * 1000, round(d / n), round(u / n)] for t, (d, u, n) in buckets.items()]}
 
 
-def share(node, names):
+def share(node, names, say=True):
     mem = node.memory("apps")
     answer = node.root("nfs-share", *names, timeout=1800)
     if answer.get("ok"):
         mem["names"] = answer.get("shared") or names
         mem.save()
-        node.event("apps", "Shared for Transmission: %s." % ", ".join("~/" + n for n in mem["names"]))
+        if say:
+            node.event("apps", "Shared for Transmission: %s." % ", ".join("~/" + n for n in mem["names"]))
     return answer
+
+
+def is_folder(name):
+    """A folder in your home that can be shared (not a link: the root helper's nfs-share takes no others)."""
+    p = os.path.join(home_dir(), name)
+    return os.path.isdir(p) and not os.path.islink(p)
+
+
+def drop_gone(node, mem):
+    """(the home) Shared folders that aren't in your home any more (deleted: ~/videos, an empty one the user had
+    deleted, 2026-12-17: "remove pi:videos from its network and transmission sharing and just leave pi:Videos")
+    taken out of Transmission's share, and so off the network (and the PC's drive of it). Left in, Transmission
+    wouldn't start (the root helper shares only folders that are there: on 2026-12-16 it didn't for two minutes,
+    until that folder was made again). The Pi running it carries on as it is (runner_tick: nothing new to reach)."""
+    names = list(mem.get("names") or [])
+    gone = [n for n in names if not is_folder(n)]
+    if not gone:
+        return
+    a = share(node, [n for n in names if n not in gone], say=False)
+    if a.get("ok"):
+        node.event("apps", "%s %s shared for Transmission any more: no longer in your home." %
+                   (", ".join("~/" + n for n in gone), "isn't" if len(gone) == 1 else "aren't"))
 
 
 def act_lease(node, args):
@@ -610,6 +636,17 @@ def runner_tick(node):
                 mem["started"] = {"where": a["where"], "names": list(a.get("names") or [])}
                 mem.save()
             node.event("apps", "Transmission kept running through this service's restart.")
+            keep_caps(node)
+        elif (running and not _run["starting"] and _run["names"] is not None and a.get("where") == _run["where"] and
+              a.get("names") != _run["names"] and (a.get("where") == "local" or set(a.get("names") or []) <= set(_run["names"]))):
+            # (its shared folders changed, but there's nothing new for it to reach: it runs on the home, where they all
+            # are, or one is no longer shared (gone from the home: drop_gone). So it carries on as it is: started
+            # again, it would ask every torrent's trackers and peers at once, which twice set pi's router off)
+            _run["names"] = list(a.get("names") or [])
+            mem = node.memory("apps")
+            if isinstance(mem.get("started"), dict):
+                mem["started"]["names"] = list(_run["names"])
+                mem.save()
             keep_caps(node)
         elif not running or a.get("names") != _run["names"] or a.get("where") != _run["where"]:
             start_here(node, a["where"], a.get("names") or [])
@@ -1420,7 +1457,7 @@ def act_add(node, args):
         a = share(node, sorted(set(mem.get("names") or []) | {top}))
         if not a.get("ok"):
             return {"ok": False, "error": "Couldn't share ~/%s: %s" % (top, a.get("error"))}
-        time.sleep(BEAT_S + 2)  # (the Pi running it starts again with it)
+        time.sleep(BEAT_S + 2)  # (a Pi running it with the home's files from afar starts again with it)
     add = {"paused": False}
     if args.get("magnet"):
         if not str(args["magnet"]).startswith("magnet:"):

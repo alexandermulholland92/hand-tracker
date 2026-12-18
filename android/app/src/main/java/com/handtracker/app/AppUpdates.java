@@ -50,8 +50,8 @@ import java.util.concurrent.locks.ReentrantLock;
  *   install()     through Android's PackageInstaller. Android asks first the first time Cluster
  *                 updates an app (and before it installs a new one); after that, from Android 12, an
  *                 app Cluster installed updates without asking. How it went: AppUpdateResult.java.
- *   autoUpdate()  every hour on Wi-Fi, as often as Android lets it (an app used less is let look less
- *                 often: usually within a few hours) (AppUpdateJob.java): the apps with a newer build
+ *   autoUpdate()  every 10 minutes on Wi-Fi, as often as Android lets it (an app used less is let look
+ *                 less often) (AppUpdateJob.java): the apps with a newer build
  *                 updated by themselves, unless this phone is recording or saving a take (then at the
  *                 next look); Cluster itself last, and not while it's open. Each is left installing
  *                 after a short wait (Play Protect can take minutes to check one first), its answer
@@ -61,6 +61,10 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 final class AppUpdates {
     static final String RELEASE = "https://api.github.com/repos/alexandermulholland92/hand-tracker/releases/tags/latest-build";
+    // (GitHub's git server: the latest build's tag, as git ls-remote reads it. A look every 10 minutes asks
+    // it first, as it uses up no limit; GitHub's API, 60 an hour for this network and shared with the
+    // devices, only for a build it hasn't seen yet)
+    static final String REFS = "https://github.com/alexandermulholland92/hand-tracker.git/info/refs?service=git-upload-pack";
     // (its package, its name, its APK's name in the release before "-<version>.apk", and that name
     // before the rename, 2026-11-25, which the release has too while phones may still look for it:
     // taken only when the new one isn't there). Cluster last: it's updated after the others, as
@@ -86,14 +90,14 @@ final class AppUpdates {
     static final String[] RECORDERS = {"com.handtracker.app", "com.handtracker.remote"};
     static final String PREFS = "app-updates";
     static final long ASK_MS = 10 * 60 * 1000; // (Android's question, waited for that long)
-    // (an hourly one: Play Protect can take minutes to check an app first, seen 2-15 on the Wing, longer
+    // (one by itself: Play Protect can take minutes to check an app first, seen 2-15 on the Wing, longer
     // than a job may run; so it's left installing, and its answer added to the note when it comes)
     private static final long BACKGROUND_WAIT_MS = 20 * 1000;
     private static final String CHANNEL = "app-updates";
     private static final int NOTIFICATION_ID = 21;
     private static final int MAX_ANSWER = 2 * 1024 * 1024;
 
-    // One update at a time, from the page's button or the hourly look.
+    // One update at a time, from the page's button or the look every 10 minutes.
     static final ReentrantLock LOCK = new ReentrantLock();
     // Cluster on the screen (AppUpdatePlugin): it isn't updated by itself then, as that closes it.
     static volatile boolean open;
@@ -183,6 +187,52 @@ final class AppUpdates {
     }
 
     // ---------- GitHub's newest build ----------
+    // The latest build's commit from GitHub's git server: null when it couldn't be read, "" when it has no
+    // such tag (a new build being put out: the old one taken away first).
+    static String buildTag() {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(REFS).openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            c.setRequestProperty("User-Agent", "git/2 (Cluster-Android)");
+            try {
+                if (c.getResponseCode() != 200) return null;
+                String refs;
+                try (InputStream in = c.getInputStream()) {
+                    refs = new String(readAll(in), StandardCharsets.ISO_8859_1);
+                }
+                if (!refs.contains(" refs/heads/")) return null;
+                // (an annotated tag's commit is on its "^{}" line)
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("([0-9a-f]{40}) refs/tags/latest-build\\^\\{\\}").matcher(refs);
+                if (m.find()) return m.group(1);
+                m = java.util.regex.Pattern.compile("([0-9a-f]{40}) refs/tags/latest-build(?![\\w/.^-])").matcher(refs);
+                return m.find() ? m.group(1) : "";
+            } finally {
+                c.disconnect();
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // GitHub's newest build: what GitHub's API said for it, kept (through restarts) while the git server's tag
+    // says it's still the newest, or no newer one is out yet.
+    static JSONObject latest(Context ctx) throws Exception {
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String tag = buildTag();
+        JSONObject kept = null;
+        try {
+            String k = prefs.getString("latest", "");
+            if (!k.isEmpty()) kept = new JSONObject(k);
+        } catch (Exception ignored) {
+            // (none kept)
+        }
+        if (kept != null && tag != null && (tag.isEmpty() || tag.equals(kept.optString("commit")))) return kept;
+        JSONObject out = latest();
+        prefs.edit().putString("latest", out.toString()).apply();
+        return out;
+    }
+
     static JSONObject latest() throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(RELEASE).openConnection();
         c.setConnectTimeout(15000);
@@ -369,7 +419,7 @@ final class AppUpdates {
         return out;
     }
 
-    // ---------- an hourly install's answer, after the job moved on (AppUpdateResult) ----------
+    // ---------- the answer for an install by itself, after the job moved on (AppUpdateResult) ----------
     static synchronized void markPending(Context ctx, String pkg) {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         java.util.Set<String> s = new java.util.HashSet<>(p.getStringSet("pending", new java.util.HashSet<>()));
@@ -385,7 +435,7 @@ final class AppUpdates {
         return was;
     }
 
-    // Android's answer for one the hourly look left installing: added to what the look said (kept until
+    // Android's answer for one a look left installing: added to what the look said (kept until
     // the look says it, when it comes while the look is still going).
     private static boolean looking;
     private static final StringBuilder ARRIVED = new StringBuilder();
@@ -404,11 +454,11 @@ final class AppUpdates {
         }
     }
 
-    // ---------- every hour: the apps with a newer build updated by themselves ----------
+    // ---------- every 10 minutes: the apps with a newer build updated by themselves ----------
     static void autoUpdate(Context ctx) throws Exception {
         if (!LOCK.tryLock()) return; // (updating already, from the page)
         try {
-            JSONObject latest = latest();
+            JSONObject latest = latest(ctx);
             String commit = latest.getString("commit");
             JSONObject assets = latest.getJSONObject("apps");
             List<String> silent = new ArrayList<>();
@@ -453,6 +503,10 @@ final class AppUpdates {
                     }
                     throw e;
                 }
+                if (r.getJSONArray("failed").length() > 0) {
+                    // (GitHub asked again at the next look: the build may have been put out again since)
+                    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("latest").apply();
+                }
                 List<String> names = new ArrayList<>();
                 List<String> installing = new ArrayList<>();
                 for (int i = 0; i < r.getJSONArray("done").length(); i++) names.add(nameOf(r.getJSONArray("done").getString(i)));
@@ -487,7 +541,7 @@ final class AppUpdates {
     }
 
     // Up to date: from the newest build, or, with no build stamp (from before apps had one), put on after
-    // it came out (else such an app, once updated, would be updated again every hour: seen 2026-11-20).
+    // it came out (else such an app, once updated, would be updated again at every look: seen 2026-11-20).
     static boolean upToDate(JSONObject a, JSONObject latest) {
         String c = a.optString("commit");
         if (!c.isEmpty()) return c.equals(latest.optString("commit"));

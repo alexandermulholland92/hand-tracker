@@ -37,6 +37,8 @@ NODE = os.path.join(HERE, "node")
 REPO = "alexandermulholland92/hand-tracker"
 OLD = "a" * 40
 NEW = "b" * 40
+MAIN = "c" * 40  # (main's newest commit, ahead of the latest build: what the service follows since 2026-12-17)
+BROKEN = "d" * 40  # (a commit on main whose service doesn't start: a module with a mistake in it)
 DEB = b"not really a .deb, but the right size and hash" * 100
 results = []
 
@@ -109,7 +111,7 @@ class FakeHT(Quiet):
 
 
 # ----- a stand-in GitHub -----
-GH = {"tamper": False, "requests": []}
+GH = {"tamper": False, "requests": [], "main": NEW, "tag": NEW}
 
 
 def node_files():
@@ -133,11 +135,13 @@ PAGE = ("cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "m
         "remote-client.html", "remote-client.js", "bt-link-client.js", "screen-modes.js", "view-zoom.js", "plant-namer-ui.js")
 
 
-def repo_files():
+def repo_files(commit=NEW):
     """The build's files the service's update looks at: cluster/node's, the Pi fixes in pi/ (with one of
     pi/'s other scripts, which isn't taken), and the Cluster page's (with one of the top folder's other
-    files, which isn't)."""
+    files, which isn't). BROKEN's: one of its modules with a mistake in it."""
     out = node_files()
+    if commit == BROKEN:
+        out = [(p, b"def broken(:\n" if p == "cluster/node/modules/health.py" else d) for p, d in out]
     for f in FIX_SCRIPTS:
         with open(os.path.join(HERE, "..", "pi", f + ".sh"), "rb") as fh:
             out.append(("pi/%s.sh" % f, fh.read()))
@@ -161,16 +165,26 @@ class FakeGitHub(Quiet):
                  "digest": "sha256:" + hashlib.sha256(DEB).hexdigest(), "browser_download_url": base + "/dl/hand-tracker_1.1.0_arm64.deb"},
                 {"name": "hand-mouse_1.1.0_arm64.deb", "size": 1, "updated_at": "2026-11-17T11:59:00Z", "browser_download_url": base + "/dl/x"}]},
                 headers={"ETag": '"v1"'})
-        if self.path.startswith("/repos/%s/git/trees/%s" % (REPO, NEW)):
-            tree = [{"path": p, "type": "blob", "sha": hashlib.sha1(b"blob %d\0" % len(d) + d).hexdigest()} for p, d in repo_files()]
-            tree.append({"path": "cluster/node/../../evil", "type": "blob", "sha": "0"})  # (never taken)
-            tree.append({"path": "README.md", "type": "blob", "sha": "0"})
-            return self.reply(200, {"tree": tree})
-        if self.path.startswith("/raw/%s/%s/" % (REPO, NEW)):
-            want = self.path[len("/raw/%s/%s/" % (REPO, NEW)):]
-            for p, d in repo_files():
-                if p == want:
-                    return self.reply(200, d + (b"#" if GH["tamper"] and p.endswith("ht_cluster.py") else b""), "application/octet-stream")
+        if self.path == "/%s.git/info/refs?service=git-upload-pack" % REPO:
+            # (GitHub's git server: its branches' newest commits, as git ls-remote reads them; a look-alike name first)
+            if not GH["main"]:
+                return self.reply(404, b"Repository not found.", "text/plain")
+            lines = ["# service=git-upload-pack\n", None, "%s HEAD\0multi_ack side-band-64k symref=HEAD:refs/heads/main\n" % GH["main"],
+                     "%s refs/heads/main-old\n" % OLD, "%s refs/heads/main\n" % GH["main"], "%s refs/heads/iphone-member\n" % OLD,
+                     "%s refs/tags/latest-build-old\n" % OLD] + (["%s refs/tags/latest-build\n" % GH["tag"]] if GH.get("tag") else []) + [None]
+            body = "".join("0000" if l is None else "%04x%s" % (len(l) + 4, l) for l in lines)
+            return self.reply(200, body.encode(), "application/x-git-upload-pack-advertisement")
+        for c in (NEW, BROKEN):
+            if self.path.startswith("/repos/%s/git/trees/%s" % (REPO, c)):
+                tree = [{"path": p, "type": "blob", "sha": hashlib.sha1(b"blob %d\0" % len(d) + d).hexdigest()} for p, d in repo_files(c)]
+                tree.append({"path": "cluster/node/../../evil", "type": "blob", "sha": "0"})  # (never taken)
+                tree.append({"path": "README.md", "type": "blob", "sha": "0"})
+                return self.reply(200, {"tree": tree})
+            if self.path.startswith("/raw/%s/%s/" % (REPO, c)):
+                want = self.path[len("/raw/%s/%s/" % (REPO, c)):]
+                for p, d in repo_files(c):
+                    if p == want:
+                        return self.reply(200, d + (b"#" if GH["tamper"] and p.endswith("ht_cluster.py") else b""), "application/octet-stream")
         if self.path == "/dl/hand-tracker_1.1.0_arm64.deb":
             return self.reply(200, DEB, "application/octet-stream")
         if self.path == "/repos/%s/compare/%s...%s" % (REPO, OLD, NEW):
@@ -229,8 +243,8 @@ elif job == "install-hand-tracker":
     with open(os.environ["HT_CLUSTER_SIM_HT"], "w") as f:
         json.dump({"commit": os.environ["HT_TEST_NEW"], "installedAt": time.time()}, f)
     print(json.dumps({"ok": True, "commit": os.environ["HT_TEST_NEW"]}))
-elif job == "update-cluster":
-    print(json.dumps({"ok": True, "commit": os.environ["HT_TEST_NEW"]}))
+elif job == "update-cluster":  # (the real one: main's newest commit)
+    print(json.dumps({"ok": True, "commit": os.environ.get("HT_TEST_MAIN") or os.environ["HT_TEST_NEW"]}))
 elif job == "os-check":
     print(json.dumps({"ok": True, "upgradable": 3, "packages": ["a", "b", "c"]}))
 elif job == "os-upgrade":
@@ -275,7 +289,7 @@ def wait_for(fn, seconds=30):
 def start_node(tmp, gh, ht, version=None, extra=None, port=None):
     port = port or free_port()
     env = dict(os.environ, HT_CLUSTER_STATE=os.path.join(tmp, "state-%d" % port), HT_CLUSTER_HT_URL=ht,
-               HT_CLUSTER_GITHUB_API=gh, HT_CLUSTER_ROOT_HELPER=os.path.join(tmp, "fake-helper.py"),
+               HT_CLUSTER_GITHUB_API=gh, HT_CLUSTER_GITHUB_GIT=gh, HT_CLUSTER_ROOT_HELPER=os.path.join(tmp, "fake-helper.py"),
                HT_TEST_HELPER_LOG=os.path.join(tmp, "helper.log"), HT_CLUSTER_SIM_HT=os.path.join(tmp, "installed.json"),
                HT_TEST_NEW=NEW, PYTHONDONTWRITEBYTECODE="1")
     env.update(extra or {})
@@ -325,6 +339,7 @@ def check_fixes(tmp, gh, ht):
     with open(os.path.join(tmp, "installed.json"), "w") as f:  # (Hand Tracker up to date: not restarted meanwhile)
         json.dump({"commit": NEW, "installedAt": time.time()}, f)
     HT["recording"] = False
+    HT["down_until"] = 0  # (a restart the service before asked for, as it updated Hand Tracker, is over: it answers again)
     node, port = start_node(tmp, gh, ht, extra=dict(HT_CLUSTER_SIM_ROOT=sim_root, HT_CLUSTER_SIM_FIXES=sim_fixes, HT_TEST_FIXES_PY=fixes_py,
                                                      HT_TEST_FIX_FAIL=fail, HT_CLUSTER_SIM_JOURNAL=journal))
     mod = lambda: module(port, "fixes")
@@ -769,6 +784,33 @@ def main():
         node2.terminate()
         check("An old service updates itself, then ends for systemd to restart it", False, "still running")
 
+    # The service follows main's newest commit, not the latest build (the user, 2026-12-17: "Can you make cluster
+    # refresh updates faster?" -> "Also drop the 30-min wait")
+    GH["main"] = MAIN
+    open(os.path.join(tmp, "helper.log"), "w").close()
+    node3, _ = start_node(tmp, gh, ht, version=NEW, extra={"HT_TEST_MAIN": MAIN})
+    try:
+        code = node3.wait(30)
+        check("A service on the latest build still updates itself when main has a newer commit (no build waited for)",
+              code == 0 and "update-cluster" in helper_log(tmp), (code, node3.stdout.read()[-500:]))
+        check("...read from GitHub's git server (as git ls-remote reads it), not its API",
+              "/%s.git/info/refs?service=git-upload-pack" % REPO in GH["requests"])
+    except subprocess.TimeoutExpired:
+        node3.terminate()
+        check("A service on the latest build still updates itself when main has a newer commit (no build waited for)", False, "still running")
+    GH["main"] = None
+    open(os.path.join(tmp, "helper.log"), "w").close()
+    node4, port4 = start_node(tmp, gh, ht, version=NEW)
+    try:
+        st = wait_for(lambda: ((module(port4, "updates").get("status") or {}).get("cluster") or {}).get("state") == "Up to date"
+                      and (module(port4, "updates").get("status") or {}).get("main", {}).get("error") and module(port4, "updates"), 30) or {}
+        check("...and when GitHub's git server can't be read, the latest build is what it follows (no update, no harm)",
+              bool(st) and "update-cluster" not in helper_log(tmp), (st.get("status") if st else None, helper_log(tmp)))
+    finally:
+        node4.terminate()
+        node4.wait(10)
+    GH["main"] = NEW
+
     # The Pi fixes
     check_fixes(tmp, gh, ht)
 
@@ -785,7 +827,7 @@ def main():
     loader = importlib.machinery.SourceFileLoader("ht_cluster_root", os.path.join(NODE, "ht-cluster-root"))
     spec = importlib.util.spec_from_loader("ht_cluster_root", loader)
     helper = importlib.util.module_from_spec(spec)
-    os.environ.update(HT_CLUSTER_GITHUB_API=gh, HT_CLUSTER_GITHUB_RAW=gh + "/raw", HT_CLUSTER_ROOT_DIR=os.path.join(tmp, "root"))
+    os.environ.update(HT_CLUSTER_GITHUB_API=gh, HT_CLUSTER_GITHUB_RAW=gh + "/raw", HT_CLUSTER_GITHUB_GIT=gh, HT_CLUSTER_ROOT_DIR=os.path.join(tmp, "root"))
     loader.exec_module(helper)
     dest = os.path.join(tmp, "x.deb")
     helper.download(gh + "/dl/hand-tracker_1.1.0_arm64.deb", dest, len(DEB), hashlib.sha256(DEB).hexdigest())
@@ -870,6 +912,7 @@ def main():
         check("A version without its fixes gets them from GitHub for its own commit, checked",
               open(path, "rb").read() == want and sha == hashlib.sha256(want).hexdigest() and all(os.path.exists(os.path.join(cur, "fixes", f + ".sh")) for f in FIX_SCRIPTS))
         check("Asked again: nothing to do", helper.update_cluster().get("unchanged") is True)
+        check_refused(helper, os.path.join(tmp, "root", "opt", "ht-cluster"), lambda: open(os.path.join(cur, "VERSION")).read().strip())
         shutil.rmtree(os.path.join(tmp, "root", "opt"))
         GH["tamper"] = True
         try:
@@ -932,6 +975,7 @@ def main():
         check("...keeping the one before, and only that", sorted(os.listdir(os.path.join(win_install, "versions"))) == sorted([before, NEW]),
               os.listdir(os.path.join(win_install, "versions")))
         check("...asked again: nothing to do", winhelper.update_cluster().get("unchanged") is True)
+        check_refused(winhelper, win_install, lambda: open(os.path.join(win_install, "current.txt")).read().strip())
         shutil.rmtree(os.path.join(cur, "web"))
         check("...its page's files fetched again for that commit when they're missing", winhelper.fetch_page().get("files") == len(PAGE))
         # (after a start: its files checked against GitHub's list for its commit, a damaged or missing one put back)
@@ -984,9 +1028,30 @@ def main():
     return 0 if all(results) else 1
 
 
+def check_refused(helper, install, in_use):
+    """update-cluster takes main's newest commit itself (nothing from the service), and puts a version in use only if
+    its service starts (--selftest): one that doesn't, or a main GitHub doesn't say, leaves the one in use as it is."""
+    GH["main"] = BROKEN
+    try:
+        helper.update_cluster()
+        check("update-cluster refuses a version whose service doesn't start (a module with a mistake)", False, "it went in")
+    except helper.Failed as e:
+        left = sorted(n for n in os.listdir(os.path.join(install, "versions")) if n.startswith(BROKEN))
+        check("update-cluster refuses a version whose service doesn't start (a module with a mistake): the one in use kept",
+              "didn't start here" in str(e) and "health.py" in str(e) and in_use() == NEW and not left, (str(e), in_use(), left))
+    GH["main"] = None
+    try:
+        helper.update_cluster()
+        check("...and one GitHub's git server doesn't say: nothing changed", False, "it went ahead")
+    except helper.Failed as e:
+        check("...and one GitHub's git server doesn't say: nothing changed", "main's newest commit" in str(e) and in_use() == NEW, (str(e), in_use()))
+    GH["main"] = NEW
+
+
 def check_update_trial_units():
     """updates.py's choice of the Pi that tries a new build first, and the others following (the user, 2026-11-22:
-    an idle Pi, no cameras; the others 30 minutes after its check passed), with stand-in Pis."""
+    an idle Pi, no cameras; the others 30 minutes after its check passed, at once since 2026-12-17: "Also drop the
+    30-min wait"), with stand-in Pis."""
     spec = importlib.util.spec_from_file_location("updates_unit", os.path.join(NODE, "modules", "updates.py"))
     U = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(U)
@@ -1018,6 +1083,24 @@ def check_update_trial_units():
     new = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 600))
     rel = {"commit": NEW, "at": new}
     U.recording = lambda node: getattr(node, "rec", False)
+
+    # GitHub's API asked for the latest build only when the latest build's tag (GitHub's git server, every minute) is
+    # a commit not seen yet, else once an hour; every 10 minutes while the git server can't be read (the user,
+    # 2026-12-17: "Can you make cluster refresh updates faster?": phones every 10 minutes, the API's 60 an hour shared)
+    now = time.time()
+    seen = {"release": {"commit": NEW}, "mainCheckedAt": now - 30, "buildTag": NEW}
+    due = lambda m, ago: U.release_due(dict(m, checkedAt=now - ago), now)
+    check("The latest build's tag unchanged: GitHub's API not asked again for an hour",
+          not due(seen, 600) and not due(seen, 3500) and due(seen, 3700))
+    moved = dict(seen, buildTag="e" * 40)
+    check("...a new build's tag: asked at once (2 minutes after the last ask at most)", due(moved, 130) and not due(moved, 60))
+    check("...a new build being put out (no tag yet): not asked (the build before is still the latest)",
+          not due(dict(seen, buildTag=""), 600) and due(dict(seen, buildTag=""), 3700))
+    check("...GitHub's git server not read: every 10 minutes, as before",
+          due(dict(seen, mainError="Couldn't reach"), 700) and not due(dict(seen, mainError="Couldn't reach"), 500)
+          and due({"release": {"commit": NEW}}, 700) and not due({"release": {"commit": NEW}}, 500))
+    check("...GitHub's API failing: a new build asked for every 10 minutes, not every 2",
+          not due(dict(moved, checkError="GitHub answered 403"), 300) and due(dict(moved, checkError="GitHub answered 403"), 700))
     U._state["idle"] = True
     a = Node("alpha", [("beta", {"idle": True})])
     go_a = U.plan(a, rel)
@@ -1028,11 +1111,8 @@ def check_update_trial_units():
     b.peers = [("alpha", {"idle": True, "trial": dict(a.mem["trial"])})]
     U._state["idle"] = True
     check("...while it's trying, the other doesn't go first itself", U.plan(b, rel)[1] == "alpha tries it first", U.plan(b, rel))
-    b.peers = [("alpha", {"trial": {"commit": NEW, "state": "passed", "at": time.time() - 60}})]
-    waits = U.plan(b, rel)
-    b.peers = [("alpha", {"trial": {"commit": NEW, "state": "passed", "at": time.time() - 31 * 60}})]
-    check("...once its check passed, the others put it in 30 minutes later",
-          waits[0] is False and "the others follow at" in waits[1] and U.plan(b, rel) == (True, None), (waits, U.plan(b, rel)))
+    b.peers = [("alpha", {"trial": {"commit": NEW, "state": "passed", "at": time.time() - 1}})]
+    check("...once its check passed, the others put it in at once (no 30 minutes' wait)", U.plan(b, rel) == (True, None), U.plan(b, rel))
     b.peers = [("alpha", {"trial": {"commit": NEW, "state": "failed", "at": time.time() - 3 * 3600, "error": "Hand Tracker didn't answer"}})]
     nope = U.plan(b, rel)
     check("...if its check failed, the others don't put it in by themselves", nope[0] is False and "check of this build failed" in nope[1], nope)
