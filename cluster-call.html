@@ -66,10 +66,21 @@
   .overlay button { font-size: 16px; padding: 10px 22px; border-radius: 22px; }
   #call { position: fixed; inset: 0; background: #000; z-index: 5; color: #fff; } /* (over the other side's picture: light, in every look) */
   #remote { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; touch-action: none; transform-origin: 0 0; }
+  /* Your own picture: its corner dragged to any size (kept on this device), or made small */
+  #selfBox { position: absolute; right: 16px; top: 16px; width: 22%; max-width: 260px; min-width: 72px; aspect-ratio: 4 / 3; }
+  #selfBox.sized { max-width: none; }
   #self {
-    position: absolute; right: 16px; top: 16px; width: 22%; max-width: 260px; aspect-ratio: 4 / 3; object-fit: cover;
+    position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
     border-radius: 10px; border: 1px solid var(--border); transform: scaleX(-1); background: #111;
   }
+  #selfMin { position: absolute; left: 6px; top: 6px; }
+  #selfGrip {
+    position: absolute; left: -7px; bottom: -7px; width: 24px; height: 24px; border-radius: 50%; cursor: nesw-resize; touch-action: none;
+    background: rgba(18, 20, 26, 0.78); border: 1px solid rgba(255, 255, 255, 0.35);
+  }
+  #selfGrip::after { content: ""; position: absolute; left: 7px; bottom: 7px; width: 7px; height: 7px; border-left: 2px solid #fff; border-bottom: 2px solid #fff; }
+  #selfGrip::before { content: ""; position: absolute; inset: -10px; } /* (room for a finger) */
+  #selfGrip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   #remoteName { position: absolute; left: 16px; top: 14px; font-weight: 600; text-shadow: 0 1px 3px #000; }
   #remoteState { position: absolute; left: 16px; top: 38px; font-size: 13px; opacity: 0.85; text-shadow: 0 1px 3px #000; }
   .bar {
@@ -80,6 +91,16 @@
   .bar select { max-width: calc(100vw - 56px); } /* (inside the bar, the page: theme.css) */
   #callTime { font-variant-numeric: tabular-nums; opacity: 0.7; min-width: 44px; }
   #callNote { position: absolute; left: 16px; bottom: 84px; }
+  /* Made small (cluster-call-page.js): the button bar, Zoom & picture and your own picture, each a small tab that brings it back */
+  #call button.min { padding: 2px 9px; font-size: 13px; line-height: 1.25; border-radius: 10px; }
+  #call button.tab {
+    position: absolute; z-index: 2; padding: 5px 12px; font-size: 12px; border-radius: 14px; color: #fff;
+    background: rgba(18, 20, 26, 0.72); border: 1px solid rgba(255, 255, 255, 0.16); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+  }
+  #barTab { left: 50%; bottom: 20px; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
+  #picTab { left: 50%; bottom: 86px; transform: translateX(-50%); }
+  #selfTab { right: 16px; top: 16px; }
+  #call.bar-small .pic-panel, #call.bar-small #picTab, #call.bar-small #callNote { bottom: 60px; }
   /* Zoom & picture (cluster-call-page.js): your view of their picture zoomed (its button sets it back), their camera's and
      yours, and each picture's Sharp / Smooth; the other side asking to zoom your camera */
   #viewZoom { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); border-radius: 14px; padding: 4px 12px; font-size: 12px; }
@@ -89,6 +110,7 @@
     border: 1px solid rgba(255, 255, 255, 0.12); z-index: 2;
   }
   .pic-row { display: flex; align-items: center; gap: 8px; }
+  .pic-row.head { font-weight: 600; }
   .pic-row > span:first-child { flex: 1; }
   .pic-row .level { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
   .pic-panel .sub { opacity: 0.7; line-height: 1.4; }
@@ -105,7 +127,7 @@
   html.pip body { padding: 0; }
   /* (Appearance: the look, at the foot of the page) */
   .app-foot { margin: 22px 0 6px; padding-top: 12px; border-top: 1px solid var(--border-soft); font-size: 12px; color: var(--text-dim); }
-  html.pip #call .bar, html.pip #self, html.pip #remoteName, html.pip #remoteState, html.pip #callNote, html.pip #picPanel, html.pip #viewZoom { display: none !important; }
+  html.pip #call .bar, html.pip #selfBox, html.pip #remoteName, html.pip #remoteState, html.pip #callNote, html.pip #picPanel, html.pip #viewZoom, html.pip #call .tab { display: none !important; }
   /* In Cluster's Call tab (a frame of its page): Cluster's own title and Appearance setting, not these */
   html.embedded body { padding: 4px 2px 12px; background: transparent; }
   html.embedded header h1, html.embedded .app-foot { display: none; }
@@ -190,7 +212,12 @@
   <video id="remote" autoplay playsinline></video>
   <div id="remoteName"></div>
   <div id="remoteState"></div>
-  <video id="self" autoplay muted playsinline></video>
+  <div id="selfBox">
+    <video id="self" autoplay muted playsinline></video>
+    <button id="selfMin" class="min" title="Hide your own picture (they still see you): a tab brings it back" aria-label="Hide your own picture">–</button>
+    <div id="selfGrip" tabindex="0" role="slider" aria-label="Your own picture's size" aria-valuemin="72" title="Drag to make your own picture any size"></div>
+  </div>
+  <button id="selfTab" class="tab" hidden title="Show your own picture again">Your picture ▾</button>
   <div id="callNote" class="note"></div>
   <button id="viewZoom" hidden title="Your view of their picture is zoomed in (pinch, scroll or double-tap on it): this sets it back">1×</button>
   <div id="zoomAsk" class="ask" hidden>
@@ -199,6 +226,7 @@
     <div class="sub">Allowed, they can zoom it for the rest of this call. You can set it back under Zoom &amp; picture.</div>
   </div>
   <div id="picPanel" class="pic-panel" hidden>
+    <div class="pic-row head"><span>Zoom &amp; picture</span><button id="picMin" class="min" title="Make this small: a tab brings it back" aria-label="Make Zoom &amp; picture small">–</button></div>
     <div class="pic-row"><span>Their camera</span><button id="theirOut" title="Zoom their camera out">−</button><span class="level" id="theirZoom">1×</span><button id="theirIn" title="Zoom their camera in (they're asked first, each call)">+</button></div>
     <div class="pic-row"><span>Your camera</span><button id="mineOut" title="Zoom your camera out">−</button><span class="level" id="mineZoom">1×</span><button id="mineIn" title="Zoom your camera in: they see it closer">+</button></div>
     <div class="pic-row"><span>Their picture</span><button id="theirSharp" aria-pressed="false" title="Their picture keeps its detail when the connection's slow (fewer pictures a second)">Sharp</button><button id="theirSmooth" aria-pressed="false" title="Their picture keeps moving smoothly when the connection's slow (less detail)">Smooth</button></div>
@@ -216,7 +244,10 @@
     <button id="fullBtn" hidden title="The call over the whole screen">Full screen</button>
     <button id="pipBtn" hidden title="The call in a small window over your other apps, going on while you use them">Picture in picture</button>
     <button class="stop" id="hangup">Hang up</button>
+    <button id="barMin" class="min" title="Hide these buttons (the call goes on): the tab at the foot brings them back" aria-label="Hide the call's buttons">▾</button>
   </div>
+  <button id="picTab" class="tab" hidden title="Zoom &amp; picture, made small: bring it back">Zoom &amp; picture ▴</button>
+  <button id="barTab" class="tab" hidden title="Show the call's buttons (Mute, Hang up…)" aria-label="Show the call's buttons"><span id="barTabTime">0:00</span> ▴</button>
 </section>
 
 <script src="screen-modes.js"></script>

@@ -4,7 +4,9 @@
  * microphone:  npm run check:cluster-call
  * Checked: each lists the other, ready for calls; a call rings the other; declined; not answered in time (missed);
  * answered: both in the call, each receiving the other's pictures and sound; mute and camera off shown on the other
- * side; zoom (your view, your camera, theirs asked first) and each way's Sharp / Smooth; the camera switched off and back mid-call; a third device calling one in a call: busy; hung up: both back,
+ * side; zoom (your view, your camera, theirs asked first) and each way's Sharp / Smooth; the button bar, Zoom & picture and
+ * your own picture made small and back, your own picture dragged to any size (kept for the next call, which starts with
+ * all shown); the camera switched off and back mid-call; a third device calling one in a call: busy; hung up: both back,
  * their cameras let go; a page in a hidden window (as at login, waiting) never opens a camera; the service refuses a
  * web page, and anything but its own devices.
  * Outside Tailscale (2026-11-29), through a stand-in for the meeting point on hand-tracker.com (fake-meet.js, the same
@@ -442,7 +444,13 @@ app.whenReady().then(async () => {
       const a = await A("window.__clusterCall.zoom()");
       return a.level === 2 && !a.asked ? a : null;
     });
-    const deskNote = await A(`document.getElementById("callNote").textContent`);
+    // (the note once the camera has taken the zoom: its level is set first, the note after; read at once, it could still
+    // say 1.5×)
+    const noteSays = () => A(`document.getElementById("callNote").textContent`);
+    const deskNote = (await until(async () => {
+      const t = await noteSays();
+      return /Pi zoomed your camera to 2×/.test(t) ? t : null;
+    }, 5000)) || (await noteSays());
     check("...asked again and allowed: Desk's camera zooms as Pi asks, not asked again this call; Desk told who zoomed it",
       !!askedAgain && !!allowed && !!noAsk && /Pi zoomed your camera to 2×/.test(deskNote), { askedAgain, allowed, noAsk, deskNote });
     await until(async () => (await st(B)).remote.zoom === 2);
@@ -454,6 +462,55 @@ app.whenReady().then(async () => {
       return a.level === 1 && a.sending === "camera" && !(await A(`document.getElementById("callNote").textContent`)) ? a : null;
     });
     check("...and Pi sets it back to 1×", !!theirsBack, await A("window.__clusterCall.zoom()"));
+
+    // Made small (the user, 2026-12-17: "can you make it so that in cluster call you can minimize the on screen setting?":
+    // the button bar, Zoom & picture and your own picture, each to a small tab that brings it back; "Also make it so you
+    // can expand your own picture": "Drag to any size").
+    const shown = (w, ...ids) => w(`${JSON.stringify(ids)}.map((id) => !document.getElementById(id).hidden).join()`);
+    await click(A, "picMin");
+    const picSmall = { shown: await shown(A, "picPanel", "picTab"), small: (await st(A)).small };
+    await click(A, "picTab");
+    const picBack = await shown(A, "picPanel", "picTab");
+    await click(A, "picMin");
+    await click(A, "picBtn");
+    const picByBar = await shown(A, "picPanel", "picTab");
+    check("Zoom & picture made small: a small tab in its place, which brings it back (as does the bar's Zoom & picture)",
+      picSmall.shown === "false,true" && picSmall.small.pic && picBack === "true,false" && picByBar === "true,false", { picSmall, picBack, picByBar });
+    const bar = (w) => w(`({ bar: !document.querySelector("#call .bar").hidden, tab: !document.getElementById("barTab").hidden, time: document.getElementById("barTabTime").textContent })`);
+    await click(A, "barMin");
+    const barSmall = await bar(A), barCall = await st(A);
+    await click(A, "barTab");
+    const barBack = await bar(A);
+    check("The button bar made small: the call goes on, a small tab at the foot showing the call's time, which brings the buttons back",
+      !barSmall.bar && barSmall.tab && /^\d+:\d\d$/.test(barSmall.time) && barSmall.time !== "0:00" && barCall.mode === "in-call" && barCall.small.bar && barBack.bar && !barBack.tab,
+      { barSmall, barBack, mode: barCall.mode });
+    const seen = await B("window.__clusterCall.received()");
+    await click(A, "selfMin");
+    const selfSmall = await shown(A, "selfBox", "selfTab");
+    const stillSeen = await until(async () => {
+      const r = await B("window.__clusterCall.received()");
+      return r && r.frames > seen.frames + 15 ? r : null;
+    });
+    await click(A, "selfTab");
+    const selfBack = await shown(A, "selfBox", "selfTab");
+    check("Your own picture made small: a small tab in its place (Pi still sees Desk), which brings it back",
+      selfSmall === "false,true" && !!stillSeen && selfBack === "true,false", { selfSmall, stillSeen, selfBack });
+    // (its corner dragged: left or down, bigger; right or up, smaller)
+    const drag = (w, dx, dy) => w(`(() => {
+      const g = document.getElementById("selfGrip"), r = g.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const ev = (type, px, py) => g.dispatchEvent(new PointerEvent(type, { pointerId: 7, pointerType: "mouse", isPrimary: true, clientX: px, clientY: py, bubbles: true, cancelable: true }));
+      ev("pointerdown", x, y);
+      ev("pointermove", x + ${dx} / 2, y + ${dy} / 2);
+      ev("pointermove", x + ${dx}, y + ${dy});
+      ev("pointerup", x + ${dx}, y + ${dy});
+      const c = document.getElementById("call").getBoundingClientRect();
+      return { width: Math.round(document.getElementById("selfBox").getBoundingClientRect().width), kept: localStorage.getItem("clusterCall.selfWidth"),
+        most: Math.round(Math.min(c.width - 32, ((c.height - 32) * 4) / 3)) };
+    })()`);
+    const w0 = (await st(A)).small.selfWidth;
+    const bigger = await drag(A, -150, 0), huge = await drag(A, -5000, 5000), tiny = await drag(A, 5000, -5000), down = await drag(A, 0, 90);
+    check("Your own picture dragged by its corner to any size: bigger, as big as the call's window, as small as 72 px, and kept on this device",
+      bigger.width === w0 + 150 && huge.width === huge.most && huge.width > 400 && tiny.width === 72 && down.width === 192 && down.kept === "192", { w0, bigger, huge, tiny, down });
     await A(`document.getElementById("picBtn").click(); true`);
     await B(`document.getElementById("picBtn").click(); true`);
 
@@ -495,7 +552,11 @@ app.whenReady().then(async () => {
     const busy = await until(() => third.got.find((s) => s.kind === "busy" && s.call === "third-call-0001"));
     check("A third device calling Desk in a call: told it's busy (Desk's call goes on)", busyReply.status === 200 && !!busy && (await st(A)).mode === "in-call", { busyReply, got: third.got });
 
-    // Hung up: both back, cameras let go.
+    // Hung up: both back, cameras let go. (Desk's buttons, Zoom & picture and own picture made small as it ends: the next
+    // call starts with them all shown.)
+    await click(A, "barMin");
+    await click(A, "selfMin");
+    await click(A, "picMin");
     await click(B, "hangup");
     const ended = await until(async () => {
       const [a, b] = [await st(A), await st(B)];
@@ -521,6 +582,9 @@ app.whenReady().then(async () => {
       return r && r.width === 320 && r.frames > 15 ? r : null;
     }, 20000);
     check("...Pi answers with it: Hand Tracker's cameras started, Desk sees its pictures (320 × 180)", rig.commands.includes("cameras") && !!fromRig, { commands: rig.commands, fromRig, got: await A("window.__clusterCall.received()") });
+    const startSmall = (await st(A)).small;
+    check("A call starts with its buttons, Zoom & picture's place and your own picture all shown (made small in the last), your picture at the size it was dragged to",
+      !startSmall.bar && !startSmall.pic && !startSmall.self && startSmall.selfWidth === 192, startSmall);
     await click(A, "hangup");
     const rigClosed = await until(() => rig.commands.includes("close") && !rig.running);
     check("...the call over: Hand Tracker's cameras stopped again (this call started them)", !!rigClosed, rig.commands);

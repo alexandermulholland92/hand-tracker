@@ -910,7 +910,7 @@
     clearInterval(c.clock);
     c.clock = setInterval(() => {
       const s = Math.floor((Date.now() - c.started) / 1000);
-      $("callTime").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+      $("callTime").textContent = $("barTabTime").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
     }, 500);
   }
 
@@ -1150,10 +1150,13 @@
     $("self").srcObject = local;
     $("remoteName").textContent = c.peer.name;
     $("remoteState").textContent = "";
-    $("callTime").textContent = "0:00";
+    $("callTime").textContent = $("barTabTime").textContent = "0:00";
     $("callCamera").value = $("camera").value;
     syncButtons();
     setMode("in-call");
+    setBarSmall(false);
+    setSelfSmall(false);
+    sizeSelf();
     watchCamera();
     showScreenButtons();
     applySendMode(c);
@@ -1685,11 +1688,100 @@
     press("mineRateAuto", !sendRate);
   }
   function togglePic(open = $("picPanel").hidden) {
+    picSmall = false;
+    $("picTab").hidden = true;
     $("picPanel").hidden = !open;
     watchFlow(open && !!call);
     $("picBtn").setAttribute("aria-expanded", String(open));
     $("picBtn").classList.toggle("on", open);
     showPic();
+  }
+
+  // Made small (the user, 2026-12-17: "can you make it so that in cluster call you can minimize the on screen setting?":
+  // the button bar, Zoom & picture and your own picture, each to a small tab that brings it back; "Also make it so you
+  // can expand your own picture": "Drag to any size"). Each call starts with all of them shown; the size your own
+  // picture is dragged to is kept on this device (made to fit the call's window).
+  let picSmall = false;
+  function smallPic() {
+    togglePic(false);
+    picSmall = true;
+    $("picTab").hidden = false;
+    $("picBtn").classList.add("on"); // (still there: made small)
+    $("picTab").focus();
+  }
+  function setBarSmall(small) {
+    const bar = document.querySelector("#call .bar"), was = !bar.hidden;
+    bar.hidden = small;
+    $("barTab").hidden = !small;
+    $("call").classList.toggle("bar-small", small);
+    if (small && was) $("barTab").focus();
+  }
+  function setSelfSmall(small) {
+    $("selfBox").hidden = small;
+    $("selfTab").hidden = !small;
+    if (small) $("selfTab").focus();
+  }
+  const SELF_KEY = "clusterCall.selfWidth", SELF_MIN = 72;
+  // (the largest: the call's window less a margin, at its 4:3)
+  function selfMax() {
+    const b = $("call").getBoundingClientRect();
+    return b.width ? Math.max(SELF_MIN, Math.min(b.width - 32, ((b.height - 32) * 4) / 3)) : 100000;
+  }
+  function setSelfWidth(w, keep) {
+    w = Math.round(Math.max(SELF_MIN, Math.min(selfMax(), w)));
+    $("selfBox").style.width = `${w}px`;
+    $("selfBox").classList.add("sized");
+    $("selfGrip").setAttribute("aria-valuenow", String(w));
+    if (keep) localStorage.setItem(SELF_KEY, String(w));
+  }
+  function sizeSelf() {
+    const w = Number(localStorage.getItem(SELF_KEY)) || 0;
+    if (w) setSelfWidth(w, false);
+    else {
+      $("selfBox").style.width = "";
+      $("selfBox").classList.remove("sized");
+      $("selfGrip").setAttribute("aria-valuenow", String(Math.round($("selfBox").getBoundingClientRect().width)));
+    }
+    $("selfGrip").setAttribute("aria-valuemax", String(Math.round(selfMax())));
+  }
+  // (its corner away from the window's edge: dragged left or down, bigger; right or up, smaller; whichever it's moved
+  // most. Arrow keys: up or right, bigger.)
+  function wireSelf() {
+    const grip = $("selfGrip"), box = $("selfBox");
+    let drag = null;
+    grip.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        grip.setPointerCapture(e.pointerId);
+      } catch {}
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, w: box.getBoundingClientRect().width };
+    });
+    grip.addEventListener("pointermove", (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = drag.x - e.clientX, dy = ((e.clientY - drag.y) * 4) / 3;
+      setSelfWidth(drag.w + (Math.abs(dx) >= Math.abs(dy) ? dx : dy), false);
+    });
+    const done = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      drag = null;
+      setSelfWidth(box.getBoundingClientRect().width, true);
+    };
+    grip.addEventListener("pointerup", done);
+    grip.addEventListener("pointercancel", done);
+    grip.addEventListener("keydown", (e) => {
+      const step = { ArrowUp: 24, ArrowRight: 24, ArrowDown: -24, ArrowLeft: -24 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      setSelfWidth(box.getBoundingClientRect().width + step, true);
+    });
+    addEventListener("resize", () => state.mode === "in-call" && sizeSelf());
+    $("selfMin").addEventListener("click", () => setSelfSmall(true));
+    $("selfTab").addEventListener("click", () => setSelfSmall(false));
+    $("barMin").addEventListener("click", () => setBarSmall(true));
+    $("barTab").addEventListener("click", () => setBarSmall(false));
+    $("picMin").addEventListener("click", smallPic);
+    $("picTab").addEventListener("click", () => togglePic(true));
   }
 
   // Your view of their picture: pinched, scrolled or dragged (double-tapped or double-clicked: zoomed in there, or back),
@@ -1785,6 +1877,7 @@
     $("cameraOff").addEventListener("click", () => setCameraOff(!cameraOff));
     $("callCamera").addEventListener("change", () => switchCamera($("callCamera").value));
     $("picBtn").addEventListener("click", () => togglePic());
+    wireSelf();
     $("mineIn").addEventListener("click", () => setMyZoom(nextStep(mine.level, true)));
     $("mineOut").addEventListener("click", () => setMyZoom(nextStep(mine.level, false)));
     $("theirIn").addEventListener("click", () => zoomTheirs(true));
@@ -2015,6 +2108,7 @@
       web: host && host.web ? { base: host.base, me: me && me.name } : null,
       connection: call && call.pc ? call.pc.connectionState : null,
       screen: screen ? { pip: screen.inPip(), full: screen.isFull(), pipButton: !$("pipBtn").hidden, fullButton: !$("fullBtn").hidden } : null,
+      small: { bar: !$("barTab").hidden, pic: picSmall, self: !$("selfTab").hidden, selfWidth: Math.round($("selfBox").getBoundingClientRect().width) },
       outside: outside ? (() => {
         const st = outside.status() || {};
         return { mode: st.mode, home: st.home || null, state: st.state, why: st.why || st.error || "", ring: !!st.ring, people: (st.people || []).map((p) => ({ name: p.name, as: p.as, said: p.said })),
