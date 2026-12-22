@@ -1528,6 +1528,39 @@ replug wlx0 0 300 "x"; ok "$?" 1 "...not again within five minutes"
 ago 360 "$REPLUGGED"; replug wlx0 0 300 "x"; ok "$?" 0 "...again after five"
 ago 360 "$REPLUGGED"; replug wlx0 12; ok "$?" 1 "...the one after ten minutes off still at most every half hour"
 rm -f "$REPLUGGED" "$OUT"; replug wlx0 12; ok "$(grep -c "has been off a network for 12 minutes: taken off its USB port and put back" "$OUT")" 1 "...and said as before"
+# --- the house's network kept to 5 GHz on the adapter (keep_five), even saved again from the desktop's menu
+FIVE=$D/five; FIVE_TRIED=$D/five-tried; FIVE_OFF=$D/five-off
+printf 'Home\n' > "$FIVE"
+SSID=Home FREQ=5180 BAND="" DHCP=0 FIVE_FAILS=0
+SCAN=$(printf '%s\n' "Home:2437 MHz" "Home:5180 MHz" "Cafe:2412 MHz")
+iw() { printf '\tSSID: %s\n\tfreq: %s.0\n' "$SSID" "$FREQ"; }
+nmcli() {
+  case "$*" in
+    "-g GENERAL.CON-UUID device show wlx0") echo u-home ;;
+    "-g connection.id connection show uuid u-home") echo "Home 4" ;;
+    "-g ipv4.dhcp-timeout connection show uuid u-home") echo "$DHCP" ;;
+    "-g 802-11-wireless.band connection show uuid u-home") echo "$BAND" ;;
+    "connection modify uuid u-home ipv4.dhcp-timeout 180") DHCP=180; echo "DHCP 180" >> "$OUT" ;;
+    "connection modify uuid u-home 802-11-wireless.band"*) BAND=$6; echo "BAND $6" >> "$OUT" ;;
+    "device wifi rescan ifname wlx0") echo RESCAN >> "$OUT" ;;
+    "-t -e no -f SSID,FREQ device wifi list ifname wlx0 --rescan no") printf '%s\n' "$SCAN" ;;
+    "--wait 60 connection up uuid u-home ifname wlx0") echo "UP $BAND" >> "$OUT"; [ "$BAND" != a ] || [ "$FIVE_FAILS" = 0 ] ;;
+    *) echo "UNEXPECTED nmcli $*" >> "$OUT" ;;
+  esac
+}
+five() { rm -f "$OUT"; touch "$OUT"; keep_five wlx0; }   # (in this shell: what it changes stays changed)
+did() { grep -v '^LOG' "$OUT" | tr '\n' ','; }
+five; ok "$(did)" "DHCP 180,BAND a," "The hotspot keeper keeps the house's network to 5 GHz on the adapter while it's there, saved again from the desktop's menu (three minutes for its address too; no new join)"
+five; ok "$(did)" "" "...and leaves it be once it is"
+FREQ=2437 BAND=""; five; ok "$(did)" "RESCAN,BAND a,UP a," "...on 2.4 GHz, the adapter seeing it on 5 GHz: kept to 5 GHz and joined again there"
+ok "$(grep -c '^LOG the adapter is on Home 4 on 2.4 GHz: joining it again on 5 GHz$' "$OUT")" 1 "...said"
+BAND=""; five; ok "$(did)" "" "...looked for at most every ten minutes"
+ago 700 "$FIVE_TRIED"; SCAN="Home:2437 MHz"; five; ok "$(did)" "RESCAN," "...not when the adapter doesn't see it on 5 GHz"
+ago 700 "$FIVE_TRIED"; SCAN="Home:5180 MHz"; FIVE_FAILS=1; five
+ok "$(did)$(grep -c "couldn't join Home 4 on 5 GHz: on either band again" "$OUT")" "RESCAN,BAND a,UP a,BAND ,UP ,1" "...one it can't join on 5 GHz: on either band again (joined again so), said"
+FREQ=5180 BAND=""; five; ok "$(did)" "" "...and 5 GHz let be for an hour"
+rm -f "$FIVE_OFF" "$FIVE_TRIED"; SSID=Cafe FREQ=2412; five; ok "$(did)" "" "...another network than the house's left as it is"
+unset -f nmcli iw
 # --- the keeper's look at a travel router (travel)
 state() { echo "$ST"; }
 moved_off() { return 1; }
@@ -1536,6 +1569,7 @@ replug() { echo "REPLUG $3 $4" >> "$OUT"; return "${RC:-0}"; }
 join_known() { echo "JOIN $*" >> "$OUT"; return 1; }
 active() { return 0; }; hotspot_mode() { return 1; }; hotspot_on() { echo HOTSPOT_ON >> "$OUT"; }; reload_if_stuck() { :; }
 nmcli() { echo "NMCLI $*" >> "$OUT"; }
+keep_five() { echo "FIVE $1" >> "$OUT"; }
 run() { rm -f "$OUT"; touch "$OUT"; travel wlx0; echo $?; }
 echo $(( now - 40 )) > "$A_SINCE"; touch "$UPLINK" "$A_LOOKED"
 ST=30 STUCK=2 RC=0; r=$(run); ok "$r $(grep -c '^REPLUG 300 had its handshake' "$OUT")" "0 1" "...two turned away while it's the way out: taken off its USB port and put back, nothing more"
@@ -1543,6 +1577,7 @@ rm -f "$UPLINK"; r=$(run); ok "$r $(grep -c '^REPLUG 300' "$OUT")" "1 1" "...two
 touch "$UPLINK"; ST=30 STUCK=1; r=$(run); ok "$r $(grep -c '^REPLUG' "$OUT")" "0 0" "...one turned away: not yet (its three minutes first)"
 ST=30 STUCK=3 RC=1; r=$(run); ok "$r $(grep -c '^REPLUG' "$OUT")" "0 1" "...put back too lately: on as before (its three minutes)"
 ST=50 STUCK=0 RC=0; r=$(run); ok "$r $(grep -c '^REPLUG' "$OUT")" "0 0" "...NetworkManager joining it: left to it"
+ST=100; r=$(run); ok "$r $(grep -c '^FIVE wlx0$' "$OUT")" "0 1" "...on a network: the way out, its house's network kept to 5 GHz (keep_five)"
 """
 
 
@@ -1568,7 +1603,7 @@ def check_hotspot_keeper_units():
         script = f.read().replace("\r\n", "\n")
     lines = script.split("<<'SCRIPT'\n", 1)[1].split("\nSCRIPT\n", 1)[0].split("\n")
     parts = []
-    for name in ("age", "replug", "stuck_handshakes", "moved_off", "travel"):
+    for name in ("age", "replug", "stuck_handshakes", "moved_off", "keep_five", "travel"):
         start = next(i for i, l in enumerate(lines) if l.startswith(name + "() {"))
         end = start if lines[start].rstrip().endswith("}") else next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
         parts.extend(lines[start:end + 1])
@@ -1581,7 +1616,7 @@ def check_hotspot_keeper_units():
         d = tmp.replace("\\", "/")
         p = subprocess.run([bash, d + "/t.sh", d], capture_output=True, text=True, timeout=120)
         said = [l for l in p.stdout.splitlines() if l.startswith(("PASS  ", "FAIL  "))]
-        check("The hotspot keeper's checks ran (bash)", p.returncode == 0 and len(said) == 17, (p.stderr or p.stdout)[-400:])
+        check("The hotspot keeper's checks ran (bash)", p.returncode == 0 and len(said) == 27, (p.stderr or p.stdout)[-400:])
         for l in said:
             name, _, detail = l[6:].partition(" (got: ")
             check(name, l.startswith("PASS"), detail[:-1])
@@ -1659,6 +1694,54 @@ def check_wifi_watchdog_units():
     w = look(1, uplink="wlan0", usb=None, driver="brcmfmac", network="Home", gateway=["192.168.1.254", True])
     check("...back on wlan0 (the keeper fell back): said, its counts afresh", any("Looking after wlan0 now" in x for x in w.get("said", [])),
           w.get("said", [])[-2:])
+
+    # The adapter frozen on its network (pi's RTL8822BU, 2026-12-21 18:18 and 18:40: "connected", nothing through, its
+    # USB reads and writes timing out; the user: "Fix both"): off its USB port and back within about two minutes.
+    frozen = dict(usb, network="Home", gateway=["192.168.1.254", None, False], neighbour=None, inet4=False, inet6=False)
+
+    def frozen_world(**change):
+        fresh()
+        world(dict(frozen, **change))
+
+    frozen_world()
+    w = look(1)
+    check("Wi-Fi recovery: a travel router's adapter on a network that passes nothing (router, network, internet): not yet at the first look",
+          not w.get("did") and not w["errors"], (w.get("did"), w["errors"]))
+    w = look(1)
+    check("...taken off its USB port and put back at the second, said, the keeper's stamp set (so it doesn't as well)",
+          w.get("did") == ["replug"] and w.get("replugged") == w["now"]
+          and any("nothing has got through the adapter" in x and "Taking it off its USB port" in x for x in w.get("said", [])),
+          (w.get("did"), w.get("said", [])[-2:]))
+    frozen_world(kernel=["rtw88_8822bu 4-1:1.0: rtw_usb_reg_sec: reg 0x4e0, usb write 1 fail, status: -110"])
+    w = look(1)
+    check("...not sooner for its driver's USB timeouts (\"status: -110\": pi's writes those while it works too)",
+          not w.get("did"), w.get("did"))
+    w = look(1, kernel=["rtw88_8822bu 4-1:1.0: failed to get tx report from firmware"])
+    check("...and its driver's lines meanwhile (\"status: -110\", \"failed to get tx report\") taken for trouble, the last said with the replug",
+          w.get("did") == ["replug"] and any("failed to get tx report from firmware" in x for x in w.get("said", [])),
+          (w.get("did"), w.get("said", [])[-1:]))
+    fresh()
+    world(dict(usb, network="Home", gateway=["192.168.1.254", True], neighbour=None, rx=1))
+    look(1)
+    for n in range(2, 6):
+        w = look(1, rx=n, kernel=["rtw88_8822bu 4-1:1.0: rtw_usb_reg_sec: reg 0x4e0, usb write 1 fail, status: -110"])
+    check("...the adapter working (things received, its router answering) with those lines: left alone",
+          not w.get("did") and not w["errors"], (w.get("did"), w.get("said", [])[-2:], w["errors"]))
+    frozen_world(replugged=1.8e9 - 60)
+    w = look(4)
+    said = [x for x in w.get("said", []) if "again once five minutes have passed" in x]
+    check("...not within five minutes of the keeper taking it off USB (said once), then it is",
+          w.get("did") == ["replug"] and len(said) == 1 and w.get("replugged") == w["now"], (w.get("did"), said))
+    frozen_world(neighbour="192.168.1.70")
+    w = look(3)
+    check("...not when something else on its network answers (its router's to blame: the IPv6 fallback instead)",
+          "replug" not in w.get("did", []) and "ipv6 on u-home" in w.get("did", []), w.get("did"))
+    frozen_world(inet4=True)
+    w = look(3)
+    check("...nor when the internet gets through (its router only ignores pings)", not w.get("did"), w.get("did"))
+    frozen_world(uplink="wlan0", usb=None, driver="brcmfmac")
+    w = look(3)
+    check("...and wlan0 in the same state isn't taken for an adapter (no replug)", "replug" not in w.get("did", []), w.get("did"))
     shutil.rmtree(tmp, ignore_errors=True)
 
 

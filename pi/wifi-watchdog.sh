@@ -108,7 +108,9 @@ cat > "$CHECK" <<'PY'
 # its router's IPv4 is out (IPv6 switched on for that: the IPv6 fallback, FALLBACK). The chip counts as in
 # trouble when its driver (brcmfmac) writes one of TROUBLE's lines to the kernel's log, or wlan0 disappears.
 # On a network whose router answers but passes nothing on (no internet over IPv4, Tailscale offline), the
-# network is joined again after NO_NET seconds (no_way_out; looked at every QUICK seconds).
+# network is joined again after NO_NET seconds (no_way_out; looked at every QUICK seconds). A travel router's
+# USB Wi-Fi adapter on a network that passes nothing at all (its router silent, nothing else on its network
+# answering, no internet) is stuck: taken off its USB port and put back after FROZEN looks (adapter_frozen).
 import collections, fcntl, json, os, re, socket, subprocess, sys, syslog, time, urllib.request
 
 IF = "wlan0"       # the Wi-Fi it looks after: wlan0, or a travel router's USB Wi-Fi adapter while that's the way out (uplink())
@@ -126,9 +128,11 @@ GAP = 3600         # at most one restart an hour ...
 A_DAY = 3          # ... and three a day
 TROUBLE = re.compile(r"PSM's watchdog has fired|escan_timeout|[Ss]canning suppressed|firmware trap|"
                      r"[Ff]irmware has halted|bus is down|\(-110\)|status -110")
-# ... and a USB Wi-Fi adapter's (its driver's or its USB port's lines: USB errors, its firmware stuck)
-USB_TROUBLE = re.compile(r"failed with -\d+|error -\d+|status -\d+|\(-\d+\)|USB disconnect|reset [\w-]+ USB device|"
-                         r"firmware failed|failed to (?:download|send h2c|leave lps|poll)|timed out to flush")
+# ... and a USB Wi-Fi adapter's (its driver's or its USB port's lines: USB errors, its firmware stuck; pi's
+# RTL8822BU, 2026-12-21: "rtw_usb_reg_sec: reg 0x4e0, usb write 1 fail, status: -110", "failed to get tx
+# report from firmware")
+USB_TROUBLE = re.compile(r"failed with -\d+|error -\d+|status:? -\d+|\(-\d+\)|USB disconnect|reset [\w-]+ USB device|"
+                         r"firmware failed|failed to (?:download|send h2c|leave lps|poll|get tx report)|timed out to flush")
 # A clip Hand Tracker is recording, its file open while it's written (electron/main.js's CLIP_PART)
 CLIP = re.compile(r"/\.recording-[\w-]{1,40}\.(mp4|webm)\.part$")
 # The IPv6 fallback: IPv6 switched on in a saved network while its router passes nothing over IPv4
@@ -147,6 +151,10 @@ LOOK = 60          # seconds between the full looks (all of the above counts the
 QUICK = 15         # ... and between the quick ones (only whether anything gets through the router: the timer's)
 NO_NET = 60        # seconds on a network whose router answers but passes nothing on: the network joined again ...
 NO_NET_GAP = (600, 1800, 3600)   # ... and when that didn't help, again 10 minutes later, then half an hour, then hourly
+FROZEN = 2         # looks in a row with a travel router's adapter on a network that passes nothing: off its USB port and back ...
+REPLUG_GAP = 300   # ... at most every five minutes (the hotspot's keeper's replugs counted too: REPLUGGED)
+REPLUGGED = "/run/hand-tracker-hotspot.replugged"   # (hotspot-setup.sh's keeper's: when the adapter was last taken off USB)
+FROZEN_KEYS = ("frozen", "frozenWait", "frozenLine")
 
 
 def run(cmd, timeout):
@@ -496,6 +504,21 @@ class Pi:
             time.sleep(1)
         return False, IF + " didn't come back"
 
+    def replugged(self):
+        """When the adapter was last taken off its USB port and put back (by this or the hotspot's keeper), or 0."""
+        try:
+            return os.stat(REPLUGGED).st_mtime
+        except OSError:
+            return 0
+
+    def mark_replugged(self):
+        try:
+            with open(REPLUGGED, "a"):
+                pass
+            os.utime(REPLUGGED)
+        except OSError:
+            pass
+
     def restart(self):
         subprocess.Popen(["systemctl", "reboot"])
 
@@ -599,6 +622,13 @@ class Fake(Pi):
         self._keep()
         ok, how = self.w.get("reload", [True, "%s back after 3 s" % IF])
         return ok, how
+
+    def replugged(self):
+        return self.w.get("replugged", 0)
+
+    def mark_replugged(self):
+        self.w["replugged"] = self.now()
+        self._keep()
 
     def restart(self):
         self.w.setdefault("did", []).append("restart")
@@ -901,6 +931,44 @@ def no_way_out(pi, s, name, gw):
         pi.say("Joining %s again didn't work (NetworkManager refused, or took over a minute)." % name)
 
 
+def adapter_frozen(pi, s, name, gw, pinged, trouble):
+    """A travel router's USB Wi-Fi adapter on a network that passes nothing: its router silent to pings, nothing
+    else on its network answering, nothing through to the internet over IPv4 or IPv6. That's the adapter stuck,
+    not the network (pi's RTL8822BU, 2026-12-21 18:18 and 18:40: "connected" for 9 and 14 minutes with nothing
+    through, its USB reads and writes timing out in the kernel's log and the Jellyfin tunnel down, until the
+    router turned it away and the hotspot's keeper took it off its USB port; the user: "Fix both"). Taken off
+    its USB port and put back after FROZEN looks in a row (not sooner for its driver's USB timeouts: pi's
+    writes those now and then while it works), at most every REPLUG_GAP (the keeper's replugs counted too).
+    "replugged" when it was now, "frozen" while it's counted or waits (nothing else to do for it then: the
+    IPv6 fallback wouldn't help), "" when it isn't stuck."""
+    if not gw or pinged or fallback_on() or pi.internet(False) or pi.internet(True) or pi.neighbour(gw):
+        # (through, or something on its network answers: the router's to blame then, the IPv6 fallback's case)
+        for k in FROZEN_KEYS:
+            s.pop(k, None)
+        return ""
+    s["frozen"] = s.get("frozen", 0) + 1
+    if trouble:
+        s["frozenLine"] = trouble[-1][-120:]   # (its driver's last trouble meanwhile: said with the replug)
+    if s["frozen"] < FROZEN:
+        return "frozen"
+    since = pi.now() - pi.replugged()
+    if since < REPLUG_GAP:
+        if not s.get("frozenWait"):
+            s["frozenWait"] = True
+            pi.say("On %s, nothing gets through the adapter (%s), but it was taken off its USB port and put back %s "
+                   "ago: again once five minutes have passed." % (name, IF, how_long(since)))
+        return "frozen"
+    pi.say("On %s, nothing has got through the adapter (%s) for %s: its router (%s) doesn't answer, nor anything "
+           "else on its network, nor the internet%s. Taking it off its USB port and putting it back."
+           % (name, IF, minutes(s["frozen"]), gw,
+              " (its driver: \"%s\")" % s["frozenLine"] if s.get("frozenLine") else ""))
+    for k in FROZEN_KEYS:
+        s.pop(k, None)
+    pi.mark_replugged()   # (first: the keeper doesn't take it off USB as well meanwhile)
+    reload(pi, s)
+    return "replugged"
+
+
 def quick(pi, s):
     """A look between the minute's ones (every QUICK s): only whether anything gets through wlan0's router to
     the internet (no_way_out), so a network whose router stops passing things on is joined again after
@@ -937,9 +1005,15 @@ def look(pi, s):
     if fb and not pi.tuned():
         v6_end(pi, s, fb, "Network tuning is gone (the network's IPv6 is its own again)")
     silent = False
+    stuck = ""
     if name and not name.startswith("the hotspot"):
         gw, answers, pinged = pi.gateway()
-        if v6_on_network(pi, s, name, gw, pinged):
+        stuck = adapter_frozen(pi, s, name, gw, pinged, trouble) if USB else ""
+        if stuck:
+            s.pop("noNet", None)
+            why = ("nothing got through the adapter: taken off its USB port and put back" if stuck == "replugged" else
+                   "nothing gets through the adapter, nor does anything else on its network answer")
+        elif v6_on_network(pi, s, name, gw, pinged):
             s.pop("noNet", None)   # (through over IPv6 while its router's IPv4 is out: nothing to reload)
         elif answers is False:
             s.pop("noNet", None)
@@ -963,14 +1037,18 @@ def look(pi, s):
                 s.pop("noNet", None)
     else:
         s.pop("noNet", None)
+        for k in FROZEN_KEYS:
+            s.pop(k, None)
         if not name:
             v6_off_network(pi, s)
-    on = bool(name) and (moving or not trouble) and not silent
+    on = bool(name) and (moving or not trouble) and not silent and not stuck
     s["last"] = {"at": pi.now(), "on": name if on else None, "trouble": len(trouble),
                  "why": "" if on else (why or "nothing received, with the chip in trouble")}
     if trouble:
         s["lastTrouble"] = trouble[-1][-160:]
         s["troubleLines"] = s.get("troubleLines", 0) + len(trouble)
+    if stuck:
+        return   # (adapter_frozen sees to it; after a replug, the next look sees how that went)
     if on:
         if s.get("reloaded") is not None:
             pi.say("Back on %s, %s after the Wi-Fi driver was reloaded." % (name, minutes(s.get("sinceReload", 0) + 1)))
@@ -1041,6 +1119,9 @@ def status(pi, s):
     fb = fallback_on()
     print("IPv6 fallback: " + ("on for %s since %s (its router's IPv4 out)" % (fb[2], time.strftime("%m-%d %H:%M", time.localtime(fb[1])))
                                if fb else "off"))
+    if s.get("frozen"):
+        print("Nothing through the adapter, nor anything on its network answering: %d look%s in a row"
+              % (s["frozen"], "" if s["frozen"] == 1 else "s"))
     n = s.get("noNet")
     if n:
         print("Nothing through its router to the internet for %s (since %s): the network joined again %d time%s"
@@ -1071,7 +1152,7 @@ def main():
         s = load()
         if s.get("if", "wlan0") != IF:
             for k in ("bad", "troubled", "silent", "reloaded", "sinceReload", "afterTrouble", "waiting", "noNet",
-                      "routerOnly", "v4out", "v6own", "seen", "rx", "reloadFailed"):
+                      "routerOnly", "v4out", "v6own", "seen", "rx", "reloadFailed") + FROZEN_KEYS:
                 s.pop(k, None)
             pi.say("Looking after %s now (%s)." % (IF, "a travel router's USB Wi-Fi adapter, the way out" if USB
                                                    else "the hotspot's keeper has no adapter as the way out"))

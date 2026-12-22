@@ -33,7 +33,8 @@
 # address from its next start (wlx and its MAC: it can't take the name wlan0, whatever comes up
 # first), and joins the networks the Pi knows: each gets a copy of its own for the adapter (one
 # already given to it by name is used as it is), kept to 5 GHz where the adapter sees it there
-# (2.4 GHz left to Bluetooth: the user's choice for the house's network, "5 GHz"). While the adapter
+# (2.4 GHz left to Bluetooth: the user's choice for the house's network, "5 GHz"; the house's network
+# kept so on the adapter even when it's saved again from the desktop's Wi-Fi menu). While the adapter
 # is off a network for three minutes, the Pi's own Wi-Fi joins one itself, as without it, and the
 # hotspot is back once the adapter is on one again.
 set -euo pipefail
@@ -44,6 +45,7 @@ BIN=/usr/local/sbin/hand-tracker-hotspot
 UNIT=/etc/systemd/system/hand-tracker-hotspot
 DISPATCH=/etc/NetworkManager/dispatcher.d/90-hand-tracker-hotspot
 TRAVEL=/etc/hand-tracker/travel-router                     # a travel router (--travel)
+FIVE=/etc/hand-tracker/travel-5ghz                         # its house's network(s), kept to 5 GHz on the adapter
 LINK=/etc/systemd/network/72-hand-tracker-wifi-adapter.link   # a USB Wi-Fi adapter named by its address
 FORWARD=/usr/local/sbin/hand-tracker-forward               # the shared networks through Docker's firewall
 DOCKER_DROPIN=/etc/systemd/system/docker.service.d/hand-tracker-forward.conf
@@ -69,7 +71,7 @@ if [ "${1:-}" = "--remove" ]; then
   systemctl disable --now hand-tracker-hotspot.timer hand-tracker-hotspot.service 2>/dev/null || true
   nmcli connection delete "$CON" 2>/dev/null || true
   undo_earlier
-  rm -f "$BIN" "$UNIT.service" "$UNIT.timer" "$DISPATCH" "$TRAVEL" "$LINK" "$FORWARD" "$DOCKER_DROPIN" /run/hand-tracker-hotspot.travel
+  rm -f "$BIN" "$UNIT.service" "$UNIT.timer" "$DISPATCH" "$TRAVEL" "$FIVE" "$LINK" "$FORWARD" "$DOCKER_DROPIN" /run/hand-tracker-hotspot.travel
   rmdir /etc/hand-tracker /etc/systemd/system/docker.service.d 2>/dev/null || true
   systemctl daemon-reload
   echo "The hotspot is gone (a USB Wi-Fi adapter keeps its name until it's next plugged in or the Pi restarts)."
@@ -140,6 +142,9 @@ A_LOOKED=/run/hand-tracker-hotspot.adapter-looked  # when the networks it knows 
 FAILS=/run/hand-tracker-hotspot.fails     # the hotspot not starting, times in a row
 RELOADED=/run/hand-tracker-hotspot.reloaded        # when wlan0's driver was last reloaded for that
 REPLUGGED=/run/hand-tracker-hotspot.replugged      # when the adapter was last taken off USB and put back
+FIVE=/etc/hand-tracker/travel-5ghz                 # the house's network(s), kept to 5 GHz on the adapter
+FIVE_TRIED=/run/hand-tracker-hotspot.five-tried    # when the adapter last looked for its house's network on 5 GHz
+FIVE_OFF=/run/hand-tracker-hotspot.five-off        # when it last couldn't join it there (5 GHz let be for an hour)
 log() { logger -t hand-tracker-hotspot "$*"; }
 exec 9>/run/hand-tracker-hotspot.lock
 flock 9
@@ -284,6 +289,48 @@ stuck_handshakes() { # adapter
     grep -cF "$1: WPA: 4-Way Handshake failed"
 }
 
+# The house's network (FIVE: the one travel setup kept to 5 GHz on the adapter) kept so while the adapter
+# is on it, even when it was saved again from the desktop's Wi-Fi menu (pi, 2026-12-21 18:32: saved there
+# afresh, for that adapter only, on either band and 45 s for an address; the router moved it to 2.4 GHz two
+# minutes later; the user: "Fix both"): given three minutes for its address as travel setup gives the
+# adapter's networks, kept to 5 GHz while it's there, and on 2.4 GHz joined again on 5 GHz if the adapter
+# sees the network there (looked for every ten minutes); if it can't join on 5 GHz, it's on either band
+# again, and 5 GHz is let be for an hour.
+keep_five() { # adapter
+  local a=$1 uuid link ssid freq name band
+  [ -s "$FIVE" ] || return 0
+  uuid=$(nmcli -g GENERAL.CON-UUID device show "$a" 2>/dev/null)
+  link=$(iw dev "$a" link 2>/dev/null)
+  ssid=$(sed -n 's/^\s*SSID: //p' <<<"$link")
+  freq=$(sed -n 's/^\s*freq: \([0-9]*\).*/\1/p' <<<"$link")
+  [ -n "$uuid" ] && [ -n "$ssid" ] && [ -n "$freq" ] && grep -qxF -- "$ssid" "$FIVE" || return 0
+  name=$(nmcli -g connection.id connection show uuid "$uuid" 2>/dev/null)
+  if [ "$(nmcli -g ipv4.dhcp-timeout connection show uuid "$uuid" 2>/dev/null)" != 180 ]; then
+    nmcli connection modify uuid "$uuid" ipv4.dhcp-timeout 180 &&
+      log "$name, the house's network on the adapter: given three minutes for its address"
+  fi
+  [ "$(age "$FIVE_OFF")" -ge 3600 ] || return 0
+  band=$(nmcli -g 802-11-wireless.band connection show uuid "$uuid" 2>/dev/null)
+  if [ "$freq" -ge 4900 ]; then
+    [ "$band" = a ] && return 0
+    nmcli connection modify uuid "$uuid" 802-11-wireless.band a && log "$name, the house's network on the adapter: kept to 5 GHz"
+    return 0
+  fi
+  [ "$(age "$FIVE_TRIED")" -ge 600 ] || return 0
+  touch "$FIVE_TRIED"
+  nmcli device wifi rescan ifname "$a" >/dev/null 2>&1
+  sleep 5
+  nmcli -t -e no -f SSID,FREQ device wifi list ifname "$a" --rescan no 2>/dev/null |
+    awk -F: '$NF+0 >= 4900 {NF--; print}' OFS=: | grep -qxF -- "$ssid" || return 0
+  [ "$band" = a ] || nmcli connection modify uuid "$uuid" 802-11-wireless.band a
+  log "the adapter is on $name on 2.4 GHz: joining it again on 5 GHz"
+  nmcli --wait 60 connection up uuid "$uuid" ifname "$a" >/dev/null 2>&1 && return 0
+  touch "$FIVE_OFF"
+  nmcli connection modify uuid "$uuid" 802-11-wireless.band ""
+  log "the adapter couldn't join $name on 5 GHz: on either band again (5 GHz tried again in an hour)"
+  nmcli --wait 60 connection up uuid "$uuid" ifname "$a" >/dev/null 2>&1 || true
+}
+
 # As a travel router: the adapter's network shared on wlan0's hotspot. 0: done; 1: wlan0 as
 # without the adapter (below).
 travel() { # adapter
@@ -299,6 +346,7 @@ travel() { # adapter
         log "the adapter ($a) is on $(nmcli -g GENERAL.CONNECTION device show "$a" 2>/dev/null): the way out, wlan0 the hotspot"
       printf '%s\n' "$info" > "$UPLINK"
     fi
+    keep_five "$a"
     active && return 0
     hotspot_on "the adapter is on a network" || reload_if_stuck
     return 0
@@ -529,9 +577,34 @@ adapter() {
   return 1
 }
 
+# The network the Pi is on now (the house's: wlan0's or the adapter's), where the adapter sees it on 5 GHz:
+# written down (FIVE: the keeper keeps it to 5 GHz on the adapter from then on, however it's saved), and the
+# adapter's own copies of it kept to 5 GHz (2.4 GHz left to Bluetooth); the others as they are.
+five_setup() {
+  local a here five uuid type ssid
+  a=$(adapter) || return 0
+  here=$(for d in "$IF" "$a"; do iw dev "$d" link 2>/dev/null | sed -n 's/^\s*SSID: //p' || true; done | sort -u)
+  nmcli device wifi rescan ifname "$a" >/dev/null 2>&1 || true
+  sleep 5
+  five=$(nmcli -t -e no -f SSID,FREQ device wifi list ifname "$a" --rescan no 2>/dev/null | awk -F: '$NF+0 >= 4900 {NF--; print}' OFS=: | sort -u || true)
+  mkdir -p "${FIVE%/*}"
+  { cat "$FIVE" 2>/dev/null || true; grep -xF -f <(printf '%s\n' "$here") <<<"$five" || true; } | sed '/^$/d' | sort -u > "$FIVE.new"
+  mv "$FIVE.new" "$FIVE"
+  while IFS=: read -r uuid type; do
+    [ "$type" = 802-11-wireless ] || continue
+    [ "$(nmcli -g match.interface-name connection show "$uuid")" = 'wlx*' ] || continue
+    ssid=$(nmcli -e no -g 802-11-wireless.ssid connection show "$uuid")
+    if [ -n "$ssid" ] && grep -qxF -- "$ssid" "$FIVE" &&
+       [ -z "$(nmcli -g 802-11-wireless.band connection show "$uuid")" ]; then
+      nmcli connection modify "$uuid" 802-11-wireless.band a
+      echo "$(nmcli -g connection.id connection show "$uuid"): kept to 5 GHz on the adapter."
+    fi
+  done < <(nmcli -t -f UUID,TYPE connection show)
+}
+
 # A travel router: the adapter named by its address, the saved networks for it, its flag.
 travel_setup() {
-  local uuid type mode i m ssid name a usb five
+  local uuid type mode i m ssid name a usb
   mkdir -p /etc/hand-tracker "${LINK%/*}"
   cat > "$LINK" <<'EOF'
 # Hand Tracker (pi/hotspot-setup.sh --travel): a USB Wi-Fi adapter named by its own address (wlx
@@ -577,24 +650,7 @@ EOF
       echo "$name: a copy of it for the adapter."
     fi
   done
-  # The network the Pi is on now (the house's: wlan0's or the adapter's), kept to 5 GHz on the adapter
-  # where the adapter sees it there (2.4 GHz left to Bluetooth); the others as they are.
-  if a=$(adapter); then
-    here=$(for d in "$IF" "$a"; do iw dev "$d" link 2>/dev/null | sed -n 's/^\s*SSID: //p' || true; done | sort -u)
-    nmcli device wifi rescan ifname "$a" >/dev/null 2>&1 || true
-    sleep 5
-    five=$(nmcli -t -e no -f SSID,FREQ device wifi list ifname "$a" --rescan no 2>/dev/null | awk -F: '$NF+0 >= 4900 {NF--; print}' OFS=: | sort -u || true)
-    while IFS=: read -r uuid type; do
-      [ "$type" = 802-11-wireless ] || continue
-      [ "$(nmcli -g match.interface-name connection show "$uuid")" = 'wlx*' ] || continue
-      ssid=$(nmcli -e no -g 802-11-wireless.ssid connection show "$uuid")
-      if [ -n "$ssid" ] && grep -qxF -- "$ssid" <<<"$here" && grep -qxF -- "$ssid" <<<"$five" &&
-         [ -z "$(nmcli -g 802-11-wireless.band connection show "$uuid")" ]; then
-        nmcli connection modify "$uuid" 802-11-wireless.band a
-        echo "$(nmcli -g connection.id connection show "$uuid"): kept to 5 GHz on the adapter."
-      fi
-    done < <(nmcli -t -f UUID,TYPE connection show)
-  fi
+  five_setup
   touch "$TRAVEL"
   # The adapter named by its address now (taken off USB and put back, as if plugged in again).
   if a=$(adapter) && [ "${a#wlx}" = "$a" ]; then
@@ -613,7 +669,10 @@ EOF
 if [ "$MODE" = travel ]; then
   travel_setup
 elif [ "$MODE" = no-travel ]; then
-  rm -f "$TRAVEL" /run/hand-tracker-hotspot.travel
+  rm -f "$TRAVEL" "$FIVE" /run/hand-tracker-hotspot.travel
+elif [ -f "$TRAVEL" ] && [ ! -s "$FIVE" ]; then
+  # (a travel router set up before the house's network was written down: the network it's on now)
+  five_setup
 fi
 
 # At boot, every 30 seconds, and when wlan0 (or a travel router's adapter) joins or leaves a network.
