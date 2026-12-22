@@ -4,13 +4,26 @@ Your Raspberry Pis in one place, over Tailscale: how each one is doing, its came
 and its jobs. Each Pi runs Cluster's service (`node/`). The **Cluster** app shows them all.
 It's an app of its own, built from Hand Tracker's code, on page `cluster.html`:
 - **Windows, Mac and Linux:** `scripts/dist.js --app cluster`.
-- **Android:** the `cluster` flavor.
+- **Android:** the `cluster` flavor, and `Cluster32-*.apk` (built with `-Pcluster32`) for phones and
+  tablets that run only 32-bit apps, which update themselves from it.
 - **iPhone:** `scripts/ios-variant.js … cluster`.
 
 The phones reach the Pis through the app's own Cluster plugin, `ClusterPlugin.java` on Android and
 `RemoteLink.swift` on the iPhone (Tailscale has to be on). A phone finds the Pis by asking the
 ones it knows; the first time, it asks the one called `pi`, or one named under **Add a Pi**. On a
 phone, a job's results come as one zip in Downloads (the Files app on an iPhone).
+
+**Its Call tab** is all of Cluster Call (calls between your own devices: see the main
+[README](../README.md#cluster-call)). On a camera rig's card (**Camera rigs** tab), its ⚙ opens that
+device's own settings page from Remote Recording inside the card, and **⚙ Close** closes it.
+
+**Phones as members:** **This phone in the cluster** (the switch at the top of the Cluster app on a
+phone) runs Cluster's own service in the app (its own Python), so the phone is a member like a Pi,
+listed with them, with its health, jobs and downloads. On Android: conversions with FFmpegKit, the
+animal model with ONNX Runtime, Python scripts and shell commands, and downloads with its own
+Transmission and libtorrent; its recordings are shared with Android's *All files access*. An iPhone's
+Cluster app does the same with its own Python, ffmpeg, ONNX Runtime and Transmission. Each phone has
+its own key, given to the Pis, so a phone is reached through a Pi.
 
 **In a browser:** each Pi serves the same page itself, at `http://pi:47830/` (any Pi's name or
 Tailscale address, port 47830). It works in any browser on a phone or computer signed in to your
@@ -28,6 +41,12 @@ Tailscale, and does everything the app does.
   the service in `web/` by its update. The first update to a version that serves the page is done by
   the root helper from before it, so the service then has its new root helper fetch them for its own
   version (`ht-cluster-root page`).
+
+**On hand-tracker.com:** `hand-tracker.com/cluster.html`, in a browser on a device of your Tailscale
+account, works as the app does, through one device with **Use from hand-tracker.com** on (the
+`web.py` module, below): that device opens an HTTPS address of its own on Tailscale,
+`https://<its Tailscale name>:47835`, and the others are reached through it. The page remembers the
+link that module shows, or takes its address typed in.
 
 **Hand Tracker ↗** at the top: on a computer or phone, the Hand Tracker app started there, or brought
 up where it's open (Windows: the file it was last opened from, else the newest copy in Downloads, on
@@ -92,10 +111,13 @@ Tailscale logged in to your account and Python 3. In the repository's folder:
 python cluster/node/windows/setup.py --python <the Python to run it with> --tools-python <a Python onnxruntime has wheels for>
 ```
 
-- **Where it lives:** `%LOCALAPPDATA%\Cluster`: the service for GitHub's latest build (checked
-  file by file, as a Pi's own update does), its settings, and the jobs' files. A PC set up before
-  the rename has it in `%LOCALAPPDATA%\Pi Cluster`, used as it is until `setup.py` runs again,
-  which moves it (`Cluster-Linux`'s disk too, by WSL) and names its Startup shortcut again.
+- **Where it lives:** `%USERPROFILE%\Cluster`: the service for GitHub's latest build (checked
+  file by file, as a Pi's own update does), its settings, and the jobs' files. Not in AppData: a
+  program run from inside a packaged (MSIX) app writes to AppData in that app's own private copy,
+  which nothing else sees (not WSL, nor Windows at sign-in). A PC set up before has it in
+  `%LOCALAPPDATA%\Cluster` (or `%LOCALAPPDATA%\Pi Cluster`, before the rename), used as it is until
+  `setup.py` runs again, which moves it (all but `Cluster-Linux`'s disk, which WSL keeps where it is)
+  and makes its Startup shortcut again.
 - **When it runs:** from now on, and at each sign-in (a shortcut in the Startup folder; no
   administrator needed). Its launcher (`node/windows/launcher.py`) starts it again whenever it ends,
   as systemd does on a Pi, so it updates itself the same way.
@@ -112,7 +134,7 @@ python cluster/node/windows/setup.py --python <the Python to run it with> --tool
 - **Transmission:** run in a Linux of its own under WSL, `Cluster-Linux` (WSL first: as
   administrator, `wsl --install --no-distribution`). `setup.py --linux` downloads Debian 13 (the
   Pis' release, its SHA-256 checked against Docker's official image's manifest) into
-  `%LOCALAPPDATA%\Cluster\linux` and installs the Pis' own `transmission-daemon` and the NFS
+  `%USERPROFILE%\Cluster\linux` and installs the Pis' own `transmission-daemon` and the NFS
   client in it. Then it's a place Transmission can run like any Pi (**Can run Transmission**; it never
   keeps Transmission's files): `node/windows/transmission.sh` mounts the home's folders at their own
   paths and runs it there, in the foreground of the `wsl.exe` the service starts (which keeps that
@@ -167,7 +189,11 @@ for that Pi.
     online over IPv6 (Tailscale through its relays), and off again once IPv4 works. When the router
     answers but nothing gets through it to the internet (nor Tailscale) for a minute (looked at every
     15 seconds), the network is joined again (then after 10 minutes, half an hour, and hourly while
-    that lasts).
+    that lasts). On a travel router (a USB Wi-Fi adapter as the way out: see **Wi-Fi** below) it looks
+    after the adapter instead: a stuck adapter, "connected" with nothing getting through (its router,
+    the rest of its network and the internet all silent) or with its driver's USB timeouts, is taken
+    off its USB port and put back after two looks (at most every five minutes), and the Pi isn't
+    restarted for it.
   - **Tailscale recovery** (`pi/tailscale-watchdog.sh`): Tailscale started again when it stays
     offline although the Pi has a network (over IPv4 or IPv6), but not while nothing gets through to
     the internet at all (restarting it can't help then).
@@ -185,6 +211,13 @@ for that Pi.
     the Pi restarts; until then, a warning says so. Use it only with a supply that can give that much:
     on a weaker one, USB devices drawing more can make the Pi lose power. Keep its power steady while
     it restarts. The Pi's line also shows the supply the Pi takes it has.
+  - **Wi-Fi at each start** (`pi/wifi-autoconnect.sh`): the network the Pi was last on set to join by
+    itself again at each start, and joined if the Pi isn't on it (only that one, so a network switched
+    off on purpose stays off; a hotspot is never touched).
+  - **Drive reset at restart** (`pi/drive-reset.sh`): the NVMe drive given back as after power-on at
+    each restart or power-off, for a drive the bootloader can't read after a restart.
+  - **microSD fallback** (`pi/sd-fallback.sh`): the boot files kept on a microSD card in the Pi, which
+    the bootloader uses when it can't read the NVMe drive.
   - **On** puts the fix in, and puts it in again when a newer build changes its script. **Off**
     takes it away. Neither happens while Hand Tracker records or saves a take. A fix that didn't go
     in is tried again an hour later, or at once with **Try the fixes again**.
@@ -225,6 +258,8 @@ for that Pi.
       restarts meanwhile.
     - **A copy every device plays** (`playable`, made by **Convert for every device** below): each
       file with its own plan, put beside its video as it comes back, never over a file.
+    - **A 3D model** (`model`, sent by 3D Models' **Build a model…** when it builds through Cluster):
+      its pictures built with COLMAP and OpenMVS, only by a member that has them (and says so).
   - **Files for a job:** recordings on any Pi (a Pi works on its own recordings first, so they
     don't cross the Wi-Fi; another takes them if it isn't taking jobs), files sent from the
     computer, or a folder on the Pi that keeps the list. The results stay on that Pi, and the app
@@ -308,6 +343,11 @@ for that Pi.
   - **How many at once:** how many torrents download and seed at once (a queue each, on or off), and
     how many peers Transmission takes, in all and for each torrent. Also **Ask for more peers (every
     torrent)**.
+  - **A stuck Transmission started again:** when its downloading torrents have had no peers for 20
+    minutes and all their trackers fail to connect (as after the Wi-Fi drops), it's started again; not
+    again within the hour, and given up after 3 restarts that didn't help, until something downloads.
+    Never while the internet itself is away, for a torrent nobody shares, while any download has a
+    peer, or with only seeding torrents.
   - **On the Pis:** Debian's `transmission-daemon` runs as your account (`ht-cluster-transmission`,
     started by the root helper), with its settings in `~/.local/share/ht-cluster/transmission`.
 
@@ -337,6 +377,16 @@ for that Pi.
     the phones' Cluster apps as updated), at least two of them. Each part is copied into the
     Transmission's own files on the home, then its Transmission checks them and goes on, seeding it
     once it has all of it.
+  - **A download on one other computer** can be split too, the same way: its computer stops and copies
+    what it has to the home, and the pieces it hasn't got are shared out by pieces between the
+    computers ticked.
+  - **Within the home Transmission's presets, as one shared total:** every download on other
+    computers, split or whole on one computer, keeps with the home's own torrents to its speed limits
+    (the turtle's while it's on), its peers in all (a split's peers for each torrent shared between its
+    computers) and its queues, how many download and seed at once (one waiting its place is paused on
+    its computers, still copying what it has to the home); uTP as the home has it.
+  - **Ask for more peers:** each download on other computers has its own button, and **Ask for more
+    peers (every torrent)** reaches them too; each computer asks its trackers for its part.
   - **Stop splitting** (a split as it was added, or one the home's Transmission began): the
     computers stop downloading it and copy the pieces they have to the home, one at a time; then its
     Transmission checks them and downloads the rest. Their parts are deleted once copied. **Stop
@@ -367,16 +417,18 @@ for that Pi.
     deleted), or the computers **keep seeding it** (the home has its copy, which it doesn't seed);
     **Let the home take it over** hands it over later.
   - **Each computer's own Transmission** (its address 127.0.0.1:9094, peers on 51415): started while
-    it has any of these, stopped 5 minutes after the last. Few peers (40 in all, 20 a torrent, 2
-    downloading at once: the home router hung at 200), uTP, DHT and local peer discovery off, as on
-    the home, and no write cache (each piece on its disk as it's finished, to be copied then). Its
+    it has any of these, stopped 5 minutes after the last. Few peers at most (40 in all, 20 a torrent,
+    2 downloading at once: the home router hung at 200), within the shared total above; DHT and local
+    peer discovery off, as on the home, and no write cache (each piece on its disk as it's finished, to be copied then). Its
     downloads are in `~/ht-cluster-downloads` (a Pi) or
-    `%LOCALAPPDATA%\Cluster\downloads` (the PC, in its Linux), each in a folder of its own.
-  - **Copying to the home:** one computer at a time (the home's Wi-Fi), in short turns (up to 64 MB
-    each): each part in turn, the one whose last turn was longest ago first, sends the pieces it has
-    finished that the home hasn't. Pieces go as they're finished (said by its computer at two words
+    `%USERPROFILE%\Cluster\downloads` (the PC, in its Linux), each in a folder of its own.
+  - **Copying to the home:** one computer at a time (the home's Wi-Fi), in turns: each part in turn,
+    the one whose last turn was longest ago first, sends the pieces it has finished that the home
+    hasn't, in batches of up to 64 MB, for up to 5 minutes while another computer waits (else as long
+    as it has pieces to send), then 10 seconds with nothing copied before the next turn. Nothing is
+    copied while the home's Transmission has its turtle on (someone's watching on Jellyfin). Pieces go as they're finished (said by its computer at two words
     in a row), while it still downloads, whether it's split or on one other computer. A turn begins
-    slowly (256 KB/s, full speed after a minute) and goes over one connection kept open, in pieces of
+    slowly (256 KB/s, twice that every 15 seconds, full speed after a minute) and goes over one connection kept open, in pieces of
     about 5 seconds' worth (1 to 8 MB), each tried again after a stall; a turn that stops goes on from
     where it got to. **Copies to pi from the other computers: at most** (the Transmission tab's
     settings) keeps every turn to a speed (256 KB/s to 10 MB/s; no limit at first). The home checks
@@ -397,6 +449,56 @@ for that Pi.
     in Cluster-Linux, through `node/windows/transmission.sh own-start`. **Get libtorrent** (under
     each computer's Downloads, the home's too) puts Debian's `python3-libtorrent` there, for
     splitting by pieces.
+
+- **FTP link (phones and computers)** (`modules/ftp.py`): a device's shared folders, opened in the
+  Cluster app on a phone or a computer (in that device's card, in its FTP link module).
+  - **What it shares:** the folders the Pi already shares on the network (its NFS exports: those the
+    PC has as drives), and those its **Share …** switches add (your whole home, Downloads, Videos and
+    more; shared over NFS too, to Tailscale's addresses only), each at the top by its name. With your
+    whole home shared, nothing whose name starts with a dot is shown or reachable (over NFS, each
+    folder in it that isn't hidden goes as a share of its own).
+  - **Who:** only over Tailscale. A phone logs in with its name and its own key; a computer's Cluster
+    app asks the device for a login (only your own devices may) and gets one for its own Tailscale
+    address alone, for a while. A phone or computer can list, fetch and send files and make folders,
+    never delete or rename anything. FTP itself is plain text, but Tailscale encrypts it on the way.
+  - **Computers share too:** a Windows PC of the cluster shares its folders the same way (FTP only, no
+    NFS; hidden there also means Windows' hidden or system files).
+  - **Phones share too:** the same server in the Cluster app's own Python, sharing what its switches
+    say: on Android the phone's whole storage, Downloads, its photos and videos, Hand Tracker's takes,
+    Music and Documents (once *All files access* is on for the app); on an iPhone the Cluster app's own
+    folder (in the Files app), only while the app is open. Everyone logs in to a phone with a login it
+    gives, asked for through a Pi.
+  - **Get the FTP server** puts pyftpdlib in: Debian's `python3-pyftpdlib` on a Pi (by the root
+    helper), pyftpdlib from PyPI on a Windows PC. Until then the module says so.
+
+- **Wi-Fi** (`modules/wifi.py`): the network the device is on, and its own network (`pi/hotspot-setup.sh`'s
+  hotspot, `HandTracker-<its name>`), with its band, **5 GHz** (channel 36) or **2.4 GHz** (channel 6),
+  chosen here and kept in the hotspot's own settings. A Pi set up before keeps its 2.4 GHz, a travel
+  router starts on 5 GHz, and only a change made here changes it. While its own network is on, it's
+  started again on the new band (the phones and computers on it are off it for a few seconds and join
+  again by themselves), and put back on the old one if it doesn't start.
+  - **A travel router** (`sudo bash pi/hotspot-setup.sh --travel`, with a USB Wi-Fi adapter): the
+    adapter is on the house's network and the Pi's own Wi-Fi is its own network beside it all the
+    time, sharing the house's; both are shown, with how many devices are on its own. The adapter keeps
+    the house's network on 5 GHz where it sees it there (2.4 GHz is left to Bluetooth), even when it's
+    saved again from the desktop's Wi-Fi menu. Wi-Fi recovery, network tuning, Transmission's speed caps
+    (`pi/download-cap.sh`) and Health look after the adapter. Elsewhere the device's Wi-Fi is one or the other: on a network, or
+    its own network when it's on none it knows.
+
+- **Hand Tracker's apps** (`modules/installs.py`): which of the project's apps are on the device (Hand
+  Tracker, Hand Mouse, Remote Recording, Recording Converter, 3D Models, Cluster and Cluster Call),
+  and which version. On a Pi, **Install** puts one in: the latest build's `.deb` for its processor,
+  checked against GitHub's size and SHA-256 and put in by the root helper, one at a time, waiting
+  while Hand Tracker records. A Windows PC can't put them in for you (its apps are single files, run
+  where they're saved), so it lists the ones not seen on it, to get from hand-tracker.com's Download
+  menu.
+
+- **Use from hand-tracker.com** (`modules/web.py`, off unless switched on, on each device): the device
+  opens an HTTPS address of its own on Tailscale, `https://<its Tailscale name>:47835`, with
+  Tailscale's certificate for that name, so hand-tracker.com's Cluster page (and Cluster Call's) works
+  through it. Two things first, once each: Tailscale's HTTPS certificates turned on for your network
+  (its admin console: DNS, HTTPS Certificates), and on a Pi the service's user let ask for its
+  certificate (`sudo tailscale set --operator=<user>`). Until then its warning says which.
 
 A new module is a new file in `node/modules/` (what it needs is described in `node/ht_cluster.py`).
 It reaches every Pi with the service's own updates. The app shows a module it doesn't know yet
@@ -423,7 +525,7 @@ too: its summary, its warnings, its buttons and its settings.
     fixes and the Cluster page) against the commit's file list.
   - Its log: `/var/log/ht-cluster-root.log`.
 - **On a Windows PC:** the same service (`node/winsys.py` gives it Windows' own readings), run by its
-  launcher from `%LOCALAPPDATA%\Cluster\versions\<commit>` (`current.txt` names the one in use).
+  launcher from `%USERPROFILE%\Cluster\versions\<commit>` (`current.txt` names the one in use).
   The root helper's Windows part runs as you and does only the service's own update and the page.
 - **The app** (`electron/cluster.js`): finds the Pis among the Linux and Windows computers on this
   computer's Tailscale network (this one too), and asks each one's service.
@@ -465,8 +567,26 @@ pieces (and a magnet link's file list first), a torrent the home's Transmission 
 pieces it's missing, the home's own share of each split (none while it records), the computers
 ticked, shares on low storage, a slow computer helped (by pieces and by files), a split stopped
 partway (copied, then the home's Transmission goes on), keeping on seeding then handing over,
-pausing (with copying going on, or not), recording, removing, and what's refused. Its stand-in Transmissions and pieces.py "download" from
+pausing (with copying going on, or not), recording, removing, and what's refused; downloads on
+other computers within the home Transmission's presets as one shared total, **Ask for more peers**
+for them, a download on one other computer split, and copying's turns and warm-up. Its stand-in Transmissions and pieces.py "download" from
 a folder at a steady pace.
+
+```bash
+python3 cluster/test_phones.py
+```
+
+This checks phones as members, with pi, an Android phone and an iPhone simulated: each phone's key,
+pi passing requests on to it, the modules a phone runs, a conversion and a Python script run on a
+phone, and the FTP link to pi's shared folders (with pyftpdlib: `HT_TEST_PYFTPDLIB`, else it's
+skipped).
+
+```bash
+python3 cluster/test_unstick.py
+```
+
+This checks the stuck Transmission's restart, with Transmission's answers, the internet and the
+clock stood in for.
 
 ```bash
 npm run check:cluster
