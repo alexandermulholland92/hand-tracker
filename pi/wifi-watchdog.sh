@@ -47,6 +47,13 @@
 # minutes in a day, and many shorter ones, which ended by themselves within the minute). Not while Hand Tracker records or saves a take or packages are being
 # installed (it waits for those). When that doesn't help (the router's own internet out), the network is
 # joined again 10 minutes later, then half an hour later, then every hour, until the internet gets through.
+#
+# A travel router (pi/hotspot-setup.sh --travel: a USB Wi-Fi adapter the way out, wlan0 the hotspot beside
+# it): while the hotspot's keeper has the adapter as the way out, all of the above looks after the adapter
+# instead of wlan0, but for two things: the adapter off a network is the keeper's to see to (it falls back
+# to wlan0 after 3 minutes, and takes the adapter off its USB port and puts it back after 10), and in place
+# of its driver being reloaded, the adapter is taken off its USB port and put back (on a network whose
+# router and everything else on it stay silent). The Pi isn't restarted for it.
 # Everything it does goes to the journal:
 #     journalctl -t hand-tracker-wifi-watchdog
 #     hand-tracker-wifi-watchdog status        (what it has seen)
@@ -104,8 +111,11 @@ cat > "$CHECK" <<'PY'
 # network is joined again after NO_NET seconds (no_way_out; looked at every QUICK seconds).
 import collections, fcntl, json, os, re, socket, subprocess, sys, syslog, time, urllib.request
 
-IF = "wlan0"
+IF = "wlan0"       # the Wi-Fi it looks after: wlan0, or a travel router's USB Wi-Fi adapter while that's the way out (uplink())
+USB = None         # ... that adapter's USB device in /sys (its port: taken off and put back in place of a driver reload)
+DRIVER = "brcmfmac"
 HOTSPOT = "Hand Tracker hotspot"   # (hotspot-setup.sh's connection)
+UPLINK = "/run/hand-tracker-hotspot.travel"   # (hotspot-setup.sh's keeper: the adapter, its USB device, its driver)
 RUN = os.environ.get("WIFI_WATCHDOG_RUN", "/run/hand-tracker-wifi-watchdog")       # this start's looks
 KEEP = os.environ.get("WIFI_WATCHDOG_KEEP", "/var/lib/hand-tracker-wifi-watchdog")  # its restarts
 BAD = 3            # looks in a row off a network ...
@@ -116,6 +126,9 @@ GAP = 3600         # at most one restart an hour ...
 A_DAY = 3          # ... and three a day
 TROUBLE = re.compile(r"PSM's watchdog has fired|escan_timeout|[Ss]canning suppressed|firmware trap|"
                      r"[Ff]irmware has halted|bus is down|\(-110\)|status -110")
+# ... and a USB Wi-Fi adapter's (its driver's or its USB port's lines: USB errors, its firmware stuck)
+USB_TROUBLE = re.compile(r"failed with -\d+|error -\d+|status -\d+|\(-\d+\)|USB disconnect|reset [\w-]+ USB device|"
+                         r"firmware failed|failed to (?:download|send h2c|leave lps|poll)|timed out to flush")
 # A clip Hand Tracker is recording, its file open while it's written (electron/main.js's CLIP_PART)
 CLIP = re.compile(r"/\.recording-[\w-]{1,40}\.(mp4|webm)\.part$")
 # The IPv6 fallback: IPv6 switched on in a saved network while its router passes nothing over IPv4
@@ -163,6 +176,21 @@ def clip_open(proc="/proc"):
             if CLIP.search(target):
                 return os.path.basename(target)
     return ""
+
+
+def uplink(path=UPLINK):
+    """The Wi-Fi the Pi gets out through: (name, its USB device, its driver). A travel router's adapter while
+    the hotspot's keeper has it as the way out (its file, written while the adapter was there: the adapter
+    looked after even when it's gone off USB for a moment), else wlan0 (None, brcmfmac)."""
+    try:
+        with open(path) as f:
+            lines = [l.strip() for l in f.read().splitlines()] + ["", "", ""]
+    except OSError:
+        return "wlan0", None, "brcmfmac"
+    name, usb, driver = lines[:3]
+    if not re.fullmatch(r"wl[\w.-]{1,13}", name) or name == "wlan0":
+        return "wlan0", None, "brcmfmac"
+    return name, (usb if usb.startswith("/sys/") else None), (driver if re.fullmatch(r"[\w-]{1,40}", driver) else "")
 
 
 class Pi:
@@ -364,16 +392,22 @@ class Pi:
         return None
 
     def kernel(self, cursor):
-        """The driver's lines in the kernel's log since cursor (the last look), and the new cursor."""
+        """The driver's lines in the kernel's log since cursor (the last look), and the new cursor: brcmfmac's for
+        wlan0; for a travel router's adapter, its driver's, its USB port's and its own."""
         base = ["journalctl", "-k", "-q", "--no-pager", "-o", "cat", "--show-cursor"]
         out = run(base + (["--after-cursor", cursor] if cursor else ["--since", "-2min"]), 30) or ""
         if not cursor and "-- cursor: " not in out:
             out = "\n".join(l for l in (run(base + ["-n", "1"], 30) or "").splitlines() if l.startswith("-- cursor: "))
+        if USB:
+            port = os.path.basename(USB)
+            tags = [t for t in (DRIVER and DRIVER + " ", "usb %s:" % port, IF + ":") if t]
+        else:
+            tags = ["brcmf"]
         lines, new = [], cursor
         for line in out.splitlines():
             if line.startswith("-- cursor: "):
                 new = line[len("-- cursor: "):].strip()
-            elif "brcmf" in line:
+            elif any(t in line for t in tags):
                 lines.append(line.strip())
         return lines, new
 
@@ -422,8 +456,26 @@ class Pi:
         return None
 
     def reload(self):
-        """The chip's driver taken out and put back (its firmware loaded afresh): (done, how it went)."""
+        """The chip's driver taken out and put back (its firmware loaded afresh): (done, how it went). A travel
+        router's adapter: taken off its USB port and put back instead (as if plugged in again)."""
         t0 = time.time()
+        if USB:
+            auth = os.path.join(USB, "authorized")
+            if not os.path.exists(auth):
+                return False, "the adapter isn't on its USB port (%s) any more" % os.path.basename(USB)
+            try:
+                for v in ("0", "1"):
+                    with open(auth, "w") as f:
+                        f.write(v)
+                    if v == "0":
+                        time.sleep(2)
+            except OSError as e:
+                return False, "its USB port wouldn't (%s)" % e
+            for _ in range(30):
+                if self.exists():
+                    return True, "%s back after %d s (taken off its USB port and put back)" % (IF, time.time() - t0)
+                time.sleep(1)
+            return False, IF + " didn't come back after it was taken off its USB port and put back"
         with open("/proc/modules") as f:
             mods = [l.split()[0] for l in f]
         out = [m for m in mods if m.startswith("brcmfmac_")] + [m for m in mods if m == "brcmfmac"]
@@ -543,9 +595,9 @@ class Fake(Pi):
         return self.w.get("other")
 
     def reload(self):
-        self.w.setdefault("did", []).append("reload")
+        self.w.setdefault("did", []).append("replug" if USB else "reload")
         self._keep()
-        ok, how = self.w.get("reload", [True, "wlan0 back after 3 s"])
+        ok, how = self.w.get("reload", [True, "%s back after 3 s" % IF])
         return ok, how
 
     def restart(self):
@@ -598,6 +650,8 @@ def restarts(pi):
 
 def blocked(pi):
     """Why the Pi can't be restarted now ("" when it can)."""
+    if USB:
+        return "its way out is a USB Wi-Fi adapter (%s), which the hotspot's keeper falls back from to wlan0" % IF
     other = pi.other_way_out()
     if other:
         return "it has another way out (%s), so its Wi-Fi isn't worth a restart" % other
@@ -642,7 +696,8 @@ def restart_or_wait(pi, s):
     if s.get("waiting") != why:
         s["waiting"] = why
         pi.say("The Wi-Fi chip is still in trouble, but the Pi isn't restarted now: %s. Meanwhile its driver is reloaded again every half hour.%s"
-               % (why, "" if "another way out" in why or "restarted for this" in why else " The Pi is restarted once that's over."))
+               % (why, "" if "another way out" in why or "restarted for this" in why or "USB Wi-Fi adapter" in why
+                     else " The Pi is restarted once that's over."))
     if s["sinceReload"] >= AFTER + AGAIN:
         pi.say("Reloading the Wi-Fi driver again (the Pi isn't restarted: %s)." % why)
         reload(pi, s)
@@ -867,7 +922,7 @@ def look(pi, s):
     s["full"] = pi.now()
     s["looks"] = s.get("looks", 0) + 1
     lines, s["cursor"] = pi.kernel(s.get("cursor"))
-    trouble = [l for l in lines if TROUBLE.search(l)]
+    trouble = [l for l in lines if (USB_TROUBLE if USB else TROUBLE).search(l)]
     here = pi.exists()
     if here:
         s["seen"] = True
@@ -926,7 +981,8 @@ def look(pi, s):
     if s.get("reloaded") is None:
         s["troubled"] = (s.get("troubled", []) + [len(trouble)])[-BAD:]
         s["silent"] = (s.get("silent", []) + [1 if silent else 0])[-BAD:]
-        if s["bad"] >= BAD and sum(1 for n in s["troubled"] if n) >= TROUBLED:
+        if s["bad"] >= BAD and sum(1 for n in s["troubled"] if n) >= TROUBLED and not (USB and not name):
+            # (a travel router's adapter off a network: the hotspot's keeper's to see to, not this)
             pi.say("Off the network for %s (%s), the Wi-Fi chip in trouble (%d of its driver's lines, the last \"%s\"): reloading its driver."
                    % (minutes(s["bad"]), why or "nothing received", sum(s["troubled"]), s.get("lastTrouble")))
             reload(pi, s)
@@ -971,6 +1027,7 @@ def reload_now(pi, s):
 
 def status(pi, s):
     last = s.get("last") or {}
+    print("Looking after: %s" % (IF + (" (a travel router's USB Wi-Fi adapter, %s)" % (DRIVER or "?") if USB else "")))
     print("Looks this start: %d%s" % (s.get("looks", 0), ", the last at " + time.strftime("%H:%M:%S", time.localtime(last["at"])) if last else ""))
     if last:
         print("Then: " + ("on " + last["on"] if last.get("on") else "off a network (%s)" % last.get("why")))
@@ -992,8 +1049,13 @@ def status(pi, s):
 
 
 def main():
+    global IF, USB, DRIVER
     what = sys.argv[1] if len(sys.argv) > 1 else "look"
     pi = Fake(os.environ["WIFI_WATCHDOG_FAKE"]) if os.environ.get("WIFI_WATCHDOG_FAKE") else Pi()
+    if isinstance(pi, Fake):
+        IF, USB, DRIVER = pi.w.get("uplink", "wlan0"), pi.w.get("usb"), pi.w.get("driver", "brcmfmac")
+    else:
+        IF, USB, DRIVER = uplink()
     if what == "status":
         status(pi, load())
         return 0
@@ -1007,6 +1069,13 @@ def main():
         except BlockingIOError:
             return 0   # (a reload is going on: the next look)
         s = load()
+        if s.get("if", "wlan0") != IF:
+            for k in ("bad", "troubled", "silent", "reloaded", "sinceReload", "afterTrouble", "waiting", "noNet",
+                      "routerOnly", "v4out", "v6own", "seen", "rx", "reloadFailed"):
+                s.pop(k, None)
+            pi.say("Looking after %s now (%s)." % (IF, "a travel router's USB Wi-Fi adapter, the way out" if USB
+                                                   else "the hotspot's keeper has no adapter as the way out"))
+            s["if"] = IF
         if s.get("restarting"):
             if pi.now() - s["restarting"] < 900:
                 return 0   # (the Pi is being restarted)

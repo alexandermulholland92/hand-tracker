@@ -1637,6 +1637,18 @@ function checkWifiJoin() {
       out.newOpen[0] === "connection add type wifi ifname wlan0 con-name Open ssid Open" && !out.newOpen[0].includes("wifi-sec") &&
       !all.some((a) => a.includes("device wifi connect")),
     JSON.stringify(out));
+  // A travel router (pi/hotspot-setup.sh --travel; the user, 2026-12-21: "1 and 2"): networks joined on its USB Wi-Fi
+  // adapter, with the adapter's own copy of a saved one (kept to "wlx*") as it is, not tied to the adapter's name.
+  const { fitsDevice } = require("../electron/wifi.js");
+  const travel = {
+    copy: flat({ ssid: "Home", password: "", dev: "wlx001122334455", savedName: "Home (adapter)", fits: true }),
+    fits: [fitsDevice("", "wlx*", "wlx001122334455"), fitsDevice("", "wlx*", "wlan0"), fitsDevice("wlan0", "", "wlan0"),
+      fitsDevice("wlan0", "", "wlx001122334455"), fitsDevice("", "", "wlx001122334455"), fitsDevice("", "wlan?,wlx*", "wlan1")],
+  };
+  check("...on a travel router, on its USB Wi-Fi adapter: the adapter's own copy of a saved network brought up as it is (wlan0's left alone)",
+    travel.copy.join("|") === "--wait 30 connection up id Home (adapter) ifname wlx001122334455" &&
+      travel.fits.join(",") === "true,false,true,false,true,true",
+    JSON.stringify(travel));
 }
 
 // Sentry mode, from remote recording's page as a phone shows it: hidden until its title is

@@ -13,7 +13,8 @@
 #  - No IPv6 on wlan0: with it, a Pi on some networks gets a Tailscale tunnel that only works
 #    one way ("tailscale ping" answers, but SSH and web pages time out). Tailscale then uses
 #    IPv4, which works. It's off in the saved Wi-Fi networks themselves (what each had is kept,
-#    and --remove gives it back). The Pi's hotspot and Ethernet keep their IPv6. So does a network
+#    and --remove gives it back), on a travel router's USB Wi-Fi adapter too (wlan1 or wlx...:
+#    pi/hotspot-setup.sh --travel). The Pi's hotspot and Ethernet keep their IPv6. So does a network
 #    the Wi-Fi recovery (pi/wifi-watchdog.sh) switches IPv6 on for while its router passes nothing
 #    over IPv4 (the router at home hangs that way: pi, 2026-12-01), until it switches it off again.
 set -euo pipefail
@@ -116,7 +117,8 @@ systemctl restart hand-tracker-network.service
 # first joined.
 cat > "$DISPATCH" <<'EOF'
 #!/bin/sh
-# Hand Tracker (pi/network-tuning.sh): no IPv6 on wlan0, in the saved Wi-Fi network it joins.
+# Hand Tracker (pi/network-tuning.sh): no IPv6 on wlan0, in the saved Wi-Fi network it joins (and on a
+# travel router's USB Wi-Fi adapter beside it: wlan1, wlx..., the same).
 #   91-hand-tracker-wlan0-ipv6 wlan0 saved UUID   that saved network without IPv6 (network-tuning.sh)
 # Except the network FALLBACK names: the Wi-Fi recovery (pi/wifi-watchdog.sh) switched IPv6 on for it
 # while its router passes nothing over IPv4, and switches it off again itself.
@@ -132,25 +134,32 @@ no_ipv6() {
   grep -q "^$1 " "$SAVED" 2>/dev/null || echo "$1 $was" >> "$SAVED"
   nmcli connection modify "$1" ipv6.method disabled
 }
-[ "$1" = wlan0 ] || exit 0
+case "$1" in wlan[0-9]*|wlx*) ;; *) exit 0 ;; esac
+SYS=/proc/sys/net/ipv6/conf/$1/disable_ipv6
 case "$2" in
-  pre-up) fallback "$CONNECTION_UUID" || echo 1 > /proc/sys/net/ipv6/conf/wlan0/disable_ipv6 ;;
+  pre-up) fallback "$CONNECTION_UUID" || { [ ! -e "$SYS" ] || echo 1 > "$SYS"; } ;;
   up) if no_ipv6 "$CONNECTION_UUID"; then
-        nmcli device reapply wlan0 >/dev/null 2>&1 || echo 1 > /proc/sys/net/ipv6/conf/wlan0/disable_ipv6
+        nmcli device reapply "$1" >/dev/null 2>&1 || { [ ! -e "$SYS" ] || echo 1 > "$SYS"; }
       fi ;;
   saved) no_ipv6 "$3" || true ;;
 esac
 EOF
 chmod 755 "$DISPATCH"
-# The Wi-Fi networks saved now (the hotspot has none already), then wlan0 as it's running.
+# The Wi-Fi networks saved now (the hotspot has none already), then the Wi-Fi as it's running: wlan0,
+# and a travel router's USB Wi-Fi adapter beside it (pi/hotspot-setup.sh --travel); not the hotspot.
 nmcli -t -f UUID,TYPE connection show | sed -n 's/:802-11-wireless$//p' | while read -r uuid; do
   "$DISPATCH" wlan0 saved "$uuid" >/dev/null
 done
-if [ "$(nmcli -g GENERAL.STATE device show wlan0 2>/dev/null | cut -d' ' -f1)" = 100 ]; then
-  nmcli device reapply wlan0 >/dev/null 2>&1 || echo 1 > /proc/sys/net/ipv6/conf/wlan0/disable_ipv6
-elif [ -e /proc/sys/net/ipv6/conf/wlan0/disable_ipv6 ]; then
-  echo 1 > /proc/sys/net/ipv6/conf/wlan0/disable_ipv6
-fi
+for dev in $(nmcli -t -f DEVICE,TYPE device | sed -n 's/:wifi$//p'); do
+  case "$dev" in wlan[0-9]*|wlx*) ;; *) continue ;; esac
+  [ "$(nmcli -g GENERAL.CONNECTION device show "$dev" 2>/dev/null)" != "Hand Tracker hotspot" ] || continue
+  sys=/proc/sys/net/ipv6/conf/$dev/disable_ipv6
+  if [ "$(nmcli -g GENERAL.STATE device show "$dev" 2>/dev/null | cut -d' ' -f1)" = 100 ]; then
+    nmcli device reapply "$dev" >/dev/null 2>&1 || { [ ! -e "$sys" ] || echo 1 > "$sys"; }
+  elif [ -e "$sys" ]; then
+    echo 1 > "$sys"
+  fi
+done
 
 echo
 echo "Network tuning is on: TCP $(cat /proc/sys/net/ipv4/tcp_congestion_control), Tailscale's port $PORT marked urgent, IPv6 on wlan0 $( [ "$(cat /proc/sys/net/ipv6/conf/wlan0/disable_ipv6 2>/dev/null)" = 1 ] && echo off || echo "not found (no wlan0)")."

@@ -94,16 +94,32 @@ def parse_meminfo(text):
     return {"total": out["MemTotal"], "available": out.get("MemAvailable", 0)}
 
 
-def parse_wireless(text):
-    """/proc/net/wireless -> {"iface", "dbm"} for the first Wi-Fi adapter."""
+def parse_wireless(text, prefer=None):
+    """/proc/net/wireless -> {"iface", "dbm"} for the Wi-Fi adapter the device gets out through (prefer: its default
+    route's, a travel router's USB adapter beside wlan0's own network, say), else the first."""
+    found = []
     for line in (text or "").splitlines()[2:]:
-        m = re.match(r"\s*(\w+):\s+\S+\s+([-\d.]+)\.?\s+([-\d.]+)\.?", line)
+        m = re.match(r"\s*([\w.-]+):\s+\S+\s+([-\d.]+)\.?\s+([-\d.]+)\.?", line)
         if m:
             dbm = float(m.group(3))
             if dbm > 0:  # (some drivers give it unsigned)
                 dbm -= 256
-            return {"iface": m.group(1), "dbm": int(round(dbm))}
-    return None
+            found.append({"iface": m.group(1), "dbm": int(round(dbm))})
+    return next((w for w in found if w["iface"] == prefer), found[0] if found else None)
+
+
+def default_iface(text):
+    """/proc/net/route -> the interface of the default route with the lowest metric (the way out), or None."""
+    best = None
+    for line in (text or "").splitlines()[1:]:
+        p = line.split()
+        try:
+            if len(p) >= 8 and p[1] == "00000000" and p[7] == "00000000" and int(p[3], 16) & 1:
+                if best is None or int(p[6]) < best[0]:
+                    best = (int(p[6]), p[0])
+        except ValueError:
+            continue
+    return best[1] if best else None
 
 
 def parse_nmcli_wifi(text):
@@ -264,10 +280,11 @@ def readings(node):
     r["memory"] = parse_meminfo(_read("/proc/meminfo"))
     t = _read("/sys/class/thermal/thermal_zone0/temp")
     r["tempC"] = round(int(t) / 1000.0) if t and t.strip().isdigit() else None
-    wifi = parse_wireless(_read("/proc/net/wireless"))
+    wifi = parse_wireless(_read("/proc/net/wireless"), default_iface(_read("/proc/net/route")))
     if time.time() - _slow["at"] > 30:
         _slow["at"] = time.time()
-        code, out, _ = node.run(["nmcli", "-t", "-f", "ACTIVE,SSID,FREQ", "dev", "wifi", "list", "--rescan", "no"], 8)
+        code, out, _ = node.run(["nmcli", "-t", "-f", "ACTIVE,SSID,FREQ", "dev", "wifi", "list", "--rescan", "no"]
+                                + (["ifname", wifi["iface"]] if wifi else []), 8)
         _slow["wifi"] = parse_nmcli_wifi(out) if code == 0 else None
         drives = []
         for mount in parse_mounts(_read("/proc/mounts")):

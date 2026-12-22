@@ -747,7 +747,8 @@ def transmission_start(where, *names):
 
 def transmission_cap(down, up):
     """Transmission's own limits (kB/s, "none" for no limit), kept by Linux on the Wi-Fi for its group's
-    connections, as pi/download-cap.sh does on pi: this Transmission goes over its own limits."""
+    connections, as pi/download-cap.sh does on pi: this Transmission goes over its own limits. (Any Wi-Fi: a
+    travel router's USB adapter, pi/hotspot-setup.sh --travel, as well as wlan0.)"""
     def rate(v):
         if v == "none":
             return None
@@ -764,10 +765,10 @@ def transmission_cap(down, up):
              "  chain out {", "    type filter hook output priority mangle; policy accept;",
              "    meta skgid %s ct mark set ct mark or 0x02000000" % gid]
     if u is not None:
-        rules.append('    oifname "wlan0" ct mark and 0x02000000 == 0x02000000 %s' % over(u))
+        rules.append('    oifname "wl*" ct mark and 0x02000000 == 0x02000000 %s' % over(u))
     rules += ["  }", "  chain in {", "    type filter hook prerouting priority mangle; policy accept;"]
     if d is not None:
-        rules.append('    iifname "wlan0" ct mark and 0x02000000 == 0x02000000 %s' % over(d))
+        rules.append('    iifname "wl*" ct mark and 0x02000000 == 0x02000000 %s' % over(d))
     rules += ["  }", "}"]
     p = subprocess.run(["nft", "-f", "-"], input="\n".join(rules) + "\n", text=True, capture_output=True, timeout=60)
     if p.returncode != 0:
@@ -1073,6 +1074,35 @@ def wifi_test():
     return {"in": 20}
 
 
+def wifi_band(band):
+    """The device's own network's band (pi/hotspot-setup.sh's hotspot; modules/wifi.py's switch): "a", 5 GHz on channel
+    36, or "bg", 2.4 GHz on channel 6, in its saved settings. While it's on, it's taken up again on the new band (its
+    phones and computers join it again by themselves); one that doesn't start there is put back on the old band."""
+    con = "Hand Tracker hotspot"
+    if band not in ("a", "bg"):
+        raise Failed("Not a band: %s (a: 5 GHz, bg: 2.4 GHz)." % band)
+    code, out, err = run(["nmcli", "-g", "802-11-wireless.band,802-11-wireless.channel", "connection", "show", con], 20)
+    if code != 0:
+        raise Failed("This device has no network of its own (pi/hotspot-setup.sh sets one up).")
+    was = (out.splitlines() + ["", ""])[:2]
+    old_band, old_ch = (was[0].strip() or "bg"), (was[1].strip() or "6")
+    channel = "36" if band == "a" else "6"
+    code, out, err = run(["nmcli", "connection", "modify", con, "802-11-wireless.band", band, "802-11-wireless.channel", channel], 30)
+    if code != 0:
+        raise Failed("nmcli: %s" % last_lines(err or out, 1))
+    code, out, _ = run(["nmcli", "-t", "-f", "NAME", "connection", "show", "--active"], 20)
+    if con not in out.splitlines():
+        return {"band": band, "channel": int(channel), "on": False}
+    code, out, err = run(["nmcli", "--wait", "30", "connection", "up", con], 60)
+    if code == 0:
+        return {"band": band, "channel": int(channel), "on": True}
+    why = last_lines(err or out, 1)
+    run(["nmcli", "connection", "modify", con, "802-11-wireless.band", old_band, "802-11-wireless.channel", old_ch], 30)
+    run(["nmcli", "--wait", "30", "connection", "up", con], 60)
+    raise Failed("it didn't start on %s (%s): back on %s" % ("5 GHz" if band == "a" else "2.4 GHz", why,
+                                                             "5 GHz" if old_band == "a" else "2.4 GHz"))
+
+
 # name: (what it does, how many words after it: 0, or None for "as many as it checks itself", which lock).
 # (Transmission's jobs have a lock of their own: they don't wait behind a long system update.)
 JOBS = {"install-hand-tracker": (install_hand_tracker, 0, "updates"), "install-app": (install_app, 1, "updates"),
@@ -1088,6 +1118,7 @@ JOBS = {"install-hand-tracker": (install_hand_tracker, 0, "updates"), "install-a
         "own-transmission-start": (own_transmission_start, 0, "own-transmission"), "own-transmission-stop": (own_transmission_stop, 0, "own-transmission"),
         "install-libtorrent": (install_libtorrent, 0, "updates"), "install-pyftpdlib": (install_pyftpdlib, 0, "updates"),
         "fix-install": (fix_install, 1, "updates"), "fix-remove": (fix_remove, 1, "updates"), "wifi-test": (wifi_test, 0, None),
+        "wifi-band": (wifi_band, 1, "wifi"),
         "cluster-password": (cluster_password, 0, None), "run-as-root": (run_as_root, 0, None)}
 
 

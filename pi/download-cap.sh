@@ -74,7 +74,8 @@ fi
 cat > "$FOLLOW" <<'EOF'
 #!/usr/bin/env python3
 # (pi/download-cap.sh) Each Transmission's download and upload limits as they are now, kept as caps on
-# what comes in for it and goes out from it over wlan0 (nftables): asked every 5 seconds, the rules
+# what comes in for it and goes out from it over the Wi-Fi (nftables; wlan0, or a travel router's USB
+# adapter: pi/hotspot-setup.sh --travel): asked every 5 seconds, the rules
 # written again when a limit changes.
 import base64, json, os, pwd, subprocess, sys, time, urllib.error, urllib.request
 
@@ -146,9 +147,9 @@ def rules(caps):
     for (how, mark), (down, up) in caps.items():
         owners.append("    %s ct mark set ct mark or %s" % (how, mark))
         if up is not None:  # (after its mark is set: what it sends, its answers to what it downloads too)
-            owners.append('    oifname "wlan0" ct mark and %s == %s %s' % (mark, mark, over(up * 1000)))
+            owners.append('    oifname "wl*" ct mark and %s == %s %s' % (mark, mark, over(up * 1000)))
         if down is not None:
-            drops.append('    iifname "wlan0" ct mark and %s == %s %s' % (mark, mark, over(down * 1000)))
+            drops.append('    iifname "wl*" ct mark and %s == %s %s' % (mark, mark, over(down * 1000)))
     return ("table %s\ndelete table %s\ntable %s {\n  chain out {\n    type filter hook output priority mangle; policy accept;\n%s\n  }\n"
             "  chain in {\n    type filter hook prerouting priority mangle; policy accept;\n%s\n  }\n}\n") % (TABLE, TABLE, TABLE, "\n".join(owners), "\n".join(drops))
 

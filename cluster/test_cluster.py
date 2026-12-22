@@ -717,7 +717,7 @@ def main():
         check("A change that isn't JSON is refused", code in (400, 415), code)
         code, d = ask(port)
         names = [m["name"] for m in d.get("modules", [])]
-        check("It describes itself with its modules in order", code == 200 and names[:3] == ["health", "rig", "updates"], names)
+        check("It describes itself with its modules in order", code == 200 and names[:4] == ["health", "wifi", "rig", "updates"], names)
 
         # Switches and settings
         ask(port, "POST", "/api/settings", {"module": "health", "on": False})
@@ -829,6 +829,13 @@ def main():
     helper = importlib.util.module_from_spec(spec)
     os.environ.update(HT_CLUSTER_GITHUB_API=gh, HT_CLUSTER_GITHUB_RAW=gh + "/raw", HT_CLUSTER_GITHUB_GIT=gh, HT_CLUSTER_ROOT_DIR=os.path.join(tmp, "root"))
     loader.exec_module(helper)
+    try:
+        helper.wifi_band("ac")
+        refused = False
+    except helper.Failed:
+        refused = True
+    check("The root helper's wifi-band takes one word, a band it knows (a or bg), and refuses another",
+          helper.JOBS["wifi-band"][1] == 1 and refused, helper.JOBS.get("wifi-band"))
     dest = os.path.join(tmp, "x.deb")
     helper.download(gh + "/dl/hand-tracker_1.1.0_arm64.deb", dest, len(DEB), hashlib.sha256(DEB).hexdigest())
     check("A download that matches GitHub's size and SHA-256 is kept", os.path.exists(dest))
@@ -1023,6 +1030,9 @@ def main():
     check_health_units()
     check_update_trial_units()
     check_ftp_share_units()
+    check_wifi_units()
+    check_wifi_watchdog_units()
+    check_hotspot_keeper_units()
     shutil.rmtree(tmp, ignore_errors=True)
     print("%d/%d checks passed." % (sum(results), len(results)))
     return 0 if all(results) else 1
@@ -1352,6 +1362,304 @@ def check_health_units():
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+
+def check_wifi_units():
+    """wifi.py on its own (the user, 2026-12-21, of pi as a travel router: its own network's band "a choice between both",
+    "In the Cluster app"): what it shows, the switch starting as the hotspot has it, a change made there moving the hotspot
+    (the root helper's wifi-band), one made by something else taken as it is, and a move that failed put back. With a
+    stand-in node and readings (HT_CLUSTER_SIM_WIFI). Health's reading of the Wi-Fi the device gets out through too."""
+    spec = importlib.util.spec_from_file_location("wifi_unit", os.path.join(NODE, "modules", "wifi.py"))
+    W = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(W)
+
+    class Mem(dict):
+        def save(self):
+            pass
+
+    class Node:
+        simulate = True
+
+        def __init__(self):
+            self.mem, self.events, self.jobs, self.settings, self.answer = Mem(), [], [], {}, {"ok": True}
+
+        def memory(self, name):
+            return self.mem
+
+        def setting(self, module, key):
+            return self.settings.get(key, "bg")
+
+        def change(self, body):
+            self.settings[body["key"]] = body["value"]
+
+        def event(self, module, text, bad=False):
+            self.events.append((text, bad))
+
+        def root(self, action, *words, timeout=0):
+            self.jobs.append(" ".join((action,) + words))
+            if self.answer.get("ok"):
+                world["own"]["band"], world["own"]["channel"] = words[0], W.CHANNEL[words[0]]
+            return self.answer
+
+    sim = os.path.join(tempfile.mkdtemp(prefix="ht-wifi-"), "wifi.json")
+    world = {"travel": True, "own": {"ssid": "HandTracker-Pi", "band": "a", "channel": 36, "on": True, "devices": 2},
+             "uplink": {"iface": "wlx001122334455", "ssid": "Home", "mhz": 5785, "dbm": -61, "adapter": True}}
+
+    def put():
+        with open(sim, "w") as f:
+            json.dump(world, f)
+
+    saved = os.environ.get("HT_CLUSTER_SIM_WIFI")
+    os.environ["HT_CLUSTER_SIM_WIFI"] = sim
+    try:
+        n = Node()
+        put()
+        W.tick(n)
+        st = W.status(n)
+        check("Wi-Fi: a travel router shows the house's network on the adapter and its own network beside it",
+              st["summary"] == "On Home on the USB adapter (5 GHz, -61 dBm) · Own network HandTracker-Pi: on, 2 devices on it (5 GHz, channel 36)"
+              and not st.get("warnings"), st)
+        check("...its band switch starts as the hotspot has it (5 GHz), nothing changed", n.settings.get("band") == "a" and not n.jobs, (n.settings, n.jobs))
+        n.settings["band"] = "bg"   # (the switch, in the app)
+        put()
+        W.tick(n)
+        check("...a change in the app moves its own network (the root helper's wifi-band bg)", n.jobs == ["wifi-band bg"]
+              and any("HandTracker-Pi is on 2.4 GHz, channel 6 now" in t for t, _ in n.events), (n.jobs, n.events))
+        put()
+        W.tick(n)
+        check("...and only once", n.jobs == ["wifi-band bg"], n.jobs)
+        world["own"].update(band="a", channel=36)   # (moved by something else: hotspot-setup.sh --travel, say)
+        put()
+        W.tick(n)
+        check("...one moved by something else is taken as it is (the switch follows, nothing moved back)",
+              n.settings["band"] == "a" and n.jobs == ["wifi-band bg"], (n.settings, n.jobs))
+        n.answer = {"ok": False, "error": "it didn't start on 2.4 GHz (no channel): back on 5 GHz"}
+        n.settings["band"] = "bg"
+        W.tick(n)
+        check("...a move that failed: said, and the switch back as the hotspot is", n.settings["band"] == "a" and n.jobs[-1] == "wifi-band bg"
+              and any(bad and "couldn't move to 2.4 GHz" in t for t, bad in n.events), (n.settings, n.events))
+        world["uplink"] = None
+        put()
+        W.tick(n)
+        st = W.status(n)
+        check("...the adapter off a network: said, as a warning", st["summary"].startswith("On no network · Own network")
+              and "isn't on a network" in " ".join(st.get("warnings", [])), st)
+        world.update(travel=False, own={"ssid": "HandTracker-pie", "band": "bg", "channel": 6, "on": False, "devices": None},
+                     uplink={"iface": "wlan0", "ssid": "Home", "mhz": 2437, "dbm": -50, "adapter": False})
+        n2 = Node()
+        put()
+        W.tick(n2)
+        st = W.status(n2)
+        check("...a Pi without an adapter: its Wi-Fi's network, its own network off, kept on 2.4 GHz",
+              st["summary"] == "On Home (2.4 GHz, -50 dBm) · Own network HandTracker-pie: off (2.4 GHz, channel 6)"
+              and n2.settings.get("band", "bg") == "bg" and not n2.jobs, (st, n2.settings, n2.jobs))
+        world.update(own=None)
+        put()
+        W.tick(n2)
+        check("...and one without a hotspot says so", "no network of its own" in W.status(n2)["summary"] and not n2.jobs, W.status(n2))
+    finally:
+        if saved is None:
+            os.environ.pop("HT_CLUSTER_SIM_WIFI", None)
+        else:
+            os.environ["HT_CLUSTER_SIM_WIFI"] = saved
+    link = "Connected to 02:00:00:00:00:01 (on wlan1)\n\tSSID: Home\n\tfreq: 5785.0\n\tRX: 1 bytes\n\tsignal: -70 dBm\n"
+    check("...iw's link read", W.parse_link(link) == {"ssid": "Home", "mhz": 5785, "dbm": -70} and W.parse_link("Not connected.") is None,
+          W.parse_link(link))
+    check("...nmcli's named fields read (a setting the connection hasn't left out)",
+          W.parse_fields("802-11-wireless.ssid:HandTracker-Pi\n802-11-wireless.band:bg\n") == {"802-11-wireless.ssid": "HandTracker-Pi", "802-11-wireless.band": "bg"})
+    spec = importlib.util.spec_from_file_location("health_wifi_unit", os.path.join(NODE, "modules", "health.py"))
+    H = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(H)
+    wireless = ("Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE\n"
+                " face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22\n"
+                " wlan0: 0000    0.    0.  -256        0      0      0      0      0        0\n"
+                " wlx001122334455: 0000   40.  -70.  -256        0      0      0     20   1201        0\n")
+    route = ("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+             "wlan0\t00002A0A\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\n"
+             "wlx001122334455\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n")
+    check("Health: the Wi-Fi the device gets out through (a travel router's adapter, not its own network's wlan0)",
+          H.parse_wireless(wireless, H.default_iface(route)) == {"iface": "wlx001122334455", "dbm": -70}
+          and H.parse_wireless(wireless) == {"iface": "wlan0", "dbm": 0} and H.default_iface("Iface\n") is None,
+          (H.default_iface(route), H.parse_wireless(wireless, H.default_iface(route))))
+
+
+# The hotspot keeper's checks (bash): run by check_hotspot_keeper_units with its folder, where fns.sh holds the keeper's
+# parts below (age, replug, stuck_handshakes, moved_off, travel) as pi/hotspot-setup.sh writes them; what they call
+# (journalctl, nmcli, the adapter's USB port, ...) stood in for here.
+KEEPER_CHECKS = r"""#!/bin/bash
+D=$1
+ok() { if [ "$1" = "$2" ]; then echo "PASS  $3"; else echo "FAIL  $3 (got: $1 / wanted: $2)"; fi; }
+source "$D/fns.sh"
+A_SINCE=$D/a-since; A_LOOKED=$D/a-looked; UPLINK=$D/uplink; REPLUGGED=$D/replugged; OUT=$D/out; IF=wlan0; CON="Hand Tracker hotspot"
+now=$(date +%s)
+ago() { touch -d "@$(( now - $1 ))" "$2"; }
+FAILED='wlx0: WPA: 4-Way Handshake failed - pre-shared key may be incorrect'
+# --- the handshakes turned away (stuck_handshakes)
+journalctl() { case " $* " in *" -b "*) printf '%s\n' "$JB" ;; *) printf '%s\n' "$JS" ;; esac; }
+echo $(( now - 60 )) > "$A_SINCE"
+JB="wlx0: CTRL-EVENT-CONNECTED - Connection to aa:bb completed"
+JS=$(printf '%s\n' "$FAILED" "wlx0: CTRL-EVENT-DISCONNECTED bssid=aa:bb reason=2" "$FAILED" "wlan0: WPA: 4-Way Handshake failed - x")
+ok "$(stuck_handshakes wlx0)" 2 "The hotspot keeper counts a travel router's adapter's handshakes the router turned away since it went off a network (not wlan0's)"
+JB="wlan0: CTRL-EVENT-CONNECTED - Connection to aa:bb completed"
+ok "$(stuck_handshakes wlx0)" 0 "...none when it hasn't been on a network since the Pi started (a changed password, say)"
+# --- moved off by the router (moved_off): only that Wi-Fi's own failed move
+J40=""; JR=""
+journalctl() { case " $* " in *" -r "*) printf '%s\n' "$JR" ;; *) printf '%s\n' "$J40" ;; esac; }
+nmcli() { echo infrastructure; }
+GAVE_UP="<info>  [1.0] device (wlx0): state change: need-auth -> failed (reason 'no-secrets', managed-type: 'full')"
+J40=$(printf '%s\n' "wlan0: WPA: IE in 3/4 msg does not match with IE in Beacon/ProbeResp (src=aa:bb)" "$GAVE_UP")
+JR="<info>  [0.5] device (wlx0): Activation: starting connection 'Home' (b92f9414-625b-45ca-a176-6cd400ad68bb)"
+moved_off wlx0 >/dev/null; ok "$?" 1 "...the adapter turned away while wlan0's move failed: not taken for the adapter's move"
+J40=$(printf '%s\n' "wlx0: WPA: IE in 3/4 msg does not match with IE in Beacon/ProbeResp (src=aa:bb)" "$GAVE_UP")
+ok "$(moved_off wlx0)" b92f9414-625b-45ca-a176-6cd400ad68bb "...its own failed move: the network it was on, to join again at once"
+J40=$(printf '%s\n' "wlan0: WPA: IE in 3/4 msg does not match with IE in Beacon/ProbeResp (src=aa:bb)" "<info>  [1.0] device (wlan0): state change: config -> need-auth (reason 'supplicant-disconnect', managed-type: 'full')")
+moved_off >/dev/null; ok "$?" 2 "...wlan0's own, NetworkManager not given up on it yet: waited for"
+unset -f journalctl nmcli
+# --- taken off its USB port and put back (replug)
+mkdir -p "$D/usb/2-1.4/2-1.4-1.0"; echo 1 > "$D/usb/2-1.4/authorized"
+readlink() { echo "$D/usb/2-1.4/2-1.4-1.0"; }
+log() { echo "LOG $*" >> "$OUT"; }
+sleep() { :; }
+rm -f "$REPLUGGED" "$OUT"
+replug wlx0 0 300 "had its handshake with the router turned away again and again"; ok "$?" 0 "...an adapter taken off its USB port and put back when it hasn't been lately"
+ok "$(cat "$D/usb/2-1.4/authorized")" 1 "...its port on again after"
+ok "$(grep -c "had its handshake with the router turned away again and again: taken off its USB port and put back" "$OUT")" 1 "...said why"
+replug wlx0 0 300 "x"; ok "$?" 1 "...not again within five minutes"
+ago 360 "$REPLUGGED"; replug wlx0 0 300 "x"; ok "$?" 0 "...again after five"
+ago 360 "$REPLUGGED"; replug wlx0 12; ok "$?" 1 "...the one after ten minutes off still at most every half hour"
+rm -f "$REPLUGGED" "$OUT"; replug wlx0 12; ok "$(grep -c "has been off a network for 12 minutes: taken off its USB port and put back" "$OUT")" 1 "...and said as before"
+# --- the keeper's look at a travel router (travel)
+state() { echo "$ST"; }
+moved_off() { return 1; }
+stuck_handshakes() { echo "$STUCK"; }
+replug() { echo "REPLUG $3 $4" >> "$OUT"; return "${RC:-0}"; }
+join_known() { echo "JOIN $*" >> "$OUT"; return 1; }
+active() { return 0; }; hotspot_mode() { return 1; }; hotspot_on() { echo HOTSPOT_ON >> "$OUT"; }; reload_if_stuck() { :; }
+nmcli() { echo "NMCLI $*" >> "$OUT"; }
+run() { rm -f "$OUT"; touch "$OUT"; travel wlx0; echo $?; }
+echo $(( now - 40 )) > "$A_SINCE"; touch "$UPLINK" "$A_LOOKED"
+ST=30 STUCK=2 RC=0; r=$(run); ok "$r $(grep -c '^REPLUG 300 had its handshake' "$OUT")" "0 1" "...two turned away while it's the way out: taken off its USB port and put back, nothing more"
+rm -f "$UPLINK"; r=$(run); ok "$r $(grep -c '^REPLUG 300' "$OUT")" "1 1" "...two turned away while wlan0 is the way out: put back, and wlan0 looked after as usual"
+touch "$UPLINK"; ST=30 STUCK=1; r=$(run); ok "$r $(grep -c '^REPLUG' "$OUT")" "0 0" "...one turned away: not yet (its three minutes first)"
+ST=30 STUCK=3 RC=1; r=$(run); ok "$r $(grep -c '^REPLUG' "$OUT")" "0 1" "...put back too lately: on as before (its three minutes)"
+ST=50 STUCK=0 RC=0; r=$(run); ok "$r $(grep -c '^REPLUG' "$OUT")" "0 0" "...NetworkManager joining it: left to it"
+"""
+
+
+def check_hotspot_keeper_units():
+    """pi/hotspot-setup.sh's keeper (its bash: KEEPER_CHECKS above) as a travel router's USB Wi-Fi adapter gets stuck
+    (pi's RTL8822BU, 2026-12-21 17:34: after missed beacons, every handshake turned away for 12 minutes, until it was taken
+    off its USB port and put back at ten minutes, and on the network 10 s later): taken off it and put back after two
+    turned away, at most every five minutes, only when it has been on a network since the Pi started; the one at ten
+    minutes off as before; and only a Wi-Fi's own failed band move taken for its (moved_off). Where bash is (on Windows,
+    Git's), with GNU's stat and touch (not a Mac's)."""
+    if sys.platform == "darwin":
+        print("SKIP  the hotspot keeper's checks (GNU stat and touch)")
+        return
+    if os.name == "nt":
+        bash = next((b for b in (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files (x86)\Git\bin\bash.exe")
+                     if os.path.exists(b)), None)
+    else:
+        bash = shutil.which("bash")
+    if not bash:
+        print("SKIP  the hotspot keeper's checks (no bash)")
+        return
+    with open(os.path.join(HERE, "..", "pi", "hotspot-setup.sh"), encoding="utf-8") as f:
+        script = f.read().replace("\r\n", "\n")
+    lines = script.split("<<'SCRIPT'\n", 1)[1].split("\nSCRIPT\n", 1)[0].split("\n")
+    parts = []
+    for name in ("age", "replug", "stuck_handshakes", "moved_off", "travel"):
+        start = next(i for i, l in enumerate(lines) if l.startswith(name + "() {"))
+        end = start if lines[start].rstrip().endswith("}") else next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
+        parts.extend(lines[start:end + 1])
+    tmp = tempfile.mkdtemp(prefix="ht-keeper-")
+    try:
+        with open(os.path.join(tmp, "fns.sh"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(parts) + "\n")
+        with open(os.path.join(tmp, "t.sh"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(KEEPER_CHECKS)
+        d = tmp.replace("\\", "/")
+        p = subprocess.run([bash, d + "/t.sh", d], capture_output=True, text=True, timeout=120)
+        said = [l for l in p.stdout.splitlines() if l.startswith(("PASS  ", "FAIL  "))]
+        check("The hotspot keeper's checks ran (bash)", p.returncode == 0 and len(said) == 17, (p.stderr or p.stdout)[-400:])
+        for l in said:
+            name, _, detail = l[6:].partition(" (got: ")
+            check(name, l.startswith("PASS"), detail[:-1])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_wifi_watchdog_units():
+    """pi/wifi-watchdog.sh's look (its Python, with its pretend Pi: WIFI_WATCHDOG_FAKE) as a travel router's USB Wi-Fi
+    adapter is the way out (pi/hotspot-setup.sh --travel; the user, 2026-12-21: "1 and 2"): the adapter looked after in
+    wlan0's place, off a network left to the hotspot's keeper, a silent network's adapter taken off its USB port and put
+    back, never a restart for it; and wlan0's driver still reloaded as before. (Elsewhere than Linux, fcntl and syslog
+    stood in for.)"""
+    tmp = tempfile.mkdtemp(prefix="ht-wd-")
+    with open(os.path.join(HERE, "..", "pi", "wifi-watchdog.sh"), encoding="utf-8") as f:
+        script = f.read()
+    code = script.split("cat > \"$CHECK\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    with open(os.path.join(tmp, "wd.py"), "w", encoding="utf-8") as f:
+        f.write(code + "\n")
+    stubs = os.path.join(tmp, "stubs")
+    os.makedirs(stubs)
+    if os.name == "nt":
+        with open(os.path.join(stubs, "fcntl.py"), "w") as f:
+            f.write("LOCK_EX = 2\nLOCK_NB = 4\n\n\ndef flock(*a):\n    pass\n")
+        with open(os.path.join(stubs, "syslog.py"), "w") as f:
+            f.write("LOG_NOTICE = 5\n\n\ndef openlog(*a):\n    pass\n\n\ndef syslog(*a):\n    pass\n")
+    path = os.path.join(tmp, "world.json")
+
+    def world(w):
+        with open(path, "w") as f:
+            json.dump(w, f)
+
+    def look(n=1, **change):
+        errors = []
+        for _ in range(n):
+            with open(path) as f:
+                w = json.load(f)
+            w.update(change)
+            w["now"] = w.get("now", 1.8e9) + 60
+            world(w)
+            env = dict(os.environ, WIFI_WATCHDOG_FAKE=path, WIFI_WATCHDOG_RUN=os.path.join(tmp, "run"),
+                       WIFI_WATCHDOG_KEEP=os.path.join(tmp, "keep"), PYTHONPATH=stubs)
+            p = subprocess.run([sys.executable, os.path.join(tmp, "wd.py")], env=env, capture_output=True, text=True, timeout=60)
+            if p.returncode or p.stderr.strip():
+                errors.append(p.stderr[-300:])
+        with open(path) as f:
+            w = json.load(f)
+        w["errors"] = errors
+        return w
+
+    def fresh():
+        for d in ("run", "keep"):
+            shutil.rmtree(os.path.join(tmp, d), ignore_errors=True)
+
+    world({"network": None, "why": "disconnected", "kernel": ["brcmfmac: brcmf_escan_timeout: timer expired"]})
+    look(1)
+    w = look(2, kernel=["brcmfmac: PSM's watchdog has fired"])
+    check("Wi-Fi recovery: wlan0 off a network with its chip in trouble has its driver reloaded, as before",
+          w.get("did") == ["reload"] and not w["errors"], (w.get("did"), w["errors"]))
+    fresh()
+    usb = dict(uplink="wlx001122334455", usb="/sys/bus/usb/devices/4-1", driver="rtw88_8822bu")
+    world(dict(usb, network="Home", gateway=["192.168.1.254", True], neighbour=None))
+    w = look(1)
+    check("...a travel router's adapter the way out: looked after in wlan0's place (said)",
+          any("Looking after wlx001122334455 now" in x for x in w.get("said", [])) and not w["errors"], (w.get("said"), w["errors"]))
+    w = look(3, network=None, why="disconnected", kernel=["rtw88_8822bu 4-1:1.0: read register 0x10 failed with -71"])
+    check("...the adapter off a network, with USB errors: left to the hotspot's keeper (falls back to wlan0)", not w.get("did"), w.get("did"))
+    w = look(3, network="Home", gateway=["192.168.1.254", False], neighbour=None, kernel=[])
+    check("...on a network whose router and all else stay silent: taken off its USB port and put back, not a driver reload",
+          w.get("did") == ["replug"], (w.get("did"), w.get("said")))
+    w = look(12, network=None, kernel=["usb 4-1: USB disconnect, device number 3"])
+    said = [x for x in w.get("said", []) if "USB Wi-Fi adapter" in x]
+    check("...and never a restart of the Pi for it (nor one promised)", "restart" not in w.get("did", []) and said
+          and not any("restarted once" in x for x in said), (w.get("did"), w.get("said", [])[-3:]))
+    w = look(1, uplink="wlan0", usb=None, driver="brcmfmac", network="Home", gateway=["192.168.1.254", True])
+    check("...back on wlan0 (the keeper fell back): said, its counts afresh", any("Looking after wlan0 now" in x for x in w.get("said", [])),
+          w.get("said", [])[-2:])
+    shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
