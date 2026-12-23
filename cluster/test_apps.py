@@ -19,6 +19,7 @@ root helper. Checked:
 """
 
 import http.server
+import importlib.util
 import json
 import os
 import shutil
@@ -50,18 +51,54 @@ def free_port():
 
 
 FAKE_TRANSMISSION = r'''
-import hashlib, http.server, json, os, sys, threading
+import base64, hashlib, http.server, json, os, sys, threading, time
 port, config, who = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 STATE = os.path.join(config, "fake-state.json")
 lock = threading.Lock()
 LIMIT_KEYS = ("download-queue-enabled", "download-queue-size", "seed-queue-enabled", "seed-queue-size", "peer-limit-global", "peer-limit-per-torrent", "utp-enabled")
+def again(fn):
+    # (its file held by something else for a moment, as a virus scanner does on Windows: tried again, not taken for an
+    # empty Transmission, 2026-12-22)
+    for k in range(60):
+        try:
+            return fn()
+        except (OSError, ValueError):
+            if k == 59: raise
+            time.sleep(0.05)
 def load():
-    try:
-        return json.load(open(STATE))
-    except Exception:
+    if not os.path.exists(STATE):
         return {"alt": False, "added": []}
+    def read():
+        with open(STATE) as f:
+            return json.load(f)
+    return again(read)
 def save(s):
-    json.dump(s, open(STATE, "w"))
+    def write():
+        with open(STATE, "w") as f:
+            json.dump(s, f)
+    again(write)
+def bdec(b, i=0):
+    """The bencoded value at b[i:] -> (it, where it ends)."""
+    c = b[i:i + 1]
+    if c == b"i":
+        j = b.index(b"e", i)
+        return int(b[i + 1:j]), j + 1
+    if c in (b"l", b"d"):
+        out, i = [], i + 1
+        while b[i:i + 1] != b"e":
+            v, i = bdec(b, i)
+            out.append(v)
+        return (dict(zip(out[::2], out[1::2])) if c == b"d" else out), i + 1
+    j = b.index(b":", i)
+    n = int(b[i:j])
+    return b[j + 1:j + 1 + n], j + 1 + n
+def read_torrent(raw):
+    """A .torrent file's bytes -> its hash, its name and its files."""
+    at = raw.index(b"4:info") + 6
+    info, end = bdec(raw, at)
+    name = info[b"name"].decode()
+    files = [[name + "/" + "/".join(p.decode() for p in f[b"path"]), f[b"length"]] for f in info[b"files"]] if b"files" in info else [[name, info.get(b"length", 0)]]
+    return {"hash": hashlib.sha1(raw[at:end]).hexdigest(), "name": name, "files": files}
 def torrents():
     out = []
     rd = os.path.join(config, "resume")
@@ -75,20 +112,30 @@ def torrents():
         out.append({"id": i + 1, "name": n[:-7], "downloadDir": dest, "percentDone": [1, 0.4736, 0.99996][i] if i < 3 else 0.5, "status": 6 if i == 0 else 3,
                     "rateDownload": 0, "rateUpload": 1500 if i == 0 else 0})
     s = load()
-    for j, a in enumerate(s["added"]):
-        out.append({"id": 100 + j, "name": a["name"], "downloadDir": a["dir"], "percentDone": 0, "status": 4, "rateDownload": 3000, "rateUpload": 100})
+    for a in s["added"]:
+        out.append({"id": a["id"], "hash": a.get("hash"), "name": a["name"], "downloadDir": a["dir"], "percentDone": 0, "status": 0 if a.get("paused") else 4,
+                    "rateDownload": 0 if a.get("paused") else 3000, "rateUpload": 0 if a.get("paused") else 100})
     order = queue(s, [t["id"] for t in out])
     for t in out:
-        t.update(hashString=hashlib.sha1(t["name"].encode()).hexdigest(), downloadedEver=1000000 * t["id"], uploadedEver=500000 * t["id"],
+        t.update(hashString=t.pop("hash", None) or hashlib.sha1(t["name"].encode()).hexdigest(), downloadedEver=1000000 * t["id"], uploadedEver=500000 * t["id"],
                  peersConnected=3, queuePosition=order.index(t["id"]), addedDate=1795000000 + 86400 * t["id"])
     return out
 def queue(s, ids):
     kept = [i for i in s.get("order") or [] if i in ids]
     return kept + [i for i in ids if i not in kept]
-# (each torrent's files: three, the third not wanted at first; their priorities as set)
+# (each torrent's files: three, the third not wanted at first; those of one added from its own file as that says, all
+# wanted; their priorities as set)
 SIZES = [1200000, 800000, 4000]
+def own_files(s, h):
+    return next((a["files"] for a in s["added"] if a.get("hash") == h), None)
+def at_first(own):
+    return {"wanted": [True] * len(own), "prio": [0] * len(own)} if own else {"wanted": [True, True, False], "prio": [0, 0, 0]}
 def files_of(s, t):
-    f = (s.get("files") or {}).get(t["hashString"]) or {"wanted": [True, True, False], "prio": [0, 0, 0]}
+    own = own_files(s, t["hashString"])
+    f = (s.get("files") or {}).get(t["hashString"]) or at_first(own)
+    if own:
+        return {"files": [{"name": n, "length": z, "bytesCompleted": 0} for n, z in own],
+                "fileStats": [{"bytesCompleted": 0, "wanted": w, "priority": p} for w, p in zip(f["wanted"], f["prio"])]}
     done = [int(SIZES[0] * t["percentDone"]), int(SIZES[1] * t["percentDone"]), 0]
     return {"files": [{"name": t["name"] + "/" + n, "length": z, "bytesCompleted": d} for n, z, d in zip(("one.mkv", "two.mkv", "notes.txt"), SIZES, done)],
             "fileStats": [{"bytesCompleted": d, "wanted": w, "priority": p} for d, w, p in zip(done, f["wanted"], f["prio"])]}
@@ -124,27 +171,43 @@ class H(http.server.BaseHTTPRequestHandler):
                 s["order"] = order; save(s)
                 res = {}
             elif m == "session-stats":
-                res = {"torrentCount": len(torrents()), "downloadSpeed": 1000, "uploadSpeed": 500, "who": who}
+                # (all it has sent and received since it was set up: 41.25%, which Transmission writes 0.41)
+                res = {"torrentCount": len(torrents()), "downloadSpeed": 1000, "uploadSpeed": 500, "who": who,
+                       "cumulative-stats": {"uploadedBytes": 4125, "downloadedBytes": 10000, "sessionCount": 3, "secondsActive": 9000},
+                       "current-stats": {"uploadedBytes": 100, "downloadedBytes": 200, "sessionCount": 1, "secondsActive": 600}}
             elif m == "torrent-get":
                 got = torrents()
                 if a.get("ids"):
                     got = [t for t in got if t["id"] in a["ids"] or t["hashString"] in a["ids"]]
-                res = {"torrents": [dict(t, **files_of(s, t)) for t in got]}
+                # (each one's ratio only when it's asked for, as Transmission gives only the fields asked for: the
+                # first 1.2345, the second 0.049, the third none yet (-1), one added later 0.5)
+                ratio = lambda t: {"uploadRatio": {1: 1.2345, 2: 0.049, 3: -1}.get(t["id"], 0.5)} if "uploadRatio" in (a.get("fields") or []) else {}
+                res = {"torrents": [dict(t, **files_of(s, t), **ratio(t)) for t in got]}
             elif m == "torrent-set" and any(k.startswith(("files-", "priority-")) for k in a):
                 for t in [t for t in torrents() if t["id"] in (a.get("ids") or []) or t["hashString"] in (a.get("ids") or [])]:
-                    f = s.setdefault("files", {}).setdefault(t["hashString"], {"wanted": [True, True, False], "prio": [0, 0, 0]})
+                    f = s.setdefault("files", {}).setdefault(t["hashString"], at_first(own_files(s, t["hashString"])))
+                    every = range(len(f["wanted"]))
                     for k, v in (("files-wanted", True), ("files-unwanted", False)):
-                        for i in (a[k] or range(3)) if k in a else []:
+                        for i in (a[k] or every) if k in a else []:
                             f["wanted"][i] = v
                     for k, v in (("priority-high", 1), ("priority-normal", 0), ("priority-low", -1)):
-                        for i in (a[k] or range(3)) if k in a else []:
+                        for i in (a[k] or every) if k in a else []:
                             f["prio"][i] = v
                 save(s)
                 res = {}
             elif m == "torrent-add":
-                name = a.get("filename", "file")[-12:]
-                s["added"].append({"name": name, "dir": a.get("download-dir")}); save(s)
-                res = {"torrent-added": {"name": name}}
+                s["seq"] = s.get("seq", 0) + 1
+                t = {"id": 99 + s["seq"], "name": a.get("filename", "file")[-12:], "dir": a.get("download-dir"), "paused": bool(a.get("paused"))}
+                if a.get("metainfo"):
+                    t.update(read_torrent(base64.b64decode(a["metainfo"])))
+                s["added"].append(t); save(s)
+                res = {"torrent-added": {"name": t["name"], "hashString": t.get("hash")}}
+            elif m == "torrent-remove":
+                s["added"] = [t for t in s["added"] if t["id"] not in (a.get("ids") or []) and t.get("hash") not in (a.get("ids") or [])]
+                for h in a.get("ids") or []:
+                    (s.get("files") or {}).pop(h, None)
+                save(s)
+                res = {}
             else:
                 res = {}
         body = json.dumps({"result": "success", "arguments": res}).encode()
@@ -282,6 +345,13 @@ def wait_for(fn, seconds=60):
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")  # (Windows' console: its speeds' arrows)
+    # A ratio written as Transmission writes one: cut, not rounded (two places below 10, one below 100, whole above)
+    spec = importlib.util.spec_from_file_location("apps_for_checks", os.path.join(NODE, "modules", "apps.py"))
+    A = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(A)
+    got = [A.ratio_words(u, d) for u, d in ((4125, 10000), (29, 100), (999, 1000), (12345, 1000), (123456, 1000), (5, 0), (0, 0), (0, 7), (None, 5), (-1, 5))]
+    check("A ratio is cut, not rounded, as Transmission writes it; ∞ sent with nothing received; none before either",
+          got == ["0.41", "0.29", "0.99", "12.3", "123", "∞", None, "0.00", None, None], got)
     tmp = tempfile.mkdtemp(prefix="ht-apps-test-")
     home = os.path.join(tmp, "home")
     gtk = os.path.join(home, ".config", "transmission")
@@ -353,6 +423,13 @@ def main():
         check("The torrents come with their totals, peers and place in the queue",
               code == 200 and len(ts) == 3 and all(len(t.get("hashString", "")) == 40 and t.get("downloadedEver") and t.get("uploadedEver") and "queuePosition" in t and "peersConnected" in t
                                                    for t in ts.values()), a)
+        # Ratios (the user, 2026-12-22: "Make transmission show the total ratio as well as the ratio for each torrent"
+        # -> "Cluster app's Transmission tab", "All-time"): each torrent's as Transmission gives it, and the all-time
+        # one (all sent over all received since it was set up) in its summary
+        check("...and each its ratio, as Transmission gives it", [ts.get(i, {}).get("uploadRatio") for i in (1, 2, 3)] == [1.2345, 0.049, -1], a)
+        ever = wait_for(lambda: "all-time ratio 0.41" in apps(pi_port).get("summary", "") and apps(pi_port), 20)
+        check("Its summary has the all-time ratio (all sent over all received, cut to two places as Transmission writes it)",
+              bool(ever) and ever.get("ratio") == "0.41" and ever.get("everUp") == 4125 and ever.get("everDown") == 10000, apps(pi_port))
         seed = ts.get(1) or {}
         traffic = lambda span: act(pi_port, "traffic", {"hash": seed.get("hashString", ""), "span": span})[1]
         hour = wait_for(lambda: [p for p in traffic("1h").get("points", []) if p[2] == 1500], 20)

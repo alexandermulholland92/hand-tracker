@@ -272,7 +272,8 @@ for that Pi.
     - **One more** while every 4 MB piece comes in within 20 seconds and the total speed grew with
       the last link let in. **As many as now** when another link would only share the same speed.
     - **One fewer** when a piece takes over 25 seconds: that Pi is straining.
-    - **One at a time** while Transmission's turtle is on (someone's watching on Jellyfin).
+    - **One at a time** while Transmission's turtle is on (someone's watching on Jellyfin, or a device is
+      on the home's own network).
     - Each Pi says how fast its pieces go every 15 seconds; a turn not said again for 45 seconds goes
       to the next in line. The Pi keeping the list says how fast files are moving in its summary.
   - **A stall on the Wi-Fi isn't the file's fault:** a piece that doesn't come through is tried
@@ -325,10 +326,21 @@ for that Pi.
   - **Its old address:** the home still answers there (port 9092, the window app's, from Tailscale
     and the home network) and passes it on.
   - **Its speeds:** its speed limits (the turtle's when on) are kept on that Pi's Wi-Fi by Linux.
+  - **Its turtle while a device is on the home's own network** (its hotspot: see **Wi-Fi** below): it goes
+    on within seconds of a device joining, and off a minute after the last one has left. One turned on by
+    hand, or by the Jellyfin turtle, isn't turned off as they leave; turned off by hand while they're
+    there, it stays off till they've all left. The devices are listed under the turtle's button, and with
+    the Pi's Wi-Fi, by the names they gave as they joined, each with an **Ignore** toggle: an ignored
+    device doesn't turn it on. "Transmission's turtle while a device is on its own network", in the Pi's
+    settings, turns this off.
   - **Moving in:** "Move the torrents in" copies the Transmission window app's torrents (their
     folders and progress) and settings into it; "Give them back" undoes it.
   - **New downloads:** they go into a folder you choose in your home, and a folder not shared yet
     is shared then.
+  - **Ratios:** each torrent's line has its own (what it has sent over its size), a download on other
+    computers' what they've sent of it over its size, and the Transmission tab's first line the
+    all-time one: all it has sent over all it has received since it was set up, torrents removed
+    since then too.
   - **Each torrent** has a drop-down with its speeds on it (0 too). Inside it:
     - what the torrent has received and sent in all, and its peers;
     - **Ask for more peers**: its trackers asked now;
@@ -389,8 +401,10 @@ for that Pi.
     peers (every torrent)** reaches them too; each computer asks its trackers for its part.
   - **Stop splitting** (a split as it was added, or one the home's Transmission began): the
     computers stop downloading it and copy the pieces they have to the home, one at a time; then its
-    Transmission checks them and downloads the rest. Their parts are deleted once copied. **Stop
-    copying** then keeps what's copied so far and deletes the rest.
+    Transmission checks them and downloads the rest. Their parts are deleted once copied. Until then,
+    **Keep splitting** has the computers go on with their own shares after all, as before it was
+    stopped (what was copied meanwhile isn't copied again), and **Stop copying** keeps what's copied
+    so far and deletes the rest.
   - **A slow computer helped:** one done with its own share takes over part of what one still
     downloading has left, where that one has more than 2 minutes left at its speed (watched for 30
     seconds first): pieces it hasn't begun (by pieces) or whole files it hasn't begun (by files), as
@@ -426,7 +440,8 @@ for that Pi.
     the one whose last turn was longest ago first, sends the pieces it has finished that the home
     hasn't, in batches of up to 64 MB, for up to 5 minutes while another computer waits (else as long
     as it has pieces to send), then 10 seconds with nothing copied before the next turn. Nothing is
-    copied while the home's Transmission has its turtle on (someone's watching on Jellyfin). Pieces go as they're finished (said by its computer at two words
+    copied while the home's Transmission has its turtle on (someone's watching on Jellyfin, or a device is on
+    the home's own network). Pieces go as they're finished (said by its computer at two words
     in a row), while it still downloads, whether it's split or on one other computer. A turn begins
     slowly (256 KB/s, twice that every 15 seconds, full speed after a minute) and goes over one connection kept open, in pieces of
     about 5 seconds' worth (1 to 8 MB), each tried again after a stall; a turn that stops goes on from
@@ -484,6 +499,8 @@ for that Pi.
     saved again from the desktop's Wi-Fi menu. Wi-Fi recovery, network tuning, Transmission's speed caps
     (`pi/download-cap.sh`) and Health look after the adapter. Elsewhere the device's Wi-Fi is one or the other: on a network, or
     its own network when it's on none it knows.
+  - **Who's on its own network** turns Transmission's turtle on, on the Pi that keeps Transmission's files:
+    see **Its turtle** above.
 
 - **Hand Tracker's apps** (`modules/installs.py`): which of the project's apps are on the device (Hand
   Tracker, Hand Mouse, Remote Recording, Recording Converter, 3D Models, Cluster and Cluster Call),
@@ -540,6 +557,7 @@ python3 cluster/test_cluster.py
 
 This checks the service against stand-ins for Hand Tracker, GitHub and the root helper, and the
 page in a browser: served by the Pi, requests passed on to a second Pi, and one-time download links.
+Its Wi-Fi's rules too: the band switch, and Transmission's turtle while a device is on its own network.
 
 ```bash
 python3 cluster/test_jobs.py
@@ -566,7 +584,8 @@ free network chosen, a download copied to the home and taken over there, splitti
 pieces (and a magnet link's file list first), a torrent the home's Transmission began split by the
 pieces it's missing, the home's own share of each split (none while it records), the computers
 ticked, shares on low storage, a slow computer helped (by pieces and by files), a split stopped
-partway (copied, then the home's Transmission goes on), keeping on seeding then handing over,
+partway (copied, then the home's Transmission goes on) or kept on with after all, keeping on
+seeding then handing over,
 pausing (with copying going on, or not), recording, removing, and what's refused; downloads on
 other computers within the home Transmission's presets as one shared total, **Ask for more peers**
 for them, a download on one other computer split, and copying's turns and warm-up. Its stand-in Transmissions and pieces.py "download" from

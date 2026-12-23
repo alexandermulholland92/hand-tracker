@@ -20,6 +20,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -836,6 +837,14 @@ def main():
         refused = True
     check("The root helper's wifi-band takes one word, a band it knows (a or bg), and refuses another",
           helper.JOBS["wifi-band"][1] == 1 and refused, helper.JOBS.get("wifi-band"))
+    before = helper.hotspot_names()
+    os.makedirs(os.path.dirname(helper.at(helper.LEASES)), exist_ok=True)
+    with open(helper.at(helper.LEASES), "w") as f:
+        f.write("1798000000 02:00:00:00:00:11 10.42.0.23 Kates-iPhone 01:02:00:00:00:00:11\n1798000000 02:00:00:00:0A:22 10.42.0.24 * *\n"
+                "1798000000 02:00:00:00:00:13 10.42.0.25 <b>x</b> *\nnot a line\n")
+    check("The root helper's hotspot-names gives the names devices on its own network gave (none before there are any)",
+          before == {"names": {}} and helper.hotspot_names() == {"names": {"02:00:00:00:00:11": "Kates-iPhone", "02:00:00:00:00:13": "bxb"}}
+          and helper.JOBS["hotspot-names"][1] == 0, (before, helper.hotspot_names()))
     dest = os.path.join(tmp, "x.deb")
     helper.download(gh + "/dl/hand-tracker_1.1.0_arm64.deb", dest, len(DEB), hashlib.sha256(DEB).hexdigest())
     check("A download that matches GitHub's size and SHA-256 is kept", os.path.exists(dest))
@@ -1462,6 +1471,7 @@ def check_wifi_units():
             os.environ.pop("HT_CLUSTER_SIM_WIFI", None)
         else:
             os.environ["HT_CLUSTER_SIM_WIFI"] = saved
+    check_hotspot_turtle(W, Node, sim)
     link = "Connected to 02:00:00:00:00:01 (on wlan1)\n\tSSID: Home\n\tfreq: 5785.0\n\tRX: 1 bytes\n\tsignal: -70 dBm\n"
     check("...iw's link read", W.parse_link(link) == {"ssid": "Home", "mhz": 5785, "dbm": -70} and W.parse_link("Not connected.") is None,
           W.parse_link(link))
@@ -1622,6 +1632,158 @@ def check_hotspot_keeper_units():
             check(name, l.startswith("PASS"), detail[:-1])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_hotspot_turtle(W, Node, sim):
+    """wifi.py's Transmission turtle (the user, 2026-12-22: "Can you have it so that when someone joins pis hotspot it turns
+    on turtle mode for transmission?" -> "Turn off again (Recommended)", "make a toggle to ignore a device"): on as a
+    device joins the device's own network, off a minute after the last one's left, never one turned on by someone else,
+    left off where it's turned off by hand, an ignored device not counted. With a stand-in Transmission."""
+    class Transmission:  # (what modules/apps.py says of the cluster's)
+        def __init__(self):
+            self.on, self.answers, self.hand, self.seconds, self.told, self.home = False, True, {"at": 0, "on": None}, 99999, [], True
+
+        def is_home(self, node):
+            return self.home
+
+        def turtle_on(self, node):
+            return self.on if self.answers else None
+
+        def turtle_by_hand(self):
+            return self.hand
+
+        def tr_seconds(self, node):
+            return self.seconds
+
+        def set_turtle(self, node, on):
+            self.on = on
+            self.told.append(on)
+
+    class Pi(Node):
+        def __init__(self, tr):
+            Node.__init__(self)
+            self.settings.update(band="a", turtle=True)
+            self.modules = {"apps": types.SimpleNamespace(mod=tr)}
+            self.names = {"02:00:00:00:00:11": "Kates-iPhone"}
+
+        def root(self, action, *words, timeout=0):
+            self.jobs.append(action)
+            return {"ok": True, "names": self.names} if action == "hotspot-names" else {"ok": False, "error": action}
+
+    KATE, TV = {"mac": "02:00:00:00:00:11", "s": 4}, {"mac": "02:00:00:00:0a:22", "s": 7200}
+
+    def look(node, *there, later=0):  # (who's on it now, `later` seconds on)
+        W._turtle["last"] -= later
+        with open(sim, "w") as f:
+            json.dump({"travel": True, "uplink": None, "own": {"ssid": "HandTracker-Pi", "band": "a", "channel": 36, "on": True,
+                                                               "devices": len(there), "stations": list(there)}}, f)
+        W.tick(node)
+        return node.memory("wifi").get("turtle")
+
+    def fresh():
+        W._now.update(reading=None, at=0)
+        W._turtle.update(last=0, on=0)
+        W._names.clear()
+        tr = Transmission()
+        return tr, Pi(tr)
+
+    saved = os.environ.get("HT_CLUSTER_SIM_WIFI")
+    os.environ["HT_CLUSTER_SIM_WIFI"] = sim
+    try:
+        tr, pi = fresh()
+        nobody = (look(pi), list(tr.told), W.status(pi).get("onIt"))
+        joined = (look(pi, KATE), tr.on, [t for t, _ in pi.events], W.turtle_why(pi))
+        st = W.status(pi)
+        look(pi, KATE)
+        check("Someone joining its own network turns Transmission's turtle on, once, and says who (the name it gave, from the root helper)",
+              nobody == (None, [], []) and joined == ("ours", True, ["Transmission's turtle on: Kates-iPhone on HandTracker-Pi."], "a device is on HandTracker-Pi")
+              and tr.told == [True] and pi.jobs == ["hotspot-names"] and [(p["name"], p["s"], p["ignored"]) for p in st["onIt"]] == [("Kates-iPhone", 4, False)]
+              and st["turtle"] == "ours", (nobody, joined, tr.told, pi.jobs, st))
+        check("...its address isn't given out, only a short code for it", KATE["mac"] not in json.dumps(st) and bool(re.fullmatch(r"[0-9a-f]{12}", st["onIt"][0]["id"])), st)
+        asleep = (look(pi), tr.on, look(pi, later=30), tr.on)
+        back = (look(pi, KATE), look(pi, later=30), list(tr.told))
+        gone = (look(pi, later=31), tr.on, pi.events[-1][0], W.turtle_why(pi))
+        check("...off again a minute after the last one's left; one gone for less (a phone asleep) changes nothing",
+              asleep == ("ours", True, "ours", True) and back == ("ours", "ours", [True]) and gone == (None, False, "Transmission's turtle off: nobody's on HandTracker-Pi now.", None),
+              (asleep, back, gone))
+
+        tr, pi = fresh()
+        tr.on = True   # (Jellyfin's turtle, or one turned on by hand)
+        theirs = (look(pi, KATE), look(pi, later=99), list(tr.told), tr.on)
+        look(pi, KATE)
+        tr.on = False  # (Jellyfin's done, someone's still there)
+        after = (look(pi, KATE), tr.on, look(pi, later=99), tr.on)
+        check("...one that was on already isn't turned off as they leave; once it goes off with someone still there, it's on for them",
+              theirs == ("theirs", None, [], True) and after == ("ours", True, None, False), (theirs, after, tr.told))
+
+        tr, pi = fresh()
+        look(pi, KATE)
+        tr.on, tr.hand = False, {"at": time.time(), "on": False}   # (the page's Turtle off)
+        hand = (look(pi, KATE), look(pi, KATE), look(pi, later=30), look(pi, KATE), tr.on, look(pi, later=99), look(pi, KATE), tr.on)
+        tr.on = False   # (Transmission's own window: it's been running all along)
+        window = (look(pi, KATE), tr.on)
+        look(pi, later=99), look(pi, KATE)
+        tr.on, tr.seconds = False, 0   # (Transmission started again, without it)
+        again = (look(pi, KATE), tr.on)
+        check("...turned off by hand while they're there: left off till they've all left, then on for the next; one Transmission lost as it started again is put back",
+              hand == ("manual", "manual", "manual", "manual", False, None, "ours", True) and window == ("manual", False) and again == ("ours", True), (hand, window, again))
+
+        tr, pi = fresh()
+        look(pi, KATE, TV)
+        first = {p["name"]: p for p in W.status(pi)["onIt"]}
+        said = [W.act_ignore(pi, {"id": first["Kates-iPhone"]["id"], "on": True})]
+        one = (look(pi, KATE, TV), tr.on)
+        said.append(W.act_ignore(pi, {"id": first["Device …0a:22"]["id"], "on": True}))
+        both = (look(pi, KATE, TV), tr.on, pi.events[-1][0])
+        away = (look(pi, TV), [(p["name"], p["ignored"], bool(p.get("away"))) for p in W.status(pi)["onIt"]])
+        kept = json.dumps(pi.mem["ignored"])
+        said.append(W.act_ignore(pi, {"id": first["Device …0a:22"]["id"], "on": False}))
+        counts = (look(pi, TV), tr.on, len(pi.mem["ignored"]))
+        no = W.act_ignore(pi, {"id": "somebody", "on": True})
+        check("A device ignored doesn't count: the turtle stays for the others, goes off at once when all there are ignored, and comes back when one counts again",
+              one == ("ours", True) and both == (None, False, "Transmission's turtle off: who's on HandTracker-Pi is ignored.") and counts == ("ours", True, 1)
+              and all(a["ok"] for a in said) and no["ok"] is False, (one, both, counts, said, no))
+        check("...it's kept by its short code and name, listed while it's away too", away == (None, [("Device …0a:22", True, False), ("Kates-iPhone", True, True)])
+              and KATE["mac"] not in kept and TV["mac"] not in kept, (away, kept))
+
+        tr, pi = fresh()
+        pi.names[TV["mac"]] = "Kates-iPhone"
+        look(pi, KATE, TV)
+        same = [p["name"] for p in W.status(pi)["onIt"]]
+        look(pi, TV)
+        alone = [p["name"] for p in W.status(pi)["onIt"]]
+        check("...two that gave the same name (every iPhone says \"iPhone\") told apart by the end of their addresses",
+              same == ["Kates-iPhone …00:11", "Kates-iPhone …0a:22"] and alone == ["Kates-iPhone"], (same, alone))
+
+        tr, pi = fresh()
+        tr.answers = False
+        silent = (look(pi, KATE), list(tr.told))
+        tr.answers = True
+        answered = (look(pi, KATE), tr.on)
+        W._now.update(reading=None, at=0)
+        W._turtle.update(last=0, on=0)   # (this service started again, everyone gone meanwhile)
+        restarted = (look(pi), tr.on)
+        look(pi, KATE)
+        pi.settings["turtle"] = False
+        switched = (look(pi, KATE), tr.on, "onIt" in W.status(pi))
+        pi.settings["turtle"] = True
+        look(pi, KATE)
+        W.off(pi)
+        off = (pi.mem.get("turtle"), tr.on)
+        tr.home = False
+        elsewhere = (look(pi, KATE), tr.on, "onIt" in W.status(pi))
+        check("...Transmission not answering: tried again; turned off after a restart of this service, with its switch, and with the module; only where Transmission's kept",
+              silent == (None, []) and answered == ("ours", True) and restarted == (None, False) and switched == (None, False, False) and off == (None, False)
+              and elsewhere == (None, False, False), (silent, answered, restarted, switched, off, elsewhere))
+    finally:
+        if saved is None:
+            os.environ.pop("HT_CLUSTER_SIM_WIFI", None)
+        else:
+            os.environ["HT_CLUSTER_SIM_WIFI"] = saved
+    dump = ("Station 02:00:00:00:00:11 (on wlan0)\n\tinactive time:\t20 ms\n\tauthorized:\tyes\n\tconnected time:\t345 seconds\n"
+            "Station 02:00:00:00:00:12 (on wlan0)\n\tauthorized:\tno\n\tconnected time:\t1 seconds\n")
+    check("...iw's list of who's on it read, without one that hasn't given the password", W.parse_stations(dump) == [{"mac": "02:00:00:00:00:11", "s": 345}]
+          and W.parse_stations("") == [], W.parse_stations(dump))
 
 
 def check_wifi_watchdog_units():

@@ -381,8 +381,12 @@ def home_tick(node):
     try:
         st = ask_tr(node, "session-stats", timeout=3)
         s = ask_tr(node, "session-get", {"fields": ["alt-speed-enabled"] + [v[0] for v in LIMITS.values()]}, timeout=3)
+        # (everUp/everDown: all it has sent and received since it was set up, removed torrents too, for its all-time
+        # ratio; the user, 2026-12-22: "Make transmission show the total ratio as well as the ratio for each torrent")
+        ever = st.get("cumulative-stats") or {}
         _stats.update(at=time.time(), torrents=st.get("torrentCount"), down=st.get("downloadSpeed"), up=st.get("uploadSpeed"), turtle=bool(s.get("alt-speed-enabled")),
-                      session={k: s.get(v[0]) for k, v in LIMITS.items() if s.get(v[0]) is not None})
+                      session={k: s.get(v[0]) for k, v in LIMITS.items() if s.get(v[0]) is not None},
+                      everUp=ever.get("uploadedBytes"), everDown=ever.get("downloadedBytes"))
     except (RuntimeError, OSError):
         pass
     sample_traffic(node)
@@ -1231,19 +1235,48 @@ def act_move(node, args):
     return {"ok": True, "message": ("Moving Transmission to %s (once it's free)." % to) if to else "Transmission goes wherever's free."}
 
 
+_hand = {"at": 0, "on": None}  # (the turtle's button: when it was last pressed, and which way)
+
+
+def set_turtle(node, on):
+    """The cluster's Transmission's turtle on or off; its status here says so at once, not at the next look."""
+    ask_tr(node, "session-set", {"alt-speed-enabled": bool(on)})
+    _stats["turtle"] = bool(on)
+
+
 def act_turtle(node, args):
     try:
-        ask_tr(node, "session-set", {"alt-speed-enabled": bool(args.get("on"))})
+        set_turtle(node, args.get("on"))
     except (RuntimeError, OSError) as e:
         return {"ok": False, "error": str(e)}
+    _hand.update(at=time.time(), on=bool(args.get("on")))
     return {"ok": True, "message": "Turtle %s." % ("on" if args.get("on") else "off")}
+
+
+# (for modules/wifi.py: the turtle on while a device is on this device's own network)
+def turtle_on(node):
+    """The cluster's Transmission's turtle: on, off, or None (not answering, or running nowhere just now)."""
+    try:
+        return bool(ask_tr(node, "session-get", {"fields": ["alt-speed-enabled"]}, timeout=5).get("alt-speed-enabled"))
+    except (RuntimeError, OSError, ValueError):
+        return None
+
+
+def turtle_by_hand():
+    """The turtle's button on the page: {"at": when it was last pressed, "on": which way}."""
+    return dict(_hand)
+
+
+def tr_seconds(node):
+    """How long the cluster's Transmission has been running, in seconds."""
+    return float((ask_tr(node, "session-stats", {}, timeout=5).get("current-stats") or {}).get("secondsActive") or 0)
 
 
 def act_torrents(node, args):
     try:
         t = ask_tr(node, "torrent-get", {"fields": ["id", "name", "percentDone", "status", "rateDownload", "rateUpload", "downloadDir", "errorString", "eta", "totalSize",
                                                     "hashString", "downloadedEver", "uploadedEver", "queuePosition", "peersConnected", "addedDate",
-                                                    "metadataPercentComplete"]})
+                                                    "metadataPercentComplete", "uploadRatio"]})
     except (RuntimeError, OSError) as e:
         return {"ok": False, "error": str(e)}
     return {"ok": True, "torrents": t.get("torrents", [])}
@@ -1496,6 +1529,22 @@ ACTIONS = {
 }
 
 
+def ratio_words(up, down):
+    """What's been sent over what's been received, written as Transmission writes a ratio (cut, not rounded: two
+    places below 10, one below 100, whole numbers above); ∞ for something sent with nothing received; None while
+    nothing's been either."""
+    if not isinstance(up, (int, float)) or not isinstance(down, (int, float)) or up < 0 or down < 0:
+        return None
+    if not down:
+        return "∞" if up else None
+    r = up / float(down)
+    if r < 10:
+        return "%.2f" % (int(r * 100 + 1e-9) / 100.0)
+    if r < 100:
+        return "%.1f" % (int(r * 10 + 1e-9) / 10.0)
+    return "%d" % int(r)
+
+
 def status(node):
     ok, why = free(node)
     here = unit_active(node)
@@ -1519,11 +1568,13 @@ def status(node):
             parts.append("keeps Transmission's files; its torrents aren't moved in yet")
         else:
             if mem.get("runner") and not mem.get("handing") and time.time() - _stats["at"] < 30:
+                ratio = ratio_words(_stats.get("everUp"), _stats.get("everDown"))
                 out.update(torrents=_stats.get("torrents"), down=_stats.get("down"), up=_stats.get("up"), turtle=_stats.get("turtle"),
-                           session=_stats.get("session") or {})
+                           session=_stats.get("session") or {}, everUp=_stats.get("everUp"), everDown=_stats.get("everDown"), ratio=ratio)
                 kb = lambda b: "%.1f MB/s" % (b / 1e6) if b >= 1e6 else "%d KB/s" % round(b / 1e3)
-                parts.append("Transmission on %s · %d torrents · ↓ %s ↑ %s%s" % (mem.get("runner"), _stats.get("torrents") or 0, kb(_stats.get("down") or 0),
-                                                                                  kb(_stats.get("up") or 0), " · turtle on" if _stats.get("turtle") else ""))
+                parts.append("Transmission on %s · %d torrents · ↓ %s ↑ %s%s%s" % (mem.get("runner"), _stats.get("torrents") or 0, kb(_stats.get("down") or 0),
+                                                                                    kb(_stats.get("up") or 0), " · all-time ratio %s" % ratio if ratio else "",
+                                                                                    " · turtle on" if _stats.get("turtle") else ""))
             else:
                 parts.append("Transmission: moving to another device" if mem.get("handing") else "Transmission: starting on %s" % mem.get("runner") if mem.get("runner") else "Transmission: waiting for a free device")
             if _fwd["error"]:

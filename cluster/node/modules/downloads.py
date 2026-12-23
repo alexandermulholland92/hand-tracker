@@ -2483,9 +2483,13 @@ def end_turn(node, now):
 
 def held(node):
     """(the home) Why copying to it waits just now, else "": its Transmission's turtle is on (the turtle service turns it
-    on while Jellyfin plays; or it was turned on by hand) (the user, 2026-12-16: "Hold cluster work during play")."""
+    on while Jellyfin plays, modules/wifi.py while a device is on its own network; or it was turned on by hand) (the
+    user, 2026-12-16: "Hold cluster work during play")."""
     P = _presets
-    return "its Transmission's turtle is on (Jellyfin playing)" if P.get("ok") and P.get("turtle") and time.time() - P["at"] < PRESETS_KEEP_S else ""
+    if not (P.get("ok") and P.get("turtle") and time.time() - P["at"] < PRESETS_KEEP_S):
+        return ""
+    w = (getattr(node, "modules", None) or {}).get("wifi")
+    return "its Transmission's turtle is on (%s)" % ((w and w.mod.turtle_why(node)) or "Jellyfin playing")
 
 
 def others_waiting(node, mem, now, hid):
@@ -3406,8 +3410,9 @@ def act_list(node, args):
                 mine = part_got(p, r, size)
                 got += mine
                 turn = _turn["holder"] == [e["id"], idx] and bool(p.get("batch"))
+                # (upEver: what its computer has sent of it, for the download's ratio on its card)
                 parts.append({"device": p["device"], "state": p["state"], "pct": pct, "down": r.get("down") or 0, "up": r.get("up") or 0,
-                              "empty": bool(e.get("files")) and not part_ranges(e, p),
+                              "upEver": r.get("upEver") or 0, "empty": bool(e.get("files")) and not part_ranges(e, p),
                               "peers": r.get("peers"), "eta": r.get("eta"), "error": r.get("error") or "", "size": size, "got": mine,
                               "copied": size if p["state"] == "copied" else min(size, p.get("copiedBytes") or 0), "turn": turn, "wrong": p.get("wrong", 0),
                               "heard": bool(b) and now - b["at"] < FRESH_S, "free": b.get("free"), "why": b.get("why") or "",
@@ -3432,7 +3437,7 @@ def act_list(node, args):
                         "created": e["created"], "size": e.get("size"), "pct": had + (1 - had) * frac if had is not None else frac,
                         "copied": sum(p["copied"] for p in parts), "got": min(got, want) if want is not None else got, "want": want,
                         "parts": parts, "check": e.get("check"), "fromTr": bool(e.get("tr")), "had": had, "unsplit": unsplit,
-                        "queued": _queued.get(e["id"]), "canSplit": can_split_more(e)})
+                        "queued": _queued.get(e["id"]), "canSplit": can_split_more(e), "canKeep": can_keep(e)})
         computers = [{"name": n, "ready": b.get("ready"), "free": b.get("free"), "why": b.get("why") or "", "room": b.get("room"),
                       "reserve": b.get("reserve"), "net": b.get("net"), "pieces": b.get("pieces"), "sets": b.get("sets"), "heard": now - b["at"] < FRESH_S,
                       "lowRoom": bool(b.get("lowRoom")), "helps": b.get("helps") or 0}
@@ -3678,7 +3683,7 @@ def act_unsplit(node, args):
             b64 = meta_b64(node, did)
             if not b64:
                 return {"ok": False, "error": "Its own torrent file is missing here."}
-            A.ask_tr(node, "torrent-add", {"metainfo": b64, "download-dir": folder, "paused": True}, timeout=30)
+            added = bool((A.ask_tr(node, "torrent-add", {"metainfo": b64, "download-dir": folder, "paused": True}, timeout=30) or {}).get("torrent-added"))
             tell_tr_levels(node, e)  # (its files' priorities, those not downloaded too, as they were set here)
             got = A.ask_tr(node, "torrent-get", {"ids": [h], "fields": ["hashString", "files", "wanted", "status"]}, timeout=15).get("torrents") or []
             t = next((x for x in got if str(x.get("hashString") or "").lower() == h), None)
@@ -3706,8 +3711,9 @@ def act_unsplit(node, args):
             if named is None:
                 return {"ok": False, "error": "Its files in the cluster's Transmission aren't as its torrent file lists them."}
             inc = from_linux(node, session.get("incomplete-dir") or "") if session.get("incomplete-dir-enabled") and session.get("incomplete-dir") else None
+            # (was: what this changed, for Keep splitting to put back: act_keep_split)
             e["tr"] = {"names": named[0], "incomplete": inc, "suffix": session.get("rename-partial-files") is not False, "wasRunning": True,
-                       "had": None, "missing": None, "unsplit": time.time()}
+                       "had": None, "missing": None, "unsplit": time.time(), "was": {"after": e["after"], "added": added}}
             e["after"] = "home"
             mem.save()
     if state == "metadata":
@@ -3721,6 +3727,76 @@ def act_unsplit(node, args):
     node.event("downloads", "%s: no longer split; %s stop downloading it and copy what they have to %s." % (e["name"], who, node.name))
     return {"ok": True, "message": "%s isn't split any more: %s stop downloading it and copy the pieces they have to %s, one at a time; then %s's "
                                    "Transmission checks them and downloads the rest." % (e["name"], who, node.name, node.name)}
+
+
+def act_keep_split(node, args):
+    """A stopped split going on after all, while its computers still copy what they have (the user, 2026-12-22: "First
+    add the option to keep splitting after you select stop splitting"): each has the rest of its own share to download
+    again, as before it was stopped; what was copied meanwhile stays, and isn't copied twice. One split as it was added
+    is taken out of the cluster's Transmission again, where stopping it had put it (its files stay: they're the ones its
+    pieces are copied into without it too), and who seeds it in the end is as it was. One its Transmission began or had
+    before, or keeps in other files (its folder for unfinished ones), stays there, paused till its pieces are here."""
+    if not is_home(node):
+        return {"ok": False, "error": "Ask the device that keeps Transmission's files."}
+    did = str(args.get("id") or "")
+    with _lock:
+        e = entry_of(book(node), did)
+        if not e:
+            return {"ok": False, "error": "No such download."}
+        tr = e.get("tr") or {}
+        if not tr.get("unsplit"):
+            return {"ok": False, "error": "Its split isn't stopped."}
+        if not can_keep(e):
+            return {"ok": False, "error": "What its computers had is all on %s now, for its Transmission to check. Once it has, Split between computers, on its "
+                                          "card in the list, splits the rest again." % node.name}
+        h, stopped_at, was = e["hash"], tr["unsplit"], tr.get("was") or {}
+        out = tr.get("had") is None and all(part_path(e, i) == dest_of(e, i) + ".part" for i, nm in enumerate(tr["names"]) if nm is not None)
+        _finishing.add(did)  # (held: not handed back, stopped or removed meanwhile)
+    try:
+        if out:
+            A, added = apps_mod(node), was.get("added")
+            # (there already as it was stopped: from before, or put there by this same stop, refused halfway the first time
+            # (its Transmission slow to answer) and pressed again; a stop from before 2026-12-22 doesn't say. Told apart
+            # by when it was added)
+            if not added:
+                t = (A.ask_tr(node, "torrent-get", {"ids": [h], "fields": ["hashString", "addedDate"]}, timeout=15).get("torrents") or [None])[0]
+                added = t is None or abs((t.get("addedDate") or 0) - stopped_at) < 120
+            if added:
+                A.ask_tr(node, "torrent-remove", {"ids": [h], "delete-local-data": False}, timeout=30)
+            out = added
+        with _lock:
+            mem = book(node)
+            if out:
+                del e["tr"]
+                e["after"] = was.get("after") or "home"
+            else:
+                for k in ("unsplit", "was"):
+                    e["tr"].pop(k, None)
+            for idx, p in enumerate(e["parts"]):
+                if p.get("ranges") is not None and not p.get("stopped"):  # (cut down to what it had: all of its share again)
+                    del p["ranges"]
+                    p["state"] = "downloading"
+                if p["state"] == "downloading":
+                    _rates.pop((did, idx), None)  # (its speed watched from now: another doesn't take over some of it as it starts again)
+            for key in [k for k in _needs if k[0] == did]:  # (what each copies, worked out again; stopped again later, from what it has then)
+                del _needs[key]
+            mem.save()
+            going = sorted({p["device"] for p in e["parts"] if p["state"] == "downloading"})
+            paused = bool(e.get("paused"))
+    except (RuntimeError, OSError) as ex:
+        return {"ok": False, "error": "The cluster's Transmission: %s" % ex}
+    finally:
+        _finishing.discard(did)
+    does = "its computers have all of it already, only the copying is left" if not going else \
+        "%s %s" % (", ".join(going), "goes on downloading its share" if len(going) == 1 else "go on downloading their shares")
+    node.event("downloads", "%s: split again; %s." % (e["name"], does))
+    return {"ok": True, "message": "%s is split again: %s%s." % (e["name"], does, " once it's resumed (it's paused)" if paused and going else "")}
+
+
+def can_keep(e):
+    """Whether a stopped split can go on after all (act_keep_split): what its computers had isn't all handed to the
+    cluster's Transmission yet."""
+    return bool((e.get("tr") or {}).get("unsplit")) and e["state"] == "downloading" and not e.get("given") and e["id"] not in _finishing
 
 
 def act_split(node, args):
@@ -4013,6 +4089,7 @@ ACTIONS = {
     "split": {"run": act_split, "hidden": True},
     "splitPlan": {"run": act_split_plan, "hidden": True},
     "unsplit": {"run": act_unsplit, "hidden": True},
+    "keepSplit": {"run": act_keep_split, "hidden": True},
     "reannounce": {"run": act_reannounce, "hidden": True},
     "copyCap": {"run": act_copy_cap, "hidden": True},
     "files": {"run": act_files, "hidden": True},
@@ -4044,7 +4121,7 @@ def part_devices(node):
         return {p["device"] for e in book(node)["list"] for p in e.get("parts") or [] if p.get("device")}
 
 
-for _name in ("add", "pause", "after", "remove", "split", "unsplit", "copyCap", "filePriority"):
+for _name in ("add", "pause", "after", "remove", "split", "unsplit", "keepSplit", "copyCap", "filePriority"):
     ACTIONS[_name]["run"] = told_at_once(ACTIONS[_name]["run"])
 
 

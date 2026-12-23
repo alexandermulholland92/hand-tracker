@@ -715,6 +715,7 @@
     if (m.name === "rig" && st.cameras && st.cameras.length) block.append(cameraLine(st.cameras));
     if (m.name === "rig" && st.space) block.append(el("div", { className: "cams" }, `Space: ${st.space}`));
     if (m.name === "health" && st.boots && st.boots.length) block.append(bootsBox(st.boots));
+    if (m.name === "wifi" && live) block.append(hotspotBox(pi) || "");
     if (m.name === "installs" && (st.apps || []).some((x) => x.here)) {
       block.append(el("div", { className: "cams" }, `Here: ${st.apps.filter((x) => x.here).map((x) => (x.version ? `${x.name} ${x.version}` : x.name)).join(", ")}`));
     }
@@ -742,6 +743,23 @@
     // (Hand Tracker's apps, modules/installs.py: only the ones not on that device, where it can put them in, one at a time)
     if (m.name === "installs" && a.name.startsWith("install-")) return !!st.canInstall && !st.doing && (st.apps || []).some((x) => `install-${x.slug}` === a.name && !x.here);
     return true;
+  }
+
+  // Who's on a device's own network (modules/wifi.py's onIt), on its card and by the turtle's button: each turns
+  // Transmission's turtle on while it's there, unless it's ignored (the user, 2026-12-22: "have it so that when someone
+  // joins pis hotspot it turns on turtle mode for transmission", "make a toggle to ignore a device").
+  const hereFor = (s) => (s == null ? "here now" : s < 90 ? "just joined" : s < 5400 ? `here for ${Math.round(s / 60)} min` : `here for ${Math.round(s / 3600)} h`);
+  const TURTLE_FOR = { ours: "Transmission's turtle is on while they're here", theirs: "Transmission's turtle was on already",
+    manual: "the turtle was turned off by hand, so it stays off till they've left" };
+  function hotspotBox(pi) {
+    const st = (mod(pi.node, "wifi") || {}).status || {};
+    if (!st.own || !(st.onIt || []).length) return null;
+    return el("div", { className: "split-pick" }, el("div", { className: "summary" }, `On ${st.own.ssid}${TURTLE_FOR[st.turtle] ? `: ${TURTLE_FOR[st.turtle]}` : ""}`),
+      st.onIt.map((d) => {
+        const cb = el("input", { type: "checkbox", checked: !!d.ignored, title: "An ignored device doesn't turn Transmission's turtle on" });
+        cb.onchange = () => act(pi, "wifi", "ignore", { id: d.id, on: cb.checked });
+        return el("label", { className: d.away ? "off" : "" }, cb, el("span", {}, `Ignore ${d.name}`), el("span", { className: "why" }, d.away ? "not here now" : hereFor(d.s)));
+      }));
   }
 
   // Its last starts and why (health.py: after a restart, a shutdown, its power cut, or a freeze), newest first.
@@ -1024,6 +1042,18 @@
   // (an eta given: a number of seconds, not none at all; Number(null) is 0, which said "under a minute left" for every
   // part by pieces, whose computers said none: the user, 2026-12-13: "it always says less than 1 minute remaining when split")
   const etaOf = (x) => (x === null || x === undefined || x === "" || !Number.isFinite(Number(x)) ? -1 : Number(x));
+  // A torrent's ratio (what it has sent over its size), written as Transmission writes it: cut, not rounded, to two
+  // places below 10, one below 100, whole above; -2 from Transmission: ∞; -1: – ; none given (a device's service from
+  // before ratios): nothing (the user, 2026-12-22: "Make transmission show the total ratio as well as the ratio for
+  // each torrent")
+  function ratioWords(r) {
+    if (r === undefined || r === null) return "";
+    if (r === -2) return "ratio ∞";
+    if (typeof r !== "number" || !Number.isFinite(r) || r < 0) return "ratio –";
+    if (r < 10) return "ratio " + (Math.floor(r * 100 + 1e-9) / 100).toFixed(2);
+    if (r < 100) return "ratio " + (Math.floor(r * 10 + 1e-9) / 10).toFixed(1);
+    return "ratio " + Math.floor(r);
+  }
   // A Transmission torrent's, as it says (its eta: seconds; -1 or -2 while it can't tell), while it downloads.
   function torrentLeft(t) {
     if (t.status !== 4 || (Number(t.percentDone) || 0) >= 1) return "";
@@ -1399,6 +1429,7 @@
     $("trWarn").textContent = (st.warnings || []).map((w) => "⚠ " + w).join("  ");
     $("trTurtle").textContent = st.turtle ? "Turtle off" : "Turtle on";
     $("trTurtle").onclick = () => act(home, "apps", "turtle", { on: !st.turtle });
+    $("trOnIt").replaceChildren(hotspotBox(home) || "");
     const runners = ((data && data.nodes) || []).filter((p) => p.answering && mod(p.node, "apps") && mod(p.node, "apps").on);
     $("trWhere").replaceChildren(el("option", { value: "", textContent: "wherever's free", selected: !st.prefer }),
       ...runners.map((p) => el("option", { value: p.name, textContent: p.name + ((mod(p.node, "apps").status || {}).canRun ? "" : " (its switch is off)"), selected: st.prefer === p.name })));
@@ -1425,7 +1456,7 @@
     $("trList").replaceChildren(torrents.error ? el("div", { className: "warn-line" }, "⚠ " + torrents.error) : "", ...list.map((t) => {
       const b = el("button", { textContent: t.status === 0 ? "Resume" : "Pause" });
       b.onclick = () => act(home, "apps", "torrent", { do: t.status === 0 ? "start" : "stop", ids: [t.id] }).then(() => loadTorrents(true));
-      const bits = [STATUS[t.status] || "", torrentLeft(t), homeRel(t.downloadDir, add.browsing && add.browsing.home)];
+      const bits = [STATUS[t.status] || "", torrentLeft(t), ratioWords(t.uploadRatio), homeRel(t.downloadDir, add.browsing && add.browsing.home)];
       const key = /^[0-9a-f]{40}$/i.test(t.hashString || "") ? t.hashString.toLowerCase() : null;
       const [done, pct] = percent(t);
       // (split between computers just now: it waits here meanwhile, its Resume with it; else, one begun can be)
@@ -1741,6 +1772,12 @@
         onclick: () => send("unsplit", {}, d.state === "metadata" ? `Stop splitting ${d.name}? ${home.name}'s Transmission gets its list of files and downloads all of it; the copy on ${who} is deleted.` :
           `Stop splitting ${d.name}? ${who} stop downloading it and copy the pieces they have to ${home.name}, one at a time; then ${home.name}'s Transmission checks them and downloads the rest. Nothing downloaded is lost.`) }));
     }
+    // (its split stopped, its computers still copying what they have: going on after all, each with its own share; the
+    // user, 2026-12-22: "First add the option to keep splitting after you select stop splitting". canKeep: a home that can)
+    if (d.canKeep) {
+      buttons.push(el("button", { textContent: "Keep splitting", title: "Its computers go on downloading their shares, as before Stop splitting",
+        onclick: () => send("keepSplit", {}) }));
+    }
     // (a torrent the cluster's Transmission began: its own files stay, and it goes on by itself; a split stopped: what's
     // copied so far stays, and its Transmission gets the rest)
     buttons.push(d.fromTr && d.state !== "checking" ? (d.unsplit ? el("button", { textContent: "Stop copying",
@@ -1756,12 +1793,16 @@
     const where = {
       metadata: `getting its list of files on ${who}`,
       downloading: allCopied ? `all copied: ${home.name} puts it together` : d.unsplit ? `no longer split: what ${who} have is copied into ${home.name}'s Transmission's files` :
-        d.fromTr ? `split between ${who}: the pieces ${home.name}'s Transmission was missing (it had ${pct1(d.had)})` :
+        d.fromTr && d.had != null ? `split between ${who}: the pieces ${home.name}'s Transmission was missing (it had ${pct1(d.had)})` :
         d.split ? `split between ${who} (${d.split === "files" ? "by files" : "by pieces"})` : `on ${who}`,
       checking: d.fromTr ? `on ${home.name}: its Transmission checks the pieces${checks}, then goes on` : `on ${home.name}: its Transmission checks it${checks}, then seeds it`,
       seeding: d.parts.some((p) => p.device === home.name) ? `on ${home.name}; ${who} keep seeding their parts of it` : `on ${home.name}, not seeded there; ${who} ${keep} seeding it`,
       failed: "stopped",
     }[d.state] || d.state;
+    // (its ratio: what its computers have sent of it, over its size; one the cluster's Transmission began has its own
+    // on its card in the list below)
+    const sent = d.parts.reduce((s, p) => s + (Number(p.upEver) || 0), 0), whole = d.want || d.size;
+    const ratio = d.fromTr || !d.parts.some((p) => "upEver" in p) ? "" : ratioWords(whole > 0 ? sent / whole : sent ? -2 : -1);
     const then = d.state === "checking" || d.state === "seeding" || d.state === "failed" ? "" : d.unsplit ? ` · then it checks them and downloads the rest` :
       d.fromTr ? ` · copied into ${home.name}'s files as it goes, then its Transmission goes on` :
       d.after === "home" ? ` · then ${home.name} takes it over` : ` · then ${who} ${keep} seeding it`;
@@ -1771,7 +1812,7 @@
       // (what all its computers have downloaded so far, of its size: the user, 2026-12-14, "Something like 57 megabytes
       // out of 2 gigabytes")
       el("div", { className: "cams" }, `${d.state === "downloading" && d.want != null ? `${bytes(d.got || 0)} of ${bytes(d.want)} · ` : ""}${where}${then} · ` +
-        `into ${homeRel(d.folder, add.browsing && add.browsing.home)}${d.paused ? (d.pauseCopy ? ` · paused (still copying to ${home.name})` : " · paused") : ""}` +
+        `${ratio ? ratio + " · " : ""}into ${homeRel(d.folder, add.browsing && add.browsing.home)}${d.paused ? (d.pauseCopy ? ` · paused (still copying to ${home.name})` : " · paused") : ""}` +
         // (one waiting its place in pi's Transmission's queues: paused on its computers, still copying what they have)
         (d.queued ? ` · waits its place: ${home.name}'s Transmission ${d.queued === "download" ? "downloads" : "seeds"} at most ${queueSize(d.queued)} at once` +
           ` (downloads on other computers among them); what's finished is still copied to ${home.name}` : "") +

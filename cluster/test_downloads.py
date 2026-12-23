@@ -30,7 +30,9 @@ stand-in pieces.py does a part by pieces the same way. Checked:
   between computers" -> "Copy first, then pi"), by pieces and by files: the computers stop downloading it and copy the
   pieces they have into pi's Transmission's files, which checks them and downloads the rest; a magnet link still
   getting its list of files, straight to pi's Transmission; and a part by pieces' time left (it said "under a minute"
-  all along).
+  all along);
+- a stopped split kept on with after all (the user, 2026-12-22: "First add the option to keep splitting after you select
+  stop splitting"): each computer goes on with its own share, what was copied meanwhile isn't copied again.
 """
 
 import base64
@@ -1030,6 +1032,215 @@ def hand_back_after_restart():
           first == (False, True, []) and "torrent-verify" in again and "torrent-start" in again and last == (False, ["pie"]), (first, again, last))
 
 
+def keep_splitting():
+    """(in this process, the module itself) A split stopped, then kept on with after all (the user, 2026-12-22: "First add
+    the option to keep splitting after you select stop splitting"): each computer has all of its share to download again,
+    what was copied stays copied; stopped again later, each copies what it has by then. One split as it was added is out
+    of pi's Transmission again (its files left), who seeds it after as it was; one pi's Transmission began, or had before,
+    or keeps in other files, stays there. Not once it's being handed back."""
+    sys.path.insert(0, os.path.join(HERE, "node", "modules"))
+    import downloads as D
+
+    class Mem(dict):
+        def save(self):
+            pass
+
+    class Node:
+        name, simulate, state_dir = "pi", True, "."
+        mem = Mem()
+
+        def memory(self, module):
+            return self.mem if module == "downloads" else {}
+
+        def event(self, *a, **k):
+            pass
+
+        def setting(self, *a):
+            return None
+
+    asked, has, incomplete = [], {}, [None]  # (has: pi's Transmission's torrents: hash -> when added)
+
+    class TR:
+        def top_of(self, folder):
+            return None
+
+        def home_dir(self):
+            return folder
+
+        def ask_tr(self, node, method, args=None, timeout=10):
+            h = (args.get("ids") or [None])[0]
+            asked.append((method, h, args.get("delete-local-data")))
+            if method == "torrent-add":
+                h = args["metainfo"]  # (meta_b64 below: its hash)
+                if h in has:
+                    return {"torrent-duplicate": {"hashString": h}}
+                has[h] = time.time()
+                return {"torrent-added": {"hashString": h}}
+            if method == "torrent-get":
+                return {"torrents": [{"hashString": h, "addedDate": int(has[h]), "status": 0, "wanted": [True],
+                                      "files": [{"name": "Film/a", "length": 1000}]}] if h in has else []}
+            if method == "session-get":
+                return {"incomplete-dir": incomplete[0], "incomplete-dir-enabled": bool(incomplete[0]), "rename-partial-files": True}
+            if method == "torrent-remove":
+                has.pop(h, None)
+            return {}
+
+    node, now = Node(), time.time()
+    folder = tempfile.mkdtemp(prefix="ht-keep-test-")
+    mem = D.book(node)
+
+    def add(n, tr=None, after="home"):  # (10 pieces of 100 bytes: pie's 2 to 5, rhubarb's 6 to 9; pi's Transmission has 0 and 1 of one it began)
+        e = {"id": "d%010d" % n, "hash": str(n) * 40, "name": "Film %d" % n, "folder": folder, "after": after, "split": "pieces", "state": "downloading", "created": now,
+             "paused": False, "files": [["Film/a", 1000]], "pieceLength": 100, "pieces": 10, "size": 1000, "pads": [],
+             "parts": [{"device": d, "pieces": [a, b], "want": [[a, b]], "state": "downloading", "copied": [0, 0], "copiedBytes": 0} for d, a, b in (("pie", 2, 6), ("rhubarb", 6, 10))]}
+        if tr:
+            e["tr"] = tr
+        mem["list"].append(e)
+        return e
+
+    def word(e, device, pieces, left):  # (a computer's word: the pieces it has of its part; twice, as every few seconds)
+        bits = base64.b64encode(D.bits_of(sum(D.bit(k, 10) for k in pieces), 10)).decode()
+        for _ in range(2):
+            a = D.take_word(node, {"worker": device, "ready": True, "free": True, "pieces": True, "sets": True, "copyV": D.COPY_V, "torrents": [
+                {"hash": e["hash"], "pieces": True, "bits": bits, "left": left, "meta": 1, "wantedOk": True, "size": 400, "pct": 1 - left / 400.0, "down": 0}]})
+        return next((w for w in a["want"] if w["id"] == e["id"]), {})
+
+    def stop(e):
+        a = D.act_unsplit(node, {"id": e["id"]})
+        if a.get("ok"):
+            e["tr"]["unsplit"] -= 60  # (a while ago: the computers' words since then are of it stopped)
+        return a
+
+    def copy_all(e, idx):  # (what a part has to copy now, as copied)
+        p = e["parts"][idx]
+        D.set_got(e, p, D.got_of(e, p) | D.need_of(e, idx, p)[0])
+        D.settle(node, e, idx, p)
+
+    listed = lambda m: sorted(D.mask_pieces(m, 10))
+    names = ("_presets", "_limits", "_limits_were", "_queued", "_asks", "_seen", "_reports", "_beats", "_turn", "_rates", "_needs")
+    keep = {n: dict(getattr(D, n)) for n in names}
+    fns = D.nudge, D.is_home, D.apps_mod, D.meta_b64
+    D.nudge, D.is_home, D.apps_mod = lambda *x: None, lambda n: True, lambda n: TR()
+    D.meta_b64 = lambda n, did: entry_hash[did]
+    entry_hash, out = {}, {}
+    try:
+        D._turn.update(holder=None, rest=now + 3600)  # (no turns to copy given here: what's copied is set below)
+        # One its Transmission began: pie stopped with 2 of its 4 pieces, both copied; rhubarb had all of its share
+        e = add(1, {"names": ["Film/a"], "incomplete": None, "suffix": True, "wasRunning": True, "had": 0.2, "missing": 8, "left": 800, "want": 1000})
+        has[e["hash"]] = now - 9999
+        notyet = D.act_keep_split(node, {"id": e["id"]})
+        stop(e)
+        word(e, "rhubarb", [6, 7, 8, 9], 0)
+        told = word(e, "pie", [2, 3], 200)
+        p, q = e["parts"]
+        out["stopped"] = (p["state"], p.get("ranges"), q["state"], q.get("ranges"), told.get("paused"), D.can_keep(e), D.act_list(node, {})["downloads"][-1]["canKeep"])
+        copy_all(e, 0)
+        out["copied"] = (p["state"], listed(D.got_of(e, p)))
+        D._rates[(e["id"], 0)] = [5.0, now - 999]
+        said = D.act_keep_split(node, {"id": e["id"]})
+        out["kept"] = (p["state"], p.get("ranges"), q["state"], listed(D.need_of(e, 0, p)[0]), listed(D.got_of(e, p)), (e["id"], 0) in D._rates, "unsplit" in e["tr"], D.can_keep(e))
+        told = word(e, "pie", [2, 3, 4], 100)
+        out["on"] = (told.get("paused"), p["state"], listed(D.ready_of(e, 0, p, now)))  # (only the one it finished since)
+        # ...stopped again: what it has by then (its need isn't the first stop's)
+        stop(e)
+        word(e, "pie", [2, 3, 4], 100)
+        out["again"] = (p["state"], p.get("ranges"), listed(D.need_of(e, 0, p)[0] & ~D.got_of(e, p)))
+        out["began"] = (said, notyet, [a for a in asked if a[0] == "torrent-remove"], e["hash"] in has)
+        # One split as it was added, the computers to seed it after: out of pi's Transmission again, its files left
+        del asked[:]
+        f = add(2, after="keep")
+        entry_hash[f["id"]] = f["hash"]
+        stop(f)
+        word(f, "pie", [2], 300)
+        was = (f["after"], f["hash"] in has, f["parts"][0]["state"])
+        a = D.act_keep_split(node, {"id": f["id"]})
+        out["added"] = (was, a.get("ok"), "tr" in f, f["after"], f["hash"] in has, [x for x in asked if x[0] == "torrent-remove"], [x["state"] for x in f["parts"]])
+        # ...one pi's Transmission had before too: left there, paused till its pieces are here
+        g = add(3)
+        entry_hash[g["id"]] = g["hash"]
+        has[g["hash"]] = now - 9999
+        stop(g)
+        a = D.act_keep_split(node, {"id": g["id"]})
+        out["before"] = (a.get("ok"), g.get("tr", {}).get("names"), "unsplit" in g.get("tr", {}), g["hash"] in has)
+        # ...the stop refused halfway (pi's Transmission took it, then didn't answer), pressed again: taken out all the same
+        k = add(8, after="keep")
+        entry_hash[k["id"]] = k["hash"]
+
+        class Slow(TR):
+            def ask_tr(self, node, method, args=None, timeout=10):
+                if method == "torrent-get":
+                    raise OSError("timed out")
+                return TR.ask_tr(self, node, method, args, timeout)
+        D.apps_mod = lambda n: Slow()
+        first = stop(k)
+        D.apps_mod = lambda n: TR()
+        half = (first.get("ok"), "tr" in k, k["hash"] in has)
+        second = stop(k)
+        a = D.act_keep_split(node, {"id": k["id"]})
+        out["halfway"] = (half, second.get("ok"), a.get("ok"), "tr" in k, k["after"], k["hash"] in has)
+        # ...one whose Transmission has a folder for unfinished files: its pieces go there, so it stays with it
+        incomplete[0] = os.path.join(folder, "unfinished")
+        i = add(4)
+        entry_hash[i["id"]] = i["hash"]
+        stop(i)
+        a = D.act_keep_split(node, {"id": i["id"]})
+        out["elsewhere"] = (a.get("ok"), "tr" in i, i["hash"] in has)
+        incomplete[0] = None
+        # ...stopped before this (nothing said of what the stop changed): by when pi's Transmission got it
+        old = []
+        for n, ago in ((5, 1), (6, 9999)):
+            o = add(n)
+            entry_hash[o["id"]] = o["hash"]
+            stop(o)
+            o["tr"].pop("was")
+            has[o["hash"]] = o["tr"]["unsplit"] - ago
+            a = D.act_keep_split(node, {"id": o["id"]})
+            old.append((a.get("ok"), "tr" in o, o["hash"] in has, o["after"]))
+        out["old"] = old
+        # Being handed back, or its Transmission checking it: too late; its Transmission not answering: nothing changed
+        stop(e)
+        D._finishing.add(e["id"])
+        late = [D.act_keep_split(node, {"id": e["id"]})]
+        D._finishing.discard(e["id"])
+        e["state"] = "checking"
+        late.append(D.act_keep_split(node, {"id": e["id"]}))
+        r = add(7)
+        entry_hash[r["id"]] = r["hash"]
+        stop(r)
+        before = json.dumps(r, sort_keys=True)
+
+        class Down(TR):
+            def ask_tr(self, node, method, args=None, timeout=10):
+                raise RuntimeError("not answering")
+        D.apps_mod = lambda n: Down()
+        late.append(D.act_keep_split(node, {"id": r["id"]}))
+        out["late"] = ([x.get("ok") for x in late], "Split between computers" in late[0].get("error", ""), json.dumps(r, sort_keys=True) == before, r["id"] in D._finishing)
+    finally:
+        D.nudge, D.is_home, D.apps_mod, D.meta_b64 = fns
+        for n in names:
+            getattr(D, n).clear()
+            getattr(D, n).update(keep[n])
+        D._finishing.clear()
+        mem["list"], mem["drops"] = [], []
+        sys.path.pop(0)
+        shutil.rmtree(folder, ignore_errors=True)
+    check("A stopped split kept on with after all: each computer has all of its share to download again, what was copied stays (only what's finished since is copied)",
+          out["stopped"] == ("downloaded", [[0, 200, 400]], "downloaded", None, True, True, True) and out["copied"] == ("copied", [2, 3])
+          and out["kept"] == ("downloading", None, "downloaded", [2, 3, 4, 5], [2, 3], False, False, False) and out["on"] == (False, "downloading", [4]), out)
+    check("...stopped again later: each copies what it has by then; one pi's Transmission began stays in it, paused; refused where it isn't stopped",
+          out["again"] == ("downloaded", [[0, 200, 500]], [4]) and out["began"][0].get("ok") and "pie goes on downloading its share" in out["began"][0].get("message", "")
+          and out["began"][1].get("ok") is False and out["began"][2:] == ([], True), out)
+    check("...one split as it was added: out of pi's Transmission again, its files left there; the computers keep seeding it after, as chosen",
+          out["added"] == (("home", True, "downloaded"), True, False, "keep", False, [("torrent-remove", "2" * 40, False)], ["downloading", "downloading"]), out)
+    check("...one pi's Transmission had before, or keeps in its folder for unfinished files: stays there; one stopped before this, by when it was added",
+          out["before"] == (True, ["Film/a"], False, True) and out["elsewhere"] == (True, True, True)
+          and out["old"] == [(True, False, False, "home"), (True, True, True, "home")], out)
+    check("...a stop pi's Transmission refused halfway (it had taken it already), pressed again: out of it again all the same",
+          out["halfway"] == ((False, False, True), True, True, False, "keep", False), out["halfway"])
+    check("...too late once it's handed back (said how to split it again); its Transmission not answering: nothing changed",
+          out["late"] == ([False, False, False], True, True, False), out)
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
@@ -1041,6 +1252,7 @@ def main():
     presets_and_pacing()
     hand_back_after_restart()
     regot_shared_pieces()
+    keep_splitting()
     tmp = tempfile.mkdtemp(prefix="ht-downloads-test-")
     home = os.path.join(tmp, "home")
     gtk = os.path.join(home, ".config", "transmission")
@@ -1471,6 +1683,33 @@ def main():
         dropped13 = wait_for(lambda: not any(own_has(n, h13) for n in devs13) and not any(os.path.exists(os.path.join(tmp, n + "-downloads", e13["id"])) for n in devs13), 30)
         check("...and the computers' copies deleted (it isn't kept seeding there: pi has it)", bool(dropped13))
 
+        # ...one split by files kept on with after all (the user, 2026-12-22: "First add the option to keep splitting after
+        # you select stop splitting"): out of pi's Transmission again, its computers go on with their own files and seed
+        # them after, as chosen when it was added
+        raw23, h23, files23 = make_torrent(swarm, "Kept Show", [("a.mkv", 2400000), ("b.mkv", 2000000), ("c.mkv", 1600000), ("c.srt", 30000)])
+        slow23 = os.path.join(swarm, "slow-" + h23)
+        open(slow23, "w").close()
+        code, a = dl(pi, "add", {"torrent": b64(raw23), "folder": shows, "where": "freest", "split": "files", "after": "keep"})
+        e23 = entry(a.get("id")) if code == 200 else {}
+        partway23 = wait_for(lambda: (lambda d: d if d and len(d["parts"]) == 3 and all(0.05 < p["pct"] < 0.6 for p in d["parts"]) else None)(entry(e23["id"])), 60, 0.2) if e23 else None
+        code, a = dl(pi, "unsplit", {"id": e23.get("id")})
+        in23 = cluster_has(h23)
+        # (at least one has said what it has, and copies just that)
+        cut23 = wait_for(lambda: (lambda d: d if d and d.get("canKeep") and any(p["state"] != "downloading" for p in d["parts"]) else None)(entry(e23["id"])), 30, 0.2) if e23 else None
+        code2, a2 = dl(pi, "keepSplit", {"id": e23.get("id")})
+        back23, out23 = entry(e23.get("id")) or {}, cluster_has(h23) is None
+        if os.path.exists(slow23):
+            os.remove(slow23)
+        check("Split by files, stopped, then Keep splitting: out of pi's Transmission again, each computer downloading its own files again, its seeding after as chosen",
+              bool(partway23) and code == 200 and (in23 or {}).get("status") == 0 and bool(cut23) and code2 == 200 and "is split again" in a2.get("message", "") and out23
+              and back23.get("after") == "keep" and not back23.get("unsplit") and not back23.get("fromTr") and not back23.get("canKeep")
+              and all(p["state"] == "downloading" for p in back23.get("parts") or [{"state": ""}]), (a, a2, in23, out23, cut23, back23))
+        fin23 = wait_for(lambda: (entry(e23["id"]) or {}).get("state") == "seeding", 120, 0.3) if e23 else None
+        check("...every file on pi byte for byte then, and its computers keep seeding it",
+              bool(fin23) and all(same(os.path.join(shows, *r.split("/")), os.path.join(swarm, h23, *r.split("/"))) for r, _ in files23)
+              and all(own_has(p["device"], h23) for p in e23["parts"]) and not cluster_has(h23), entry(e23.get("id")))
+        dl(pi, "remove", {"id": e23.get("id")})
+
         # ...a magnet link still getting its list of files: straight to pi's Transmission
         raw14, h14, files14 = make_torrent(swarm, "Unsplit Album", [("01.flac", 300000), ("02.flac", 200000)])
         held = os.path.join(swarm, h14 + ".torrent")
@@ -1557,6 +1796,38 @@ def main():
               and bool(has17) and bool(fin17) and bool(gone17) and all(bytes17),
               dict(begun=bool(begun17), split=a, partway=bool(partway17), unsplit=a2, told=bool(told17), said=has17, fin=bool(fin17), gone=bool(gone17),
                    same=bytes17, now=e17 and entry(e17["id"]), tr=cluster_has(h17)))
+
+        # ...and one kept on with after all (the user, 2026-12-22): it stays in pi's Transmission, paused, while each
+        # computer downloads the rest of its own share
+        raw24, h24, files24 = make_torrent(swarm, "Begun Kept", [("a.mkv", 2000000), ("b.mkv", 2000000)], pl=65536)
+        slow24 = os.path.join(swarm, "slow-" + h24)
+        open(slow24, "w").close()
+        tr_ask(pi_tr, "torrent-add", {"metainfo": b64(raw24), "download-dir": movies})
+        begun24 = wait_for(lambda: 0.02 < ((cluster_has(h24) or {}).get("percentDone") or 0) < 0.3, 30, 0.05)
+        code, a = dl(pi, "split", {"hash": h24})
+        e24 = entry(a.get("id")) if code == 200 else {}
+        partway24 = wait_for(lambda: (lambda d: d if d and all(0.1 < p["pct"] < 0.6 for p in d["parts"]) else None)(entry(e24["id"])), 60, 0.2) if e24 else None
+        code2, a2 = dl(pi, "unsplit", {"id": e24.get("id")})
+        cut24 = wait_for(lambda: (lambda d: d if d and d.get("canKeep") and any(p["state"] != "downloading" for p in d["parts"]) else None)(entry(e24["id"])), 30, 0.2) if e24 else None
+        code3, a3 = dl(pi, "keepSplit", {"id": e24.get("id")})
+        back24, in24 = entry(e24.get("id")) or {}, cluster_has(h24) or {}
+        if os.path.exists(slow24):
+            os.remove(slow24)
+        whole24 = [False]
+
+        def done24():
+            d = entry(e24["id"])
+            if d and not d.get("unsplit") and all(p["pct"] >= 1 for p in d["parts"]):
+                whole24[0] = True  # (each has all of its share: not the rest by pi's Transmission)
+            return d is None and (cluster_has(h24) or {}).get("percentDone") == 1
+        fin24 = wait_for(done24, 120, 0.2) if e24 else None
+        gone24 = wait_for(lambda: not any(os.path.exists(os.path.join(tmp, n + "-downloads", e24["id"] + ".p")) for n in ("pi", "pie", "rhubarb")), 30) if e24 else None
+        bytes24 = [same(os.path.join(movies, *r.split("/")), os.path.join(swarm, h24, *r.split("/"))) for r, _ in files24]
+        check("A torrent pi's Transmission began, split, stopped, then Keep splitting: it waits there, and each computer downloads all of its share after all; then it's whole on pi",
+              bool(begun24) and code == 200 and bool(partway24) and code2 == 200 and bool(cut24) and code3 == 200 and "is split again" in a3.get("message", "")
+              and back24.get("fromTr") and not back24.get("unsplit") and in24.get("status") == 0 and whole24[0] and bool(fin24) and bool(gone24) and all(bytes24),
+              dict(split=a, partway=bool(partway24), unsplit=a2, cut=cut24, keep=a3, back=back24, tr=in24, whole=whole24, fin=bool(fin24), gone=bool(gone24), same=bytes24,
+                   now=e24 and entry(e24["id"])))
 
         # 13. Helping a slow one (the user, 2026-12-14: "allow computers to keep downloading the others shares if it
         # finishes and the others still are too slow" -> "Take over part of it", "Over 2 minutes left" (here: 3 s, its

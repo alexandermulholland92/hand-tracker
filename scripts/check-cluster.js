@@ -206,7 +206,7 @@ app.whenReady().then(async () => {
         HT_CLUSTER_JOBS_DIR: path.join(tmp, "jobs"), HT_CLUSTER_FFMPEG: ffmpegPath, HT_CLUSTER_SIM_RECORDINGS: recordings, PYTHONDONTWRITEBYTECODE: "1",
         HT_CLUSTER_SIM_NAME: os.hostname().split(".")[0], HT_CLUSTER_ROOT_HELPER: fakeHelper, HT_TEST_HELPER_LOG: path.join(tmp, "helper.log"), HT_TEST_FAKE_TR: fakeTr,
         HT_CLUSTER_TR_PORT: String(await freePort()), HT_CLUSTER_TR_OLD_PORT: String(await freePort()), HT_CLUSTER_TR_CONFIG: trConfig, HT_CLUSTER_SIM_GTK: gtk,
-        HT_CLUSTER_SIM_HOME: trHome, HT_CLUSTER_SIM_FAST: "1",
+        HT_CLUSTER_SIM_HOME: trHome, HT_CLUSTER_SIM_FAST: "1", HT_CLUSTER_SIM_WIFI: path.join(tmp, "wifi.json"),
         ...(ftpLib ? { PYTHONPATH: [ftpLib, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter), HT_CLUSTER_FTP_FOLDERS: ftpShared, HT_CLUSTER_FTP_PORT: String(await freePort()) } : {}),
       },
       stdio: "ignore",
@@ -479,6 +479,12 @@ app.whenReady().then(async () => {
       p.done === done && p.role === "progressbar" && p.besideName && p.bigger && p.underName && !/%/.test(p.line);
     check("Each torrent's percentage beside its name in larger type, and on a bar under it filled that far, to one decimal place (100% only once it's all here)",
       pcts.length === 3 && fine(pctOf("t0"), "100%", 100, true) && fine(pctOf("t1"), "47.3%", 47.4, false) && fine(pctOf("t2"), "99.9%", 100, false), pcts);
+    // (the user, 2026-12-22: "Make transmission show the total ratio as well as the ratio for each torrent" -> "Cluster
+    // app's Transmission tab", "All-time": the stand-in's 1.2345, 0.049 and none yet; all-time 4125 sent of 10000)
+    const allTime = await until(async () => /all-time ratio 0\.41/.test(await js("document.getElementById('trLine').textContent")));
+    check("Each torrent's ratio on the line under its name, cut as Transmission writes it (none yet: –), and the all-time ratio at the top of the tab",
+      /^seeding · ratio 1\.23 · /.test(pctOf("t0").line || "") && /ratio 0\.04/.test(pctOf("t1").line || "") && /ratio –/.test(pctOf("t2").line || "") && !!allTime,
+      [pcts.map((p) => p.line), await js("document.getElementById('trLine').textContent")]);
     const sums = await js("[...document.querySelectorAll('#trList details.traffic > summary')].map((s) => s.textContent)");
     check("...its speeds on it, 0 too", sums.length === 3 && sums.every((s) => /^Traffic\s+↓ \d+ KB\/s\s+↑ \d+ KB\/s$/.test(s)) && sums.some((s) => /↑ 2 KB\/s/.test(s)) && sums.some((s) => /↑ 0 KB\/s/.test(s)), sums);
     const card = (name) => `[...document.querySelectorAll('#trList .card')].find((c) => c.querySelector('.summary').textContent === ${JSON.stringify(name)})`;
@@ -522,6 +528,35 @@ app.whenReady().then(async () => {
     check("...the choice remembered on this device", sortKept === JSON.stringify({ by: "age", reverse: false }), sortKept);
     if (process.env.HT_CLUSTER_SHOT) await js(`${card("t2")}.scrollIntoView({ block: "end" }); null`);
     await shot("5b-transmission-queue");
+    // Someone on this Pi's own network: Transmission's turtle on while they're there, a toggle to ignore a device (the
+    // user, 2026-12-22: "have it so that when someone joins pis hotspot it turns on turtle mode for transmission",
+    // "make a toggle to ignore a device"). cluster/test_cluster.py checks the rules; here the page and Transmission.
+    const onHotspot = (...stations) => fs.writeFileSync(path.join(tmp, "wifi.json"), JSON.stringify({ travel: true, uplink: null,
+      own: { ssid: "HandTracker-Test", band: "a", channel: 36, on: true, devices: stations.length, stations } }));
+    const guest = { mac: "02:00:00:00:00:11", s: 700, name: "Kates-iPhone" };
+    const guestBox = () => js("document.getElementById('trOnIt').innerText.replace(/\\s+/g, ' ').trim()");
+    const guestTick = () => js("document.querySelector('#trOnIt input').click(); null");
+    const turtleNow = () => !!fakeState().alt;
+    const before = turtleNow();
+    onHotspot(guest);
+    const guestOn = await until(async () => {
+      const t = await guestBox();
+      return turtleNow() && /^On HandTracker-Test: Transmission's turtle is on while they're here Ignore Kates-iPhone here for 12 min$/.test(t) && t;
+    }, 30000);
+    check("Someone on this Pi's own network: Transmission's turtle goes on by itself, and they're listed by its button with an Ignore toggle", !before && !!guestOn,
+      [before, turtleNow(), await guestBox()]);
+    const guestButton = await until(() => js("document.getElementById('trTurtle').textContent === 'Turtle off' && / · turtle on/.test(document.getElementById('trLine').textContent)"), 6000);
+    check("...with its button and its line saying so too", !!guestButton, await js("document.getElementById('trTurtle').textContent + ' | ' + document.getElementById('trLine').textContent"));
+    await js("document.getElementById('trOnIt').scrollIntoView({ block: 'center' }); null");
+    await shot("5c-hotspot-turtle");
+    if (guestOn) await guestTick();
+    const guestOff = await until(async () => !turtleNow() && (await js("document.querySelector('#trOnIt input').checked")) && (await js("document.getElementById('message').textContent")), 30000);
+    check("...ignored: the turtle goes off at once", !!guestOn && /Kates-iPhone is ignored: it doesn't turn Transmission's turtle on/.test(guestOff || ""), [guestOff, turtleNow(), await guestBox()]);
+    onHotspot();
+    const guestAway = await until(async () => /Ignore Kates-iPhone not here now$/.test(await guestBox()), 30000);
+    if (guestAway) await guestTick();
+    const guestGone = await until(async () => (await guestBox()) === "", 30000);
+    check("...still listed once it's gone, to count it again; then nobody's there and nothing's shown", !!guestAway && !!guestGone && !turtleNow(), [guestAway, await guestBox(), turtleNow()]);
     const limits = await until(() => js("!document.getElementById('trLimits').hidden && document.getElementById('trPeerAll').value === '60' && document.getElementById('trDlSize').value === '3'"), 20000);
     check("How many download, seed and connect at once, as Transmission has them", !!limits, await js("document.getElementById('trLimits').innerText"));
     const change = (id, value) => js(`(() => { const i = document.getElementById(${JSON.stringify(id)}); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('change')); })(); null`);
@@ -600,7 +635,7 @@ app.whenReady().then(async () => {
     const farLeft = await until(async () => {
       await farReport();
       const t = await js("document.getElementById('dlList').innerText");
-      return /faraway: 25\.0% · 25 min left · ↓ 2\.0 MB\/s/.test(t) && /on faraway · then \S+ takes it over · into .* · 25 min left/.test(t) && t;
+      return /faraway: 25\.0% · 25 min left · ↓ 2\.0 MB\/s/.test(t) && /on faraway · then \S+ takes it over · ratio [–0-9.]+ · into .* · 25 min left/.test(t) && t;
     }, 30000);
     check("...its time left: on that computer's part (as its Transmission says) and on the whole download (its slowest part's)", !!farLeft, farLeft || (await js("document.getElementById('dlList').innerText")));
     const keptWhere = await js("localStorage.getItem('cluster.addOn')");
@@ -613,9 +648,11 @@ app.whenReady().then(async () => {
     // What its computers have downloaded so far, of its size (the user, 2026-12-14: "Something like 57 megabytes out of
     // 2 gigabytes" -> "Card + each computer"), and Pause's two ways ("when you hit pause have an option to keep copying
     // from the split computers" -> "All of them"): a .torrent file's download on faraway, a quarter there
-    const torrentOf = (name, size, pl = 262144) => { // (one file; its pieces' hashes zeros; its info's SHA-1 its hash)
-      const n = Math.ceil(size / pl);
-      const info = Buffer.concat([Buffer.from(`d6:lengthi${size}e4:name${Buffer.byteLength(name)}:${name}12:piece lengthi${pl}e6:pieces${n * 20}:`), Buffer.alloc(n * 20), Buffer.from("e")]);
+    const torrentOf = (name, what, pl = 262144) => { // (one file of so many bytes, or [[file, bytes]…]; its pieces' hashes zeros; its info's SHA-1 its hash)
+      const files = Array.isArray(what) ? what : null;
+      const n = Math.ceil((files ? files.reduce((sum, f) => sum + f[1], 0) : what) / pl);
+      const sizes = files ? `5:filesl${files.map(([f, size]) => `d6:lengthi${size}e4:pathl${Buffer.byteLength(f)}:${f}ee`).join("")}e` : `6:lengthi${what}e`;
+      const info = Buffer.concat([Buffer.from(`d${sizes}4:name${Buffer.byteLength(name)}:${name}12:piece lengthi${pl}e6:pieces${n * 20}:`), Buffer.alloc(n * 20), Buffer.from("e")]);
       return { raw: Buffer.concat([Buffer.from("d4:info"), info, Buffer.from("e")]), hash: require("crypto").createHash("sha1").update(info).digest("hex") };
     };
     const sized = torrentOf("Sized Film.mkv", 1e9);
@@ -623,7 +660,7 @@ app.whenReady().then(async () => {
     const sizedAdd = await ask(port, "POST", "/api/action", { module: "downloads", action: "add", args: { torrent: sized.raw.toString("base64"), where: "faraway", after: "home" } });
     const sizedReport = () => ask(port, "POST", "/api/action", { module: "downloads", action: "beat", args: { worker: "faraway", ready: true, free: true, why: "",
       room: 100e9, reserve: 4e9, net: 2000, pieces: false, torrents: [{ hash: sized.hash, name: "Sized Film.mkv", pct: 0.25, status: 4, down: 2e6, up: 0, eta: 1500,
-        size: 1e9, left: 7.5e8, peers: 3, error: "", meta: 1, upEver: 0, downEver: 2.5e8 }] } });
+        size: 1e9, left: 7.5e8, peers: 3, error: "", meta: 1, upEver: 1.5e8, downEver: 2.5e8 }] } });
     const sizedCard = "[...document.querySelectorAll('#dlList .card')].find((c) => c.querySelector('.summary').textContent === 'Sized Film.mkv')";
     const sizedText = () => js(`((c) => c && c.innerText)(${sizedCard})`);
     const sizedButton = (start) => `((c) => c && [...c.querySelectorAll('button')].find((b) => b.textContent.startsWith(${JSON.stringify(start)})))(${sizedCard})`;
@@ -634,6 +671,8 @@ app.whenReady().then(async () => {
     }, 30000);
     check("A download's card: what its computers have downloaded so far, of its size; and each computer's line, of its share",
       !!sizedAdd.ok && !!amounts, amounts || [sizedAdd, await js("document.getElementById('dlList').innerText")]);
+    // (its ratio: what its computers have sent of it, over its size: 150 MB of 1 GB)
+    check("...and its ratio: what its computers have sent of it, over its size", /on faraway · then \S+ takes it over · ratio 0\.15 · into /.test(amounts || ""), amounts);
     await js(`${sizedButton("Pause")}.click(); null`);
     const twoWays = await until(() => js(`!!${sizedButton("Pause downloading and copying")} && !!${sizedButton("Pause downloading, keep copying to ")}`));
     await js("document.getElementById('message').textContent = ''; null");
@@ -720,6 +759,48 @@ app.whenReady().then(async () => {
     }, 30000);
     check("...still getting its list of files: given to this Pi's Transmission at once, and off the list", /isn't split any more/.test(unsplitSaid || ""),
       unsplitSaid || [fakeState().added, await js("document.getElementById('message').textContent")]);
+    // ...one with its list of files, stopped: its computers copy what they have here, and till then it can go on after
+    // all (the user, 2026-12-22: "First add the option to keep splitting after you select stop splitting"): split as
+    // before, and out of this Pi's Transmission again. (cluster/test_downloads.py checks what they download then.)
+    const keptShow = torrentOf("Kept Show", [["a.mkv", 5e8], ["b.mkv", 5e8]]);
+    await bothBeat();
+    const keptAdd = await ask(port, "POST", "/api/action", { module: "downloads", action: "add", args: { torrent: keptShow.raw.toString("base64"), where: "faraway",
+      split: "files", computers: ["faraway", "nearby"], after: "keep" } });
+    const keptCard = "[...document.querySelectorAll('#dlList .card')].find((c) => c.querySelector('.summary').textContent === 'Kept Show')";
+    const keptLook = () => js(`((c) => c && { text: c.innerText, buttons: [...c.querySelectorAll('button')].map((b) => b.textContent) })(${keptCard})`);
+    const keptPress = (name) => js(`((c) => [...c.querySelectorAll('button')].find((b) => b.textContent === ${JSON.stringify(name)}).click())(${keptCard}); null`);
+    const keptHere = () => (fakeState().added || []).some((t) => t.hash === keptShow.hash);
+    const isSplit = (c) => /split between (faraway, nearby|nearby, faraway) \(by files\)/.test(c.text) && c.buttons.includes("Stop splitting") && !c.buttons.includes("Keep splitting");
+    const keptFirst = await until(async () => {
+      await bothBeat();
+      const c = await keptLook();
+      return c && isSplit(c) && c;
+    }, 30000);
+    if (keptFirst) await keptPress("Stop splitting");
+    const keptStopped = keptFirst && (await until(async () => {
+      await bothBeat();
+      const c = await keptLook();
+      return c && /no longer split/.test(c.text) && keptHere() && c;
+    }, 30000));
+    check("A split stopped, its computers still copying what they have here: Keep splitting offered beside Stop copying",
+      !!keptStopped && ["Keep splitting", "Stop copying"].every((b) => keptStopped.buttons.includes(b)) && !keptStopped.buttons.includes("Stop splitting"),
+      keptStopped || [await js("document.getElementById('message').textContent"), keptHere(), keptAdd, await keptLook()]);
+    if (process.env.HT_CLUSTER_SHOT && keptStopped) await js(`${keptCard}.scrollIntoView({ block: "center" }); null`);
+    await shot("6b2-keep-splitting");
+    await js("document.getElementById('message').textContent = ''; null");
+    if (keptStopped) await keptPress("Keep splitting");
+    const keptOn = keptStopped && (await until(async () => {
+      await bothBeat();
+      const c = await keptLook(), said = await js("document.getElementById('message').textContent");
+      return c && isSplit(c) && /is split again: faraway, nearby go on downloading their shares/.test(said || "") && !keptHere() && [c, said];
+    }, 30000));
+    check("...pressed: split between them as before (who seeds it after too), and out of this Pi's Transmission again",
+      !!keptOn && keptOn[0].buttons.join() === keptFirst.buttons.join(), keptOn || [await js("document.getElementById('message').textContent"), keptHere(), await keptLook()]);
+    await ask(port, "POST", "/api/action", { module: "downloads", action: "remove", args: { id: keptAdd.id } });
+    await until(async () => {
+      await bothBeat();
+      return !(await keptLook());
+    }, 30000);
     await pickSplit("");
     await js("(() => { const s = document.getElementById('trOn'); s.value = 'home'; s.dispatchEvent(new Event('change')); })(); null");
     // A torrent the cluster's Transmission has begun, split between computers by the pieces it's missing (the user,

@@ -42,6 +42,8 @@ checks first.
                                          brought it (/opt/ht-cluster/current/fixes, checked against GitHub's list)
   ht-cluster-root fix-remove FIX         that fix taken away (its --remove)
   ht-cluster-root wifi-test              the Wi-Fi recovery's test: the Wi-Fi driver reloaded once, 20 s later
+  ht-cluster-root wifi-band BAND         the device's own network (its hotspot) moved to 5 GHz (a) or 2.4 GHz (bg)
+  ht-cluster-root hotspot-names          the devices on its own network by the names they gave it
 
 Each prints one line of JSON: {"ok": true, ...} or {"ok": false, "error": "..."}. One job at a time.
 Run as another user than root (the checks), HT_CLUSTER_GITHUB_API, HT_CLUSTER_GITHUB_RAW and
@@ -1103,6 +1105,26 @@ def wifi_band(band):
                                                              "5 GHz" if old_band == "a" else "2.4 GHz"))
 
 
+LEASES = "/var/lib/NetworkManager/dnsmasq-wlan0.leases"
+
+
+def hotspot_names():
+    """The devices on the device's own network (pi/hotspot-setup.sh's hotspot) by the names they gave as they joined:
+    {address: name}, from NetworkManager's list of the addresses it has given out, which only root may read (for
+    modules/wifi.py's list of who's on it)."""
+    names = {}
+    try:
+        with open(at(LEASES), encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    for line in lines:
+        w = line.split()  # (until when, its address, its IP address, its name or *, its id)
+        if len(w) >= 4 and re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", w[1].lower()) and w[3] != "*":
+            names[w[1].lower()] = re.sub(r"[^\w .'-]", "", w[3])[:40]
+    return {"names": names}
+
+
 # name: (what it does, how many words after it: 0, or None for "as many as it checks itself", which lock).
 # (Transmission's jobs have a lock of their own: they don't wait behind a long system update.)
 JOBS = {"install-hand-tracker": (install_hand_tracker, 0, "updates"), "install-app": (install_app, 1, "updates"),
@@ -1118,7 +1140,7 @@ JOBS = {"install-hand-tracker": (install_hand_tracker, 0, "updates"), "install-a
         "own-transmission-start": (own_transmission_start, 0, "own-transmission"), "own-transmission-stop": (own_transmission_stop, 0, "own-transmission"),
         "install-libtorrent": (install_libtorrent, 0, "updates"), "install-pyftpdlib": (install_pyftpdlib, 0, "updates"),
         "fix-install": (fix_install, 1, "updates"), "fix-remove": (fix_remove, 1, "updates"), "wifi-test": (wifi_test, 0, None),
-        "wifi-band": (wifi_band, 1, "wifi"),
+        "wifi-band": (wifi_band, 1, "wifi"), "hotspot-names": (hotspot_names, 0, None),
         "cluster-password": (cluster_password, 0, None), "run-as-root": (run_as_root, 0, None)}
 
 
