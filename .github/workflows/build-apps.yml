@@ -1,7 +1,7 @@
 # Builds the Windows app (.exe), the Mac app (.dmg), the Linux app (.deb), the Android app (.apk)
 # and the iPhone app (.ipa, unsigned: sideloaded) whenever main changes, and publishes them on the
 # "Latest build" release, replacing the previous build (a Mac or iPhone build that fails doesn't
-# hold up the others):
+# hold up the others: the release keeps the files it had for those, and says which build they're from):
 # https://github.com/alexandermulholland92/hand-tracker/releases/tag/latest-build
 # Run it by hand from the Actions tab (Build apps → Run workflow) too.
 name: Build apps
@@ -627,7 +627,7 @@ jobs:
 
   release:
     needs: [windows, linux, android, mac, ios, extension]
-    # Published without the Mac or iPhone app or the Chrome extension if only their builds failed.
+    # Published all the same if only the Mac's, the iPhone's or the Chrome extension's build failed.
     if: ${{ !cancelled() && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.android.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -638,6 +638,41 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # The Mac and iPhone files this build couldn't make stay the ones the release has (the user, 2026-12-23: "Yes, keep
+      # the previous ones"): GitHub often has no Mac free, and their jobs are cancelled after 15 minutes' wait. The notes
+      # say which build they're from (cluster.js reads it there, for the iPhone's notice of a newer build). If they can't
+      # be fetched, this stops here and the release stays as it was.
+      - name: Keep the Mac and iPhone files this build couldn't make
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MAC: ${{ needs.mac.result }}
+          IPHONE: ${{ needs.ios.result }}
+        run: |
+          : > kept.txt
+          for try in 1 2 3; do
+            gh release view latest-build --json targetCommitish,publishedAt,body,assets > was.json 2> was.err && break
+            if grep -qi "not found" was.err; then echo '{}' > was.json; break; fi
+            cat was.err
+            if [ "$try" = 3 ]; then exit 1; fi
+            sleep 20
+          done
+          keep() { # <Mac or iPhone> <how its files' names end> <how its job ended>
+            if ls dist/*"$2" > /dev/null 2>&1; then return 0; fi
+            if ! jq -e --arg end "$2" '[.assets[]?.name | select(endswith($end))] | length > 0' was.json > /dev/null; then return 0; fi
+            for try in 1 2 3; do
+              gh release download latest-build --pattern "*$2" --dir dist --clobber && break
+              if [ "$try" = 3 ]; then echo "::error title=Release::The $1 files there couldn't be fetched to keep them."; exit 1; fi
+              sleep 20
+            done
+            # (kept by the build before this one too: still from the one it named)
+            from=$(jq -r --arg what "$1" '((.body // "") | capture("The " + $what + " files are from an earlier build, (?<c>[0-9a-f]{40}) \\((?<d>[0-9-]{10})\\)") | .c + " (" + .d + ")") // (.targetCommitish + " (" + .publishedAt[0:10] + ")")' was.json)
+            if [ "$3" = cancelled ]; then why="GitHub had no Mac free to build them this time"; else why="building them didn't work this time"; fi
+            echo " The $1 files are from an earlier build, $from: $why." | tee -a kept.txt
+          }
+          keep Mac .dmg "$MAC"
+          keep iPhone -ios-unsigned.ipa "$IPHONE"
+
       - name: Publish the "Latest build" release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -645,4 +680,4 @@ jobs:
         run: |
           gh release delete latest-build --yes --cleanup-tag || true
           gh release create latest-build dist/* --target "$GITHUB_SHA" --prerelease --title "Latest build" \
-            --notes "Built from $(echo "$GITHUB_SHA" | cut -c1-7) on main. Windows: HandTracker-*-portable.exe (no install). Mac: HandTracker-*-mac-arm64.dmg (Apple silicon) or HandTracker-*-mac-x64.dmg (Intel); the first time, open it from System Settings → Privacy & Security → Open Anyway. Linux: hand-tracker_*_amd64.deb (sudo apt install ./hand-tracker_*_amd64.deb). Raspberry Pi 4/5 and other 64-bit ARM Linux: hand-tracker_*_arm64.deb. Android: HandTracker-*.apk (HandTracker32-*.apk for phones and tablets that run only 32-bit apps). iPhone and iPad: HandTracker-*-ios-unsigned.ipa, installed with Sideloadly or AltStore and your Apple ID (re-install every 7 days with a free Apple ID). Chrome (the hand mouse for web pages): HandTracker-*-chrome-extension.zip, unzipped and loaded in chrome://extensions with Developer mode on (Load unpacked). Apps of their own, for each of these the same way: Hand Mouse (the hand mouse alone): HandMouse-*; Remote Recording (controlling camera rigs, or being one): RemoteRecording-*; Recording Converter (opening and converting recordings and videos): RecordingConverter-*; 3D Models (building 3D models of small objects from pictures, looking around them, saving them in other formats): 3DModels-*; Plant & Fungus Namer (a beta: naming plants and fungi of North America with the camera, or in a photo or video): PlantFungusNamer-*; Cluster (your Raspberry Pis in one place: health, camera rigs, updates; each Pi joins with cluster/setup.sh): Cluster-* (Windows, Mac, Linux, Android, iPhone; PiCluster-*.apk and .ipa are the same, for phones whose Cluster app is from before its rename; Cluster32-*.apk for Android phones and tablets that run only 32-bit apps); on Linux hand-mouse_*.deb, remote-recording_*.deb, recording-converter_*.deb, 3d-models_*.deb, plant-fungus-namer_*.deb and hand-tracker-cluster_*.deb."
+            --notes "Built from $(echo "$GITHUB_SHA" | cut -c1-7) on main.$(tr -d '\n' < kept.txt) Windows: HandTracker-*-portable.exe (no install). Mac: HandTracker-*-mac-arm64.dmg (Apple silicon) or HandTracker-*-mac-x64.dmg (Intel); the first time, open it from System Settings → Privacy & Security → Open Anyway. Linux: hand-tracker_*_amd64.deb (sudo apt install ./hand-tracker_*_amd64.deb). Raspberry Pi 4/5 and other 64-bit ARM Linux: hand-tracker_*_arm64.deb. Android: HandTracker-*.apk (HandTracker32-*.apk for phones and tablets that run only 32-bit apps). iPhone and iPad: HandTracker-*-ios-unsigned.ipa, installed with Sideloadly or AltStore and your Apple ID (re-install every 7 days with a free Apple ID). Chrome (the hand mouse for web pages): HandTracker-*-chrome-extension.zip, unzipped and loaded in chrome://extensions with Developer mode on (Load unpacked). Apps of their own, for each of these the same way: Hand Mouse (the hand mouse alone): HandMouse-*; Remote Recording (controlling camera rigs, or being one): RemoteRecording-*; Recording Converter (opening and converting recordings and videos): RecordingConverter-*; 3D Models (building 3D models of small objects from pictures, looking around them, saving them in other formats): 3DModels-*; Plant & Fungus Namer (a beta: naming plants and fungi of North America with the camera, or in a photo or video): PlantFungusNamer-*; Cluster (your Raspberry Pis in one place: health, camera rigs, updates; each Pi joins with cluster/setup.sh): Cluster-* (Windows, Mac, Linux, Android, iPhone; PiCluster-*.apk and .ipa are the same, for phones whose Cluster app is from before its rename; Cluster32-*.apk for Android phones and tablets that run only 32-bit apps); on Linux hand-mouse_*.deb, remote-recording_*.deb, recording-converter_*.deb, 3d-models_*.deb, plant-fungus-namer_*.deb and hand-tracker-cluster_*.deb."

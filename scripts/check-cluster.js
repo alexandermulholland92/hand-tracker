@@ -1001,11 +1001,11 @@ app.whenReady().then(async () => {
     // The iPhone app: only a notice that a newer build (with the iPhone app in it) is out, as GitHub says
     // (here a stand-in for api.github.com); installing stays with AltServer
     const { session, net } = require("electron");
-    let githubAsked = 0;
+    let githubAsked = 0, notes = "";
     session.defaultSession.protocol.handle("https", (req) => {
       if (new URL(req.url).hostname !== "api.github.com") return net.fetch(req, { bypassCustomProtocolHandlers: true });
       githubAsked++;
-      return new Response(JSON.stringify({ target_commitish: NEW, published_at: "2026-11-20T22:40:51Z", assets: [{ name: "Cluster-1.1.0-ios-unsigned.ipa" }, { name: "Cluster-1.1.0.apk" }] }),
+      return new Response(JSON.stringify({ target_commitish: NEW, published_at: "2026-11-20T22:40:51Z", body: notes, assets: [{ name: "Cluster-1.1.0-ios-unsigned.ipa" }, { name: "Cluster-1.1.0.apk" }] }),
         { headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" } });
     });
     delete process.env.FAKE_APPS;
@@ -1014,6 +1014,20 @@ app.whenReady().then(async () => {
       const iphone = new BrowserWindow({ show: false, width: 400, height: 860, webPreferences: { preload: path.join(__dirname, "fake-cluster-plugin.js"), contextIsolation: false, sandbox: false } });
       await iphone.loadURL("app://hand-tracker/cluster.html");
       const ijs = (code) => iphone.webContents.executeJavaScript(code, true);
+      // (the iPhone files of the newest build kept from an earlier one, GitHub having had no Mac free: that one's what counts)
+      const kept = async (commit) => {
+        notes = `Built from bbbbbbb on main. The iPhone files are from an earlier build, ${commit} (2026-11-19): GitHub had no Mac free to build them this time. Windows: HandTracker-*-portable.exe`;
+        const asked = githubAsked;
+        await iphone.loadURL("app://hand-tracker/cluster.html");
+        await until(() => githubAsked > asked);
+        await new Promise((r) => setTimeout(r, 800));
+        return ijs("document.getElementById('appNotice').hidden ? '' : document.getElementById('appNotice').innerText");
+      };
+      const keptMine = await kept(OLD), keptOther = await kept("c".repeat(40));
+      check("iPhone: a newest build that kept an earlier one's iPhone files is no newer for an iPhone that has those, and named by them for one that hasn't",
+        keptMine === "" && /newer build of the apps is out \(build ccccccc, Nov 19\)/.test(keptOther), JSON.stringify({ keptMine, keptOther }));
+      notes = "";
+      await iphone.loadURL("app://hand-tracker/cluster.html");
       const iNotice = await until(() => ijs("!document.getElementById('appNotice').hidden && document.getElementById('appNotice').innerText"), 20000);
       check("iPhone: a notice that a newer build is out, to install with AltServer (no updating there)",
         !!iNotice && /newer build of the apps is out \(build bbbbbbb/.test(iNotice) && /AltServer/.test(iNotice) && (await ijs("document.getElementById('phoneAppsBtn').hidden")) === true && githubAsked > 0, iNotice);

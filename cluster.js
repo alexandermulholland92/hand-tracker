@@ -2455,7 +2455,8 @@
   // once before Cluster updates an app it didn't install itself; until then, those wait for Update.
   // The page looks when it opens and every 10 minutes while open (it was once a day), with a notice when there's a newer build.
   // iPhone: an app can't install apps there, so only the notice, for a build with Cluster's iPhone
-  // app in it; installing stays with AltServer.
+  // app in it; installing stays with AltServer. (A build GitHub had no Mac free for keeps the iPhone files of the one
+  // before, and its notes say which: build-apps.yml. Then that's the newest there is for an iPhone.)
   const RELEASE = "https://api.github.com/repos/alexandermulholland92/hand-tracker/releases/tags/latest-build";
   // ---------- this computer's apps (Cluster's own app on a computer: electron/main.js ourApps) ----------
   // Hand Tracker's apps that aren't on this computer yet (the user, 2026-11-27: "add a download link for all not
@@ -2638,7 +2639,9 @@
           if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
           const j = await r.json();
           const ipa = (j.assets || []).some((x) => /^(Pi)?Cluster-.*\.ipa$/.test(x.name || ""));
-          st.latest = ipa && /^[0-9a-f]{40}$/.test(j.target_commitish || "") ? { commit: j.target_commitish, published: j.published_at, apps: {} } : null;
+          const kept = /The iPhone files are from an earlier build, ([0-9a-f]{40}) \(([0-9-]{10})\)/.exec(j.body || "");
+          st.latest = !ipa || !/^[0-9a-f]{40}$/.test(j.target_commitish || "") ? null
+            : kept ? { commit: kept[1], published: `${kept[2]}T12:00:00Z`, apps: {} } : { commit: j.target_commitish, published: j.published_at, apps: {} };
           st.looked = Date.now();
           st.error = "";
         } catch (e) {
