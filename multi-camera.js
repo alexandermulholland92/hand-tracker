@@ -36,6 +36,13 @@
  *     again without the hands' models
  *   await MultiCamera.openPicker();          // choose cameras, then start
  *   await MultiCamera.start(ids);            // (the picker's Start; ids may repeat, for checks)
+ *   await MultiCamera.start([id], { preview: true })   // one camera for the small picture alone (small-picture.js: its ⚙ open
+ *                                            //   in the Cameras card while the cameras are off), with its own settings:
+ *                                            //   not running to anything else (isActive, remote recording, Sentry), and
+ *                                            //   Several cameras starting takes its place; false if they run or start
+ *   MultiCamera.previewing(); MultiCamera.endPreview()   // that camera's id (or null); let go
+ *   MultiCamera.pictures()                   // each tile's picture: [{ id, name, tile, el, frame }]
+ *   MultiCamera.borrowOak(); MultiCamera.giveBack()   // the main window's OAK camera let go (to be listed, say), then taken back
  *   MultiCamera.keyOf(camera)                // a webcam's id for remembering it (see keyOf)
  *   MultiCamera.close();
  *   await MultiCamera.startRecording() / MultiCamera.stopRecording(show, extra)   // -> { ok, message } / the take (or null; extra: added to it)
@@ -85,6 +92,12 @@
   let recordingSince = 0, clockTimer = null;
   let oakOff = []; // the OAK stream listeners, while OAK tiles run
   let restoreOak = false; // the main window's OAK camera was in use: back to it when the tiles close
+  let restoreKinect = null; // (and its Kinect: its id)
+  let backTimer = null; // (that camera on its way back to the main window)
+  let oakLeft = -Infinity, kinectLeft = -Infinity; // when one was last let go: it can't be opened again at once
+  let previewing = false; // the one tile is the small picture's (start's preview)
+  let pausedMain = false; // (and the main picture was paused for it)
+  let starts = 0, starting = 0; // each start's number; how many of Several cameras' own are under way
   let oakPorts = {}; // OAK camera id -> its USB port, from the last listing
   let kinectOff = []; // the Kinect stream listeners, while Kinect tiles run
   let kinectHere = null; // whether this app has Kinects: { ok, reason } (desktop.kinect.available)
@@ -113,12 +126,15 @@
   // each start of the app gives the cameras new ids, so there it's the camera's name
   // ("cam:camera 0, facing back"), which stays the same. OAK cameras are "oak:<id>".
   const keyOf = (c) => (global.mobile ? `cam:${c.label}` : c.deviceId);
+  const OAK_REST = 2500, KINECT_REST = 1500; // ms until one let go can be opened again
+  const rest = (left, ms) => sleep(Math.max(0, ms - (performance.now() - left)));
   const oakAvailable = () => !!(global.OakSource && OakSource.available() && global.desktop && desktop.oak && desktop.oak.list);
   // An OAK camera by its model once it's been seen ("OAK-D-W"), and its USB port.
   const oakLabel = (id) => `Luxonis ${(prefs.oakNames || {})[id] || "OAK camera"}${oakPorts[id] ? ` (USB ${oakPorts[id]})` : ""}`;
 
   // ---------- picking cameras ----------
   async function openPicker() {
+    if (previewing) close(true); // (the small picture's camera: free to be listed and picked)
     const cams = await HandTracker.listCameras();
     const chosen = Array.isArray(prefs.multiCameras) ? prefs.multiCameras : [];
     const box = (value, label) => `<label class="multi-cam-pick"><input type="checkbox" value="${esc(value)}"${chosen.includes(value) ? " checked" : ""} /> ${esc(label)}</label>`;
@@ -167,11 +183,8 @@
         };
         return;
       }
-      if (OakSource.isActive()) {
-        OakSource.stop();
-        restoreOak = true;
-        await sleep(2500); // the camera resets before it can be listed again
-      }
+      borrowOak();
+      await rest(oakLeft, OAK_REST); // the camera resets before it can be listed again
       const { devices, silent } = await desktop.oak.list({ detail: true });
       if (!area.isConnected) return; // the picker went meanwhile
       oakPorts = Object.fromEntries(devices.map((d) => [d.id, d.name]));
@@ -245,23 +258,78 @@
     }
   }
 
-  async function start(deviceIds) {
-    close(true);
-    inPlace(true);
+  // The main window's OAK camera, let go for a tile (or the list): taken back when the tiles close (giveBack).
+  function borrowOak() {
+    if (backTimer && restoreOak === "soon") clearTimeout(backTimer);
+    else if (global.OakSource && OakSource.isActive()) {
+      OakSource.stop();
+      oakLeft = performance.now();
+    } else return;
+    backTimer = null;
+    restoreOak = true;
+  }
+  // Its Kinect likewise.
+  function borrowKinect() {
+    if (!global.KinectSource || !KinectSource.isActive()) return;
+    restoreKinect = KinectSource.id();
+    KinectSource.stop();
+    kinectLeft = performance.now();
+  }
+  // Back to the main window, once it can be opened again (unless something else was picked there meanwhile).
+  function giveBack() {
+    const kinect = restoreKinect, still = () => HandTracker.getSource() === "external";
+    restoreKinect = null;
+    if (kinect && app && app.useKinect) rest(kinectLeft, KINECT_REST).then(() => !tiles.length && still() && app.useKinect(kinect));
+    if (restoreOak !== true) return;
+    restoreOak = app && app.useOak ? "soon" : false;
+    if (!restoreOak) return;
+    backTimer = setTimeout(() => {
+      backTimer = null;
+      restoreOak = false;
+      if (still()) app.useOak();
+    }, Math.max(0, OAK_REST - (performance.now() - oakLeft)));
+  }
+
+  async function start(deviceIds, { preview = false } = {}) {
+    if (preview && (starting || (tiles.length && !previewing))) return false;
+    if (!preview || previewing) close(true);
+    const run = ++starts; // (closed or started again before its tiles are there: this start is let go)
+    if (!preview) starting++;
+    try {
+      return await startTiles(deviceIds, preview, () => run === starts);
+    } finally {
+      if (!preview) starting--;
+    }
+  }
+  async function startTiles(deviceIds, preview, wanted) {
+    if (!preview) inPlace(true);
     const cams = await HandTracker.listCameras();
+    if (!wanted()) return false;
     const find = (id) => cams.find((c) => c.deviceId === id || keyOf(c) === id);
     const labelOf = (id) => (isOak(id) ? oakLabel(id.slice(4)) : isKinect(id) ? kinectLabel(id.slice(7)) : isPs4(id) ? ps4Label(id.slice(4)) : (find(id) || {}).label || (id.startsWith("cam:") ? id.slice(4) : "Camera"));
     // (A camera by name that isn't found by its id is looked for by its name in its tile.)
     const deviceOf = (id) => (find(id) || {}).deviceId || id;
-    // An OAK camera the main window is using can't be a tile too.
-    if (deviceIds.some(isOak) && global.OakSource && OakSource.isActive()) {
-      OakSource.stop();
-      restoreOak = true;
-      await sleep(2500);
+    // An OAK camera or a Kinect the main window is using can't be a tile too.
+    if (deviceIds.some(isOak)) {
+      borrowOak();
+      await rest(oakLeft, OAK_REST);
     }
-    // The main camera's tracking pauses while the tiles track (they'd compete for the same computer).
-    HandTracker.setPaused(true);
+    if (deviceIds.some(isKinect)) {
+      borrowKinect();
+      await rest(kinectLeft, KINECT_REST);
+    }
+    if (!wanted()) return false;
+    // The main camera's tracking pauses while the tiles track (they'd compete for the same computer). For the small
+    // picture's camera only a phone's does (it may have one camera at a time): a computer's main picture carries on.
+    previewing = preview;
+    if (!preview) HandTracker.setPaused(true);
+    else if (phone && HandTracker.getSource() === "camera" && !HandTracker.isPaused()) {
+      pausedMain = true;
+      HandTracker.setPaused(true);
+      onClose(); // (the main window's Pause button says so)
+    }
     els.dialog.hidden = true;
+    els.card.classList.toggle("preview", preview); // (only its picture is seen, where the small picture is)
     els.card.hidden = false;
     els.grid.className = "multi-cam-grid";
     const ids = deviceIds.slice(0, MAX_CAMERAS);
@@ -279,7 +347,7 @@
         `<button type="button" class="flip" data-i="${i}" aria-pressed="false" title="Show this camera's picture mirrored (only the look: the left hand stays the left)">Flip</button> ` +
         `<button type="button" class="gear" data-i="${i}" aria-expanded="false" title="This camera's own settings">⚙</button> ` +
         `<button type="button" class="restart" data-i="${i}" title="Stop this camera and start it again (if it doesn't come back, its USB is turned off and on, where this computer can, and it's started once more)">Restart</button> ` +
-        `<button type="button" class="plant" data-i="${i}" hidden title="Name the plant or fungus in this camera's picture: its middle, or anywhere you click or tap (Plant namer (beta), in More settings)">🌿</button> ` +
+        `<button type="button" class="plant" data-i="${i}" hidden title="Name the plant or fungus in this camera's picture: its middle, or anywhere you click or tap (Plant namer on cameras (beta), in More settings)">🌿</button> ` +
         `<span class="lbl">${esc(labelOf(id))}</span> <span class="st"></span> <button type="button" class="retry" data-i="${i}" hidden>Try again</button></div>` +
         '<div class="multi-cam-set" hidden></div>';
       const frame = el.querySelector("iframe");
@@ -305,7 +373,7 @@
     if (tiles.some((t) => t.kinect)) startKinectTiles(tiles.filter((t) => t.kinect));
     if (tiles.some((t) => t.ps4)) startPs4Tiles(tiles.filter((t) => t.ps4));
     els.record.disabled = false;
-    els.note.textContent = "Each camera has its own hand tracker. With several cameras each one runs slower than a single camera would.";
+    if (!preview) els.note.textContent = "Each camera has its own hand tracker. With several cameras each one runs slower than a single camera would.";
     clearInterval(statusTimer);
     statusTimer = setInterval(() => {
       for (const t of tiles) {
@@ -317,8 +385,19 @@
       checkFrozen();
       for (const t of tiles) if (t.settingsOpen) drawSettings(t, false);
     }, STATUS_MS);
-    els.card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (!preview) els.card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return true;
   }
+  // The small picture's camera let go (or its start, under way): nothing of Several cameras' own.
+  function endPreview() {
+    if (previewing) close();
+    else if (!starting && !tiles.length) {
+      starts++;
+      giveBack();
+    }
+  }
+  // Each tile's picture, for the small picture.
+  const pictures = () => tiles.map((t) => ({ id: t.deviceId, name: CameraRoles.label(t.role) || t.label, tile: t.el, el: t.el.querySelector(".multi-cam-pic"), frame: t.frame }));
 
   // A camera's name in its hands' names and the recording: its role, or "Cam 1".
   const nameOf = (t) => CameraRoles.label(t.role) || t.name;
@@ -535,7 +614,7 @@
       if (!isWebcam(t)) continue;
       const api = tileApi(t);
       if (!api || !api.startVideo) continue;
-      const want = ownVideo(t.deviceId) && !t.videoCant && videoWant.includes(t.deviceId);
+      const want = !previewing && ownVideo(t.deviceId) && !t.videoCant && videoWant.includes(t.deviceId);
       if (want && !t.videoStarting && !(api.video && api.video())) {
         t.videoStarting = true;
         const id = t.deviceId;
@@ -1135,7 +1214,7 @@
   // Pictures are due on this screen (unless they're off, or the window is hidden); otherwise
   // only as often as remote recording's previews need them.
   const screenPictures = () => prefs.screenPictures !== false;
-  const screenShows = () => screenPictures() && document.visibilityState !== "hidden";
+  const screenShows = () => (screenPictures() || previewing) && document.visibilityState !== "hidden";
   function pictureDue(t, i) {
     if (!t.lastPicture || screenShows()) return true; // (the first one: the tile shows something)
     if (t.wants > 0 && performance.now() - t.lastPicture >= 30) return true; // its video's being recorded (up to ~30 a second)
@@ -1285,7 +1364,7 @@
     els.screenBtn.hidden = !oak;
     els.screenBtn.textContent = screenPictures() ? "Hide pictures" : "Show pictures";
     els.screenBtn.setAttribute("aria-pressed", String(!screenPictures()));
-    for (const t of tiles) t.el.classList.toggle("no-picture", !!t.oak && !screenPictures());
+    for (const t of tiles) t.el.classList.toggle("no-picture", !!t.oak && !screenPictures() && !previewing);
   }
 
   // An OAK camera that ran and whose helper then stops by itself (the camera's own software
@@ -1542,7 +1621,7 @@
   }
   // beacon: () -> the beacon's own flash times, when it's on this screen.
   async function timingCheck({ seconds = TIMING.seconds, beacon = null } = {}) {
-    if (!tiles.length) return { ok: false, message: "No cameras are running." };
+    if (!tiles.length || previewing) return { ok: false, message: "No cameras are running." };
     if (timing && timing.phase === "measuring") return { ok: false, message: "The timing check is already measuring." };
     if (!global.TimingCheck) return { ok: false, message: "The timing check isn't available here." };
     const run = (timing = { phase: "measuring", until: Date.now() + seconds * 1000, results: null, oak: new Map() });
@@ -1602,9 +1681,14 @@
   // keepOak: another set of tiles comes next (the main window's OAK camera isn't taken back yet).
   function close(keepOak) {
     if (recording) stopRecording(false);
+    starts++; // (a start whose tiles aren't there yet is let go)
+    const preview = previewing;
+    previewing = false;
     clearInterval(statusTimer);
     finding = null; // (a look under way when they close: its answer let go)
     const hadOak = tiles.some((t) => t.oak);
+    if (hadOak) oakLeft = performance.now();
+    if (tiles.some((t) => t.kinect)) kinectLeft = performance.now();
     for (const t of tiles) if (t.plantView) t.plantView.close(); // (its plant namer's looks stop)
     for (const t of tiles) t.el.remove(); // a tile's page going away releases its camera
     for (const t of tiles) clearTimeout(t.kinectTimer);
@@ -1620,16 +1704,17 @@
     if (ps4Off.length) desktop.ps4cam.streamStop().catch(() => {});
     for (const off of ps4Off) off();
     ps4Off = [];
-    if (els.card) els.card.hidden = true;
+    if (els.card) {
+      els.card.hidden = true;
+      els.card.classList.remove("preview");
+    }
     if (els.grid) els.grid.innerHTML = "";
-    inPlace(false);
-    HandTracker.setPaused(false);
+    if (!preview) inPlace(false);
+    if (!preview || pausedMain) HandTracker.setPaused(false);
+    pausedMain = false;
     tileOptions.paused = false; // the next tiles start tracking
     onClose();
-    if (restoreOak && keepOak !== true) {
-      restoreOak = false;
-      if (app && app.useOak) setTimeout(() => app.useOak(), hadOak ? 2500 : 0); // once the cameras are let go
-    }
+    if (keepOak !== true) giveBack(); // once the cameras are let go
   }
 
   // ---------- motion capture from every camera ----------
@@ -1644,7 +1729,7 @@
       els.note.textContent = message;
       return { ok: false, message };
     };
-    if (!tiles.length) return fail("No cameras are running.");
+    if (!tiles.length || previewing) return fail("No cameras are running.");
     const apis = tiles.map(tileApi);
     if (apis.some((a) => !a)) return fail("Wait for every camera to start.");
     if (app.readyForNewMotion && !app.readyForNewMotion()) return { ok: false, message: "The last capture hasn't been exported." }; // kept unless you say otherwise
@@ -1823,13 +1908,15 @@
     return { text: global.ImuBody.text(s), forward: s.forward, side: s.side, lean: s.lean, turn: s.turn, activity: s.activity, stepsPerMin: s.stepsPerMin, bending: s.bending, upright: s.upright };
   }
 
+  const running = () => (previewing ? [] : tiles); // (the small picture's camera isn't one of them)
   function remoteState() {
+    const list = running();
     return {
-      running: tiles.length > 0,
+      running: list.length > 0,
       recording,
-      tracking: tiles.some((t) => tracking(t)),
+      tracking: list.some((t) => tracking(t)),
       elapsed_s: recording ? (Date.now() - recordingSince) / 1000 : 0,
-      cameras: tiles.map((t, i) => {
+      cameras: list.map((t, i) => {
         const api = tileApi(t);
         const st = api ? api.status() : null;
         return {
@@ -1864,7 +1951,7 @@
   // For Sentry mode (sentry.js): each tile's camera (its place in remoteState's list), its
   // picture and what it tracks.
   function sentryViews() {
-    return tiles.map((t, i) => ({
+    return running().map((t, i) => ({
       key: t.deviceId,
       index: i,
       name: nameOf(t),
@@ -1890,7 +1977,7 @@
   }
 
   // ---------- The plant namer (a beta: plant-namer.js), over a tile's picture ----------
-  // Its 🌿 while More settings' Plant namer (beta) is on; a camera's picture named as it's shown
+  // Its 🌿 while More settings' Plant namer on cameras (beta) is on; a camera's picture named as it's shown
   // (turned, and mirrored if its Flip is on), from its tracker's own (clean) picture.
   const plantOn = () => !!(global.PlantNamer && global.PlantNamerUI && PlantNamer.enabled());
   function showPlantButtons() {
@@ -1928,7 +2015,7 @@
   // For remote recording's page (its 🌿 on a camera): camera i's picture named at spot ([x, y], 0-1 of it
   // as shown, or null: the middle).
   async function plantName(i, spot) {
-    const t = tiles[i];
+    const t = running()[i];
     if (!t) return { error: "That camera isn't running." };
     if (!global.PlantNamer) return { error: "This Hand Tracker hasn't the plant namer." };
     return PlantNamer.name(tileFrame(t), { spot, mirrored: !!t.view.mirror });
@@ -1936,7 +2023,7 @@
 
   // Each tile's picture, with its hands drawn (its tracker's canvas).
   function previewSources() {
-    return tiles.map((t, i) => {
+    return running().map((t, i) => {
       try {
         return { i, canvas: t.frame.contentDocument && t.frame.contentDocument.getElementById("stage") };
       } catch {
@@ -2016,7 +2103,7 @@
     });
     els.cancel.addEventListener("click", () => {
       els.dialog.hidden = true;
-      if (restoreOak && !tiles.length) close(); // the main window's OAK camera, let go to list it
+      if ((restoreOak === true || restoreKinect) && !tiles.length) close(); // the main window's camera, let go to list it
     });
     els.start.addEventListener("click", () => {
       const ids = picked();
@@ -2054,7 +2141,8 @@
     cameraVideo: ownVideo, setCameraVideo, setVideoWant, webcamSettings, setWebcamSettings,
     oakSettings, setOakSettings, kinectSettings, setKinectSettings, saveKinect, kinectAvailable, ps4Settings, setPs4Settings, restartCamera, plantName,
     _restart: RESTART, // (the checks shorten its wait)
-    isActive: () => tiles.length > 0, runningIds: () => tiles.map((t) => t.deviceId), isRecording: () => recording, isTracking: () => tiles.some((t) => tracking(t)),
+    isActive: () => running().length > 0, runningIds: () => tiles.map((t) => t.deviceId), isRecording: () => recording, isTracking: () => running().some((t) => tracking(t)),
+    previewing: () => (previewing && tiles.length ? tiles[0].deviceId : null), endPreview, pictures, borrowOak, giveBack,
     secondLook: ownSecondLook, setSecondLook,
     _again: AGAIN, // (the checks shorten its times)
     _kinectAgain: KINECT_AGAIN_S, // (and these)

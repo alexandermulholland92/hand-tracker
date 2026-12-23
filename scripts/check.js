@@ -139,6 +139,8 @@ const STEPS = [
   ["several-cameras-settings", [], ({ js }) => checkSeveralCamerasSettings(js)],
   ["webcam-settings", [], ({ js }) => checkWebcamSettings(js)],
   ["zoom", [], ({ js }) => checkZoom(js)],
+  ["small-picture", [], checkSmallPicture],
+  ["gear-picture", [], checkSmallPictureCameras],
   ["oak-zoom", [], ({ js }) => checkOakZoom(js)],
   ["several-oak-cameras", [], ({ js }) => checkSeveralOakCameras(js)],
   ["oak-tiles-far", [], ({ js }) => checkOakTilesFar(js)],
@@ -1382,52 +1384,76 @@ async function checkSentryModels(js) {
     JSON.stringify(out));
 }
 
-// The plant namer, a beta (plant-namer.js; the user, 2026-11-29: "put it into the app for testing purposes", "Call it beta"):
-// off until More settings' Plant namer (beta) is turned on, then its card; its model and names (sentry-models.js's
-// plants and plantNames, the plant-models-4 release's: downloaded once into the checks' cache, checked, then served
-// from here as HAND_TRACKER_SENTRY_MODELS_URL) made ready on the page; a photo it was never trained on (CC0, from
-// iNaturalist: Pacific poison oak, fixtures/poison-oak-cc0.jpg, https://www.inaturalist.org/observations/411656777, photo
-// 757334649, no rights reserved) named, its middle and a spot (mirrored); Name it over the camera's picture, a spot
-// clicked; a photo opened in the card; Sentry's cameras: 🌿 on a tile, and remote recording's page asking the
-// computer (its own switch, in Device settings), the request checked.
-async function checkPlantNamer(js) {
+// The plant namer's model and names, from the checks' cache (filled once from their release, plant-models-4, each file
+// checked), served from here as the apps' HAND_TRACKER_SENTRY_MODELS_URL.
+async function servePlantModels() {
   const crypto = require("crypto");
   const http = require("http");
   const { MODELS } = require("../sentry-models.js");
   const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const cache = path.join(os.tmpdir(), "hand-tracker-check-cache");
+  for (const m of [MODELS.plants, MODELS.plantNames]) {
+    const file = path.join(cache, m.name);
+    const have = fs.existsSync(file) ? fs.readFileSync(file) : null;
+    if (have && sha(have) === m.sha256) continue;
+    const res = await require("electron").net.fetch(m.url);
+    const got = res.ok ? Buffer.from(await res.arrayBuffer()) : null;
+    if (!got || sha(got) !== m.sha256) throw new Error(`${m.name}: ${res.ok ? "not whole" : res.status}`);
+    fs.mkdirSync(cache, { recursive: true });
+    fs.writeFileSync(file, got);
+  }
+  const server = http.createServer((req, res) => {
+    const file = path.join(cache, path.basename(decodeURIComponent(req.url)));
+    if (!fs.existsSync(file)) return res.writeHead(404).end();
+    res.writeHead(200, { "Content-Type": "application/octet-stream" }).end(fs.readFileSync(file));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  process.env.HAND_TRACKER_SENTRY_MODELS_URL = `http://127.0.0.1:${server.address().port}/`;
+  return { cache, close: () => (server.close(), delete process.env.HAND_TRACKER_SENTRY_MODELS_URL) };
+}
+// (a window's page: full screen there stays inside the window, which is hidden)
+const OWN_PAGE = { preload: path.join(__dirname, "..", "electron", "preload.js"), contextIsolation: true, sandbox: true, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true };
+
+// The plant namer, a beta (plant-namer.js; the user, 2026-11-29: "put it into the app for testing purposes", "Call it beta"):
+//  - Hand Tracker's page (2026-12-23: its card gone to a page of its own): More settings' switch, for the 🌿 on its
+//    cameras, off at first; its model and names made ready; a photo it was never trained on (CC0, from iNaturalist:
+//    Pacific poison oak, fixtures/poison-oak-cc0.jpg, https://www.inaturalist.org/observations/411656777, photo
+//    757334649, no rights reserved) named, its middle and a spot (mirrored).
+//  - Plant & Fungus Namer's page (plant-namer.html, linked at the top; the user: "make the window for the plant namer
+//    taller with a fullscreen that opens up when you tap on it"): the photo opened in its tall window and named by
+//    itself; a click there opens it full screen, and there names the spot clicked; ✕ and Escape go back to the window;
+//    a video named as it plays, not over and over while it's paused, a spot clicked while it's busy named next; the
+//    camera, let go when its ✕ closes it; what can't be opened said.
+//  - Sentry's cameras: 🌿 on a tile, and remote recording's page asking the computer (its own switch, in Device
+//    settings), the request checked.
+//  - The website: the page there, with the site's own copy of the model.
+async function checkPlantNamer(js) {
+  const http = require("http");
+  const { MODELS } = require("../sentry-models.js");
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const out = {};
-  let server = null, win = null, base = "", key = "", wasOn = true, siteServer = null, siteWin = null;
+  let models = null, win = null, own = null, base = "", key = "", wasOn = true, siteServer = null, siteWin = null;
   const siteAsked = [];
   const post = (body) => fetch(base + "/api/command", { method: "POST", headers: { "X-Key": key, "Content-Type": "application/json" }, body: JSON.stringify(body) });
   try {
-    for (const m of [MODELS.plants, MODELS.plantNames]) {
-      const file = path.join(cache, m.name);
-      const have = fs.existsSync(file) ? fs.readFileSync(file) : null;
-      if (have && sha(have) === m.sha256) continue;
-      const res = await require("electron").net.fetch(m.url);
-      const got = res.ok ? Buffer.from(await res.arrayBuffer()) : null;
-      if (!got || sha(got) !== m.sha256) throw new Error(`${m.name}: ${res.ok ? "not whole" : res.status}`);
-      fs.mkdirSync(cache, { recursive: true });
-      fs.writeFileSync(file, got);
-    }
-    server = http.createServer((req, res) => {
-      const file = path.join(cache, path.basename(decodeURIComponent(req.url)));
-      if (!fs.existsSync(file)) return res.writeHead(404).end();
-      res.writeHead(200, { "Content-Type": "application/octet-stream" }).end(fs.readFileSync(file));
-    });
-    await new Promise((r) => server.listen(0, "127.0.0.1", r));
-    process.env.HAND_TRACKER_SENTRY_MODELS_URL = `http://127.0.0.1:${server.address().port}/`;
-    const photo = fs.readFileSync(path.join(__dirname, "fixtures", "poison-oak-cc0.jpg")).toString("base64");
+    models = await servePlantModels();
+    const cache = models.cache;
+    const fixture = path.join(__dirname, "fixtures", "poison-oak-cc0.jpg");
+    const photo = fs.readFileSync(fixture).toString("base64");
+    const clip = path.join(outDir, "plant-clip.webm");
+    const made = spawnSync(exporter.ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-loop", "1", "-framerate", "10", "-t", "3", "-i", fixture, "-vf", "scale=360:640,format=yuv420p", "-c:v", "libvpx", "-b:v", "800k", clip], { encoding: "utf8" });
+    if (made.status !== 0) throw new Error(`the test video: ${(made.stderr || "").slice(-300)}`);
     Object.assign(out, await js(`(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const $ = (id) => document.getElementById(id);
       const until = async (fn, ms = 20000) => { for (let t = 0; t < ms; t += 100) { const v = fn(); if (v) return v; await sleep(100); } return null; };
       const out = {};
-      out.offAtFirst = $("plantCard").hidden && /: OFF/.test($("plantNamerToggle").textContent) && !PlantNamer.enabled();
+      const link = $("plantsLink");
+      out.link = { shown: !!(link && link.offsetParent), href: link && link.getAttribute("href"), text: link && link.textContent };
+      out.noCard = !$("plantCard");
+      out.offAtFirst = $("plantNamerToggle").textContent === "Plant namer on cameras (beta): OFF" && !PlantNamer.enabled();
       $("plantNamerToggle").click();
-      out.onShows = !$("plantCard").hidden && /: ON/.test($("plantNamerToggle").textContent) && PlantNamer.enabled();
+      out.turnsOn = $("plantNamerToggle").textContent === "Plant namer on cameras (beta): ON" && PlantNamer.enabled();
       const t0 = performance.now();
       await PlantNamer.prepare(true);
       await until(() => PlantNamer.state().state !== "loading", 60000);
@@ -1444,36 +1470,111 @@ async function checkPlantNamer(js) {
       const side = Math.min(img.naturalWidth, img.naturalHeight) / 2;
       out.spot = { region: s.region, n: s.guesses.length, rightEdge: s.region[2] === 1 && s.region[1] === 0 && Math.abs((s.region[3] - s.region[1]) * img.naturalHeight - side) < 1 && Math.abs((s.region[2] - s.region[0]) * img.naturalWidth - side) < 1 };
       out.html = PlantNamerUI.html(r);
-      // Name it, over the camera's picture: named at once, then a spot clicked (Live off then); closed.
-      $("plantNameIt").click();
-      const ov = await until(() => document.querySelector("#wrap .pn-overlay"));
-      out.overlay = !!ov;
-      out.first = await until(() => /%/.test(ov.querySelector(".pn-result").textContent) && ov.querySelector(".pn-result").textContent);
-      out.liveAtFirst = ov.querySelector(".pn-live").getAttribute("aria-pressed") === "true";
-      const rect = PlantNamerUI.shownRect($("stage"));
-      const host = $("wrap").getBoundingClientRect();
-      ov.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: rect.left + rect.width * 0.25, clientY: rect.top + rect.height * 0.5 }));
-      const sq = ov.querySelector(".pn-square");
-      out.square = await until(() => {
-        const w = parseFloat(sq.style.width), left = parseFloat(sq.style.left) + host.left - rect.left;
-        return !sq.hidden && Math.abs(w - Math.min(rect.width, rect.height) / 2) < 2 && left < rect.width * 0.25 ? { w, left } : null;
-      }, 10000);
-      out.liveOffAfterSpot = ov.querySelector(".pn-live").getAttribute("aria-pressed") === "false";
-      ov.querySelector(".pn-close").click();
-      out.closed = !document.querySelector("#wrap .pn-overlay");
-      // A photo opened: shown in the card, its middle named.
-      const dt = new DataTransfer();
-      dt.items.add(new File([await (await fetch(img.src)).blob()], "poison-oak.jpg", { type: "image/jpeg" }));
-      $("plantPhotoInput").files = dt.files;
-      $("plantPhotoInput").dispatchEvent(new Event("change"));
-      out.photo = await until(() => {
-        const t = document.querySelector("#plantPhotoBox .pn-answer");
-        return t && /%/.test(t.textContent) && !$("plantPhotoBox").hidden && t.textContent;
-      }, 15000);
-      document.querySelector("#plantPhotoBox .pn-close").click();
-      out.photoClosed = $("plantPhotoBox").hidden;
       return out;
     })()`));
+    // Plant & Fungus Namer's page, in a window of its own as the app opens it.
+    own = new BrowserWindow({ show: false, width: 940, height: 960, webPreferences: OWN_PAGE });
+    await own.loadURL("app://hand-tracker/plant-namer.html");
+    out.own = await withLimit(own.webContents.executeJavaScript(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const $ = (id) => document.getElementById(id);
+      const until = async (fn, ms = 20000) => { for (let t = 0; t < ms; t += 50) { const v = fn(); if (v) return v; await sleep(50); } return null; };
+      const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const give = (file) => {
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        $("plantFile").files = dt.files;
+        $("plantFile").dispatchEvent(new Event("change"));
+      };
+      const res = () => ((document.querySelector("#plantView .pn-result") || {}).textContent || "").trim();
+      const bar = () => [...document.querySelectorAll("#plantView .pn-bar button")].filter((b) => b.offsetParent).map((b) => b.textContent).join();
+      const overlay = () => document.querySelector("#plantView .pn-overlay");
+      const click = (el, x, y) => {
+        const r = PlantNamerUI.shownRect(el);
+        overlay().dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: r.left + r.width * x, clientY: r.top + r.height * y }));
+      };
+      const close = () => document.querySelector("#plantView .pn-close").click();
+      const st = () => PlantsPage.state();
+      await until(() => window.PlantsPage);
+      const out = { title: document.title, back: !!document.querySelector("a.back-link"), ownApp: PlantsPage.ownApp, start: !$("plantStart").hidden && $("plantTools").hidden && !overlay() };
+      const calls = [];
+      const real = PlantNamer.name;
+      let slow = 0;
+      PlantNamer.name = async (el, o = {}) => {
+        calls.push(o.spot || "middle");
+        if (slow) await sleep(slow);
+        return real.call(PlantNamer, el, o);
+      };
+      // A photo: named by itself; the window tall; a click opens it full screen (and names nothing), there a spot; back.
+      give(new File([bytes("${photo}")], "poison-oak.jpg", { type: "image/jpeg" }));
+      out.photo = await until(() => /%/.test(res()) && res(), 60000);
+      const tall = $("plantBox").getBoundingClientRect();
+      out.tall = { share: tall.height / innerHeight, scrolls: document.documentElement.scrollWidth > innerWidth };
+      out.windowBar = bar();
+      const before = calls.length;
+      click($("plantPhoto"), 0.25, 0.25);
+      await sleep(400);
+      const f = $("plantBox").getBoundingClientRect();
+      out.full = { on: st().full, fills: f.left === 0 && f.top === 0 && Math.round(f.width) === innerWidth && Math.round(f.height) === innerHeight, named: calls.length - before, bar: bar(), back: !!(history.state && history.state.plantFull) };
+      click($("plantPhoto"), 0.25, 0.5);
+      const pic = PlantNamerUI.shownRect($("plantPhoto")), sq = document.querySelector("#plantView .pn-square");
+      out.square = await until(() => {
+        const q = sq.getBoundingClientRect();
+        return !sq.hidden && Math.abs(q.width - Math.min(pic.width, pic.height) / 2) < 3 && q.left - pic.left < pic.width * 0.05 ? [q.left - pic.left, q.top - pic.top, q.width] : null;
+      }, 10000);
+      out.spotAsked = JSON.stringify(calls[calls.length - 1].map((n) => Math.round(n * 100) / 100));
+      close();
+      out.window = !!(await until(() => !st().full && !(history.state && history.state.plantFull), 4000)) && st().mode === "photo" && !!overlay();
+      click($("plantPhoto"), 0.5, 0.5);
+      const again = st().full;
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      out.escape = again && !!(await until(() => !st().full && !(history.state && history.state.plantFull), 4000)) && st().mode === "photo";
+      close();
+      out.closed = st().mode === null && !overlay() && !$("plantStart").hidden && !$("plantPhoto").hasAttribute("src");
+      // A video: named as it plays; a spot clicked while it's still looking is named next; paused, named once; moved, again.
+      give(new File([bytes("${fs.readFileSync(clip).toString("base64")}")], "clip.webm", { type: "video/webm" }));
+      out.video = await until(() => st().mode === "video" && /%/.test(res()) && res());
+      out.firstOfVideo = /poison oak/i.test(out.video || "");
+      out.videoRow = !$("plantVideoRow").hidden && !$("plantSeek").disabled && /^0:0\\d \\/ 0:0\\d$/.test($("plantTime").textContent);
+      slow = 500;
+      PlantsPage.openFull();
+      await until(() => overlay().classList.contains("pn-busy"), 6000);
+      const at = calls.length;
+      click($("plantVideo"), 0.75, 0.25);
+      const busy = overlay().classList.contains("pn-busy");
+      await until(() => calls.length > at, 4000);
+      out.tapWhileBusy = busy && Array.isArray(calls[at]) && Math.abs(calls[at][0] - 0.75) < 0.02;
+      slow = 0;
+      await sleep(900);
+      out.spotStays = calls.length === at + 1 && document.querySelector("#plantView .pn-live").getAttribute("aria-pressed") === "false";
+      document.querySelector("#plantView .pn-live").click();
+      $("plantPause").click();
+      await until(() => $("plantVideo").paused, 3000);
+      await sleep(1700);
+      const quiet = calls.length;
+      await sleep(2400);
+      out.pausedQuiet = $("plantVideo").paused && calls.length === quiet;
+      $("plantSeek").value = $("plantVideo").currentTime < 1.5 ? "800" : "200";
+      $("plantSeek").dispatchEvent(new Event("input"));
+      out.movedNamed = !!(await until(() => calls.length > quiet, 6000));
+      close();
+      await until(() => !st().full, 3000);
+      close();
+      out.videoClosed = st().mode === null && $("plantVideoRow").hidden && !$("plantVideo").hasAttribute("src");
+      // The camera: its picture (a mirror: it faces you), named as it goes; its ✕ lets it go.
+      document.querySelector('#plantStart [data-plant="camera"]').click();
+      await until(() => st().mode === "camera" && /%|Not sure/.test(res()));
+      out.camera = { ...st(), said: res().slice(0, 40), mirrored: $("plantVideo").classList.contains("mirrored"), bar: bar(), last: localStorage.getItem("plants.last") };
+      close();
+      out.cameraOff = !st().camera && st().mode === null && !$("plantVideo").srcObject && localStorage.getItem("plants.last") === null;
+      // What can't be opened is said, in the window.
+      give(new File(["x"], "IMG_0001.heic", { type: "image/heic" }));
+      out.heic = await until(() => /HEIC/.test($("plantSaid").textContent) && !$("plantStart").hidden && $("plantSaid").textContent, 5000);
+      give(new File(["x"], "broken.jpg", { type: "image/jpeg" }));
+      out.broken = await until(() => /That photo couldn't be opened/.test($("plantSaid").textContent) && $("plantSaid").textContent, 5000);
+      PlantNamer.name = real;
+      return out;
+    })()`, true), "Plant & Fungus Namer's page");
     // Sentry's cameras (Several cameras, with remote recording on): 🌿 on a tile; the page's own 🌿, the computer naming.
     const setup = await js(`(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1533,7 +1634,7 @@ async function checkPlantNamer(js) {
       return out;
     })()`);
     // The website (the user: "Website too"): built with its own copy of the model beside the page (build-web.js --website,
-    // in parts), served from here, the page without the app's bridge: the switch there, the model from the site, the photo named.
+    // in parts), served from here, without the app's bridge: its page linked at the top, the model from the site, the photo named.
     const site = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-check-site-"));
     const built = spawnSync(process.execPath, [path.join(__dirname, "build-web.js"), "--out", site, "--website", cache], { encoding: "utf8", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } });
     if (built.status !== 0) throw new Error(`the website's build: ${(built.stderr || built.stdout || "").slice(-400)}`);
@@ -1547,34 +1648,30 @@ async function checkPlantNamer(js) {
     });
     await new Promise((r) => siteServer.listen(0, "127.0.0.1", r));
     siteWin = new BrowserWindow({ show: false, width: 1100, height: 800, webPreferences: { partition: "check-plant-site", backgroundThrottling: false } });
-    await siteWin.loadURL(`http://127.0.0.1:${siteServer.address().port}/index.html`);
+    const top = fs.readFileSync(path.join(site, "index.html"), "utf8");
+    await siteWin.loadURL(`http://127.0.0.1:${siteServer.address().port}/plant-namer.html`);
     out.site = await withLimit(siteWin.webContents.executeJavaScript(`(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const $ = (id) => document.getElementById(id);
       const until = async (fn, ms = 20000) => { for (let t = 0; t < ms; t += 100) { const v = fn(); if (v) return v; await sleep(100); } return null; };
-      const out = { website: !window.desktop && !window.mobile, toggle: !$("plantNamerToggle").hidden, offAtFirst: $("plantCard").hidden };
-      $("plantNamerToggle").click();
-      out.card = !$("plantCard").hidden;
-      await PlantNamer.prepare(true);
-      await until(() => PlantNamer.state().state !== "loading", 60000);
+      const out = { website: !window.desktop && !window.mobile, back: !!document.querySelector("a.back-link"), start: !$("plantStart").hidden };
+      PlantsPage.openFile(new File([Uint8Array.from(atob("${photo}"), (c) => c.charCodeAt(0))], "poison-oak.jpg", { type: "image/jpeg" }));
+      const said = () => ((document.querySelector("#plantView .pn-answer") || {}).textContent || "");
+      out.answer = await until(() => /%/.test(said()) && said(), 60000);
       out.state = PlantNamer.state();
-      const img = new Image();
-      img.src = "data:image/jpeg;base64,${photo}";
-      await img.decode();
-      const r = await PlantNamer.name(img);
-      out.answer = r.answer;
       return out;
     })()`), "the website, the plant namer");
+    out.site.linked = /<a id="plantsLink" class="header-link" href="plant-namer.html"/.test(top);
     out.site.asked = siteAsked.slice();
   } catch (err) {
     out.error = String((err && err.stack) || err);
   } finally {
     if (win) win.destroy();
+    if (own) own.destroy();
     if (siteWin) siteWin.destroy();
     if (siteServer) siteServer.close();
     if (base) await post({ action: "close" }).catch(() => {});
-    if (server) server.close();
-    delete process.env.HAND_TRACKER_SENTRY_MODELS_URL;
+    if (models) models.close();
     await js(`(async () => {
       if (PlantNamer.enabled()) document.getElementById("plantNamerToggle").click();
       if (!${wasOn} && (await desktop.remote.status()).on) document.getElementById("remoteToggle").click();
@@ -1582,17 +1679,26 @@ async function checkPlantNamer(js) {
     })()`).catch(() => {});
   }
   const m = out.middle || {}, a = m.answer || {}, t = out.tile || {}, p = out.page || {}, q = (out.asked || {}).plant || {}, w = out.site || {};
-  check("The plant namer (a beta): off until More settings' Plant namer (beta) is on, then its card; its model and names made ready on the page; a held-back photo of Pacific poison oak named so (the species, sure), its five guesses; a spot named in a square half the picture's side (mirrored: at its right edge); Name it over the camera's picture (live, then a spot clicked); a photo opened and named; Sentry's cameras: 🌿 on a tile names its picture; remote recording's page has its own switch, its 🌿 asking the computer, which names that camera's picture (a camera not running, or none said, refused); the website has it too, its model from its own copy beside the page, in parts",
-    !out.error && out.offAtFirst && out.onShows && out.state && out.state.state === "ready" && a.level === "species" && a.name === "Toxicodendron diversilobum" && a.share > 0.8 && m.n === 5 && m.fungus === false &&
+  const o = out.own || {}, of = o.full || {}, oc = o.camera || {};
+  check("The plant namer (a beta) on Hand Tracker's cameras: its switch in More settings off at first, no card (its page is linked at the top); its model and names made ready on the page; a held-back photo of Pacific poison oak named so (the species, sure), its five guesses; a spot named in a square half the picture's side (mirrored: at its right edge); 🌿 on Several cameras' tiles; remote recording's page: its own switch, 🌿 naming the camera's middle by the computer, the request checked (a camera that isn't running, none named)",
+    !out.error && out.link && out.link.shown && out.link.href === "plant-namer.html" && out.link.text === "Plant & Fungus Namer ↗" && out.noCard && out.offAtFirst && out.turnsOn &&
+      out.state && out.state.state === "ready" && a.level === "species" && a.name === "Toxicodendron diversilobum" && a.share > 0.8 && m.n === 5 && m.fungus === false &&
       m.region && m.region.length === 4 && out.spot && out.spot.rightEdge && out.spot.n === 5 && /Pacific poison oak/.test(out.html || "") && /safe to eat/.test(out.html || "") &&
-      out.overlay && /%/.test(out.first || "") && out.liveAtFirst && !!out.square && out.liveOffAfterSpot && out.closed && /poison oak/i.test(out.photo || "") && out.photoClosed &&
       out.canName === true && t.shown && /%|Not sure/.test(t.said || "") && t.closed &&
       out.asked.ok === true && Array.isArray(q.guesses) && q.guesses.length === 5 && Array.isArray(q.region) &&
       out.notRunning.ok === false && /isn't running/.test(out.notRunning.message) && out.which.status === 400 && /Which camera/.test(out.which.body.error) &&
-      p.hiddenAtFirst && p.panel && p.switched && /%|Not sure/.test(p.said || "") && p.fullStayedShut && p.closed &&
-      w.website && w.toggle && w.offAtFirst && w.card && w.state && w.state.state === "ready" && (w.answer || {}).name === "Toxicodendron diversilobum" &&
+      p.hiddenAtFirst && p.panel && p.switched && /%|Not sure/.test(p.said || "") && p.fullStayedShut && p.closed,
+    JSON.stringify({ ...out, html: undefined, own: undefined, site: undefined }));
+  check("Plant & Fungus Namer's page: a photo opened in its tall window is named by itself; a click opens it full screen and names nothing, there a click names that spot; ✕ and Escape go back to the window, whose own ✕ closes the photo; a video named as it plays (its first picture already), a spot clicked while it's busy named next and kept, paused named once, moved named again; the camera as a mirror, let go by ✕; a photo it can't open said (HEIC too)",
+    !out.error && o.title === "Plant & Fungus Namer" && !o.back && o.ownApp === false && o.start && /Pacific poison oak/.test(o.photo || "") && o.tall && o.tall.share > 0.7 && !o.tall.scrolls &&
+      o.windowBar === "⛶ Full screen,✕" && of.on && of.fills && of.named === 0 && of.back && of.bar === "Name the middle,✕" && !!o.square && o.spotAsked === "[0.25,0.5]" && o.window && o.escape && o.closed &&
+      o.firstOfVideo && o.videoRow && o.tapWhileBusy && o.spotStays && o.pausedQuiet && o.movedNamed && o.videoClosed &&
+      oc.mode === "camera" && oc.camera && oc.mirrored && oc.bar === "⛶ Full screen,Live,✕" && oc.last === "camera" && o.cameraOff && /Save it as a JPEG/.test(o.heic || "") && !!o.broken,
+    JSON.stringify(o.title ? o : { error: out.error }));
+  check("Plant & Fungus Namer on the website: linked at the top, its page there names the photo with the site's own copy of the model (in its parts) and names",
+    !out.error && w.website && w.linked && !w.back && w.start && w.state && w.state.state === "ready" && /Pacific poison oak/.test(w.answer || "") &&
       [...MODELS.plants.parts.map((n) => "/plant-models/" + n), "/plant-models/" + MODELS.plantNames.name].every((u) => (w.asked || []).includes(u)),
-    JSON.stringify({ ...out, html: undefined }));
+    JSON.stringify(w.asked ? w : { error: out.error }));
 }
 
 // Sentry mode's alerts through ntfy (electron/ntfy.js), to a stand-in server: what the page asks
@@ -3871,6 +3977,266 @@ async function checkZoom(js) {
   const v = r.view || {}, vb = r.viewBack || {};
   check("Zoom what you see in Hand Tracker: Ctrl+scrolled (a trackpad's pinch) on the picture it zooms in there, only on this screen (what's tracked unchanged); plain scrolling scrolls the page; double-clicked, back",
     r.plain === 1 && v.s > 2 && v.x < 0 && v.y < 0 && /scale/.test(v.transform || "") && v.chip && v.tracked && v.tracked[0] === w[0] && vb.s === 1 && vb.transform === "", JSON.stringify({ view: v, viewBack: vb, plain: r.plain }));
+}
+
+// Picture in picture (small-picture.js; the user, 2026-12-23: "make a picture in picture toggle in hand tracker so you can
+// see what the settings are changing in realtime", "whatever you're changing", "make it so you can drag the small box
+// around the screen and stretch and shrink it"): the main picture small once it's out of sight, dragged, pulled, pinched
+// (real mouse and touch input, through the browser's own) and remembered; a camera's own while its ⚙ is open; a tile's.
+async function checkSmallPicture({ js, win }) {
+  const dbg = win.webContents.debugger;
+  dbg.attach("1.3");
+  const mouse = (type, x, y, more = {}) => dbg.sendCommand("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" && !more.held ? "none" : "left", buttons: more.held ? 1 : 0, clickCount: 1 });
+  const drag = async (x, y, dx, dy) => {
+    await mouse("mouseMoved", x, y);
+    await mouse("mousePressed", x, y);
+    for (let i = 1; i <= 6; i++) await mouse("mouseMoved", x + (dx * i) / 6, y + (dy * i) / 6, { held: true });
+    await mouse("mouseReleased", x + dx, y + dy);
+    await sleep(120);
+    return js("SmallPicture.state().box");
+  };
+  const touch = (type, points) => dbg.sendCommand("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+  const shot = async (name) => fs.writeFileSync(path.join(outDir, `small-picture-${name}.png`), (await win.webContents.capturePage()).toPNG());
+  await js(`window.__sp = {
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    until: async (fn, ms = 8000) => { for (let t = 0; t < ms; t += 50) { let v = null; try { v = fn(); } catch {} if (v) return v; await __sp.sleep(50); } return null; },
+    to: (id) => { document.getElementById(id).scrollIntoView({ block: "center" }); },
+    room: () => ({ w: document.documentElement.clientWidth, h: innerHeight }),
+    prefs: () => (JSON.parse(localStorage.getItem("hand-tracker:prefs")) || {}).smallPicture || null,
+  }; true`);
+  try {
+    // Off at first; on, the picture floats once it's out of sight, and nothing in the page moves for it.
+    const a = await js(`(async () => {
+      const $ = (id) => document.getElementById(id), { sleep, until, to } = __sp, wrap = $("wrap"), toggle = $("smallPictureToggle");
+      const out = { label: toggle.textContent, before: SmallPicture.state() };
+      $("moreSettings").open = true;
+      await sleep(100);
+      to("showBar");
+      await sleep(300);
+      out.off = SmallPicture.state().shown;
+      window.scrollTo(0, 0);
+      const tall = wrap.getBoundingClientRect().height, page = document.documentElement.scrollHeight;
+      toggle.click();
+      await sleep(300);
+      out.on = { label: toggle.textContent, note: !$("smallPictureNote").hidden, shown: SmallPicture.state().shown };
+      const noted = document.documentElement.scrollHeight - page; // (its note may take a line)
+      to("showBar");
+      const at = scrollY;
+      await until(() => SmallPicture.state().shown);
+      await sleep(200);
+      const holder = document.querySelector(".sp-place"), r = wrap.getBoundingClientRect(), s = SmallPicture.state();
+      out.small = { shown: s.shown, fixed: getComputedStyle(wrap).position, box: s.box, wrap: { x: r.left, y: r.top, w: r.width, h: r.height }, ratio: $("stage").width / $("stage").height, room: __sp.room(),
+        jump: scrollY - at, taller: document.documentElement.scrollHeight - page - noted, holder: holder.getBoundingClientRect().height - tall, fps: HandTracker.getFPS(),
+        inIt: wrap.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) || document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).id };
+      return out;
+    })()`);
+    await shot("main");
+    const near = (x, y, tol = 1) => Math.abs(x - y) <= tol;
+    const m = a.small || {}, b0 = m.box || {}, R = m.room || {};
+    check("Picture in picture (View): off at first; on, the picture is drawn small at the bottom right once it's scrolled out of sight, still running, in its own shape, and the page doesn't move for it",
+      a.label === "Picture in picture: OFF" && !a.before.on && a.off === null && a.on.label === "Picture in picture: ON" && a.on.note && a.on.shown === null &&
+        m.shown === "main" && m.fixed === "fixed" && near(m.wrap.x, b0.x) && near(m.wrap.w, b0.w) && near(b0.w / b0.h, m.ratio, 0.01) && near(b0.x + b0.w, R.w - 6) && near(b0.y + b0.h, R.h - 6) &&
+        m.jump === 0 && near(m.taller, 0) && near(m.holder, 0) && m.fps > 5 && m.inIt === "smallPicture", JSON.stringify(a));
+
+    // Dragged anywhere, by its middle, and no further than the window's edges.
+    const moved = await drag(b0.x + b0.w / 2, b0.y + b0.h / 2, -300, -200);
+    const mid = await js(`(async () => { window.scrollBy(0, 60); await __sp.sleep(300); return { box: SmallPicture.state().box, kept: __sp.prefs() }; })()`);
+    const edge = await drag(moved.x + moved.w / 2, moved.y + moved.h / 2, -3000, -3000);
+    const home = await drag(edge.x + edge.w / 2, edge.y + edge.h / 2, 400, 300);
+    check("Picture in picture: dragged anywhere in the window with the mouse, it stays where it's dropped (scrolling too), remembered, never past the window's edges",
+      near(moved.x, b0.x - 300) && near(moved.y, b0.y - 200) && near(moved.w, b0.w) && near(mid.box.x, moved.x) && near(mid.box.y, moved.y) && mid.kept && mid.kept.on === true && mid.kept.fx > 0 && mid.kept.fx < 1 &&
+        near(edge.x, 6) && near(edge.y, 6) && near(home.x, 406) && near(home.y, 306), JSON.stringify({ moved, mid, edge, home }));
+
+    // Stretched and shrunk by its corners and edges, its shape kept, the side opposite staying put.
+    const same = (p, q) => near(p.w / p.h, q.w / q.h, 0.01);
+    const big = await drag(home.x + home.w - 4, home.y + home.h - 4, 160, 90);
+    const small = await drag(big.x + 4, big.y + 4, 200, 112.5);
+    const side = await drag(small.x + small.w - 3, small.y + small.h / 2, 60, 0);
+    const least = await drag(side.x + 3, side.y + 3, 2000, 1200);
+    const most = await drag(least.x + least.w - 3, least.y + least.h - 3, 4000, 4000);
+    check("Picture in picture: a corner or an edge pulled makes it bigger or smaller (stretched and shrunk), the picture's shape kept and the opposite side where it was; never too small to hold nor past the window",
+      near(big.w, home.w + 160, 2) && near(big.x, home.x) && near(big.y, home.y) && same(big, home) && near(small.w, big.w - 200, 2) && near(small.x + small.w, big.x + big.w) && near(small.y + small.h, big.y + big.h) && same(small, home) &&
+        near(side.w, small.w + 60, 2) && near(side.x, small.x) && near(side.y + side.h / 2, small.y + small.h / 2) && same(side, home) && near(Math.sqrt(least.w * least.h), 90) && near(least.x + least.w, side.x + side.w) &&
+        most.x + most.w <= R.w - 5 && most.y + most.h <= R.h - 5 && most.w > least.w * 2 && same(most, home), JSON.stringify({ home, big, small, side, least, most }));
+    await shot("big");
+
+    // Pinched with two fingers, the second beside it; Ctrl and the wheel; the keys; ✕.
+    const less = await drag(most.x + 3, most.y + 3, most.w * 0.6, most.h * 0.6);
+    const p0 = await drag(less.x + less.w / 2, less.y + less.h / 2, -500, -300);
+    const cx = p0.x + p0.w / 2, cy = p0.y + p0.h / 2;
+    await touch("touchStart", [[cx - 20, cy]]);
+    await touch("touchStart", [[cx - 20, cy], [cx + 20, cy]]);
+    for (let i = 1; i <= 5; i++) await touch("touchMove", [[cx - 20 - i * 3, cy], [cx + 20 + i * 3, cy]]);
+    await touch("touchEnd", []);
+    await sleep(150);
+    const pinched = await js("SmallPicture.state().box");
+    await dbg.sendCommand("Input.dispatchMouseEvent", { type: "mouseWheel", x: cx, y: cy, deltaX: 0, deltaY: 40, modifiers: 2 });
+    await sleep(500);
+    const keys = await js(`(async () => {
+      const el = document.getElementById("smallPicture"), out = { wheeled: SmallPicture.state().box, scrolled: scrollY };
+      const press = (key) => el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      press("ArrowLeft"); press("ArrowUp");
+      out.arrows = SmallPicture.state().box;
+      press("+");
+      out.plus = SmallPicture.state().box;
+      await __sp.sleep(50);
+      out.kept = __sp.prefs();
+      el.querySelector("button").click();
+      await __sp.sleep(200);
+      out.off = { ...SmallPicture.state(), label: document.getElementById("smallPictureToggle").textContent, kept: __sp.prefs(), inPlace: getComputedStyle(document.getElementById("wrap")).position, left: document.getElementById("wrap").style.left,
+        blocks: document.querySelectorAll(".sp-place").length, box: getComputedStyle(el).display };
+      return out;
+    })()`);
+    const w = keys.wheeled, k = keys.arrows, o = keys.off;
+    check("Picture in picture: two fingers pinched, Ctrl and the wheel, or + and − size it too, the arrows move it; its size and place are remembered; ✕ turns it off and the picture's back in its place",
+      near(pinched.w, p0.w * 1.75, 3) && near(pinched.x + pinched.w / 2, cx, 2) && same(pinched, p0) && w.w < pinched.w * 0.75 && near(k.x, w.x - 12) && near(k.y, w.y - 12) && near(keys.plus.w, k.w * 1.1, 1.5) &&
+        near(keys.kept.s, Math.sqrt(keys.plus.w * keys.plus.h), 0.5) && !o.on && o.shown === null && o.label === "Picture in picture: OFF" && o.kept.on === false && near(o.kept.s, keys.kept.s, 0.01) &&
+        o.inPlace === "relative" && o.left === "" && o.blocks === 0 && o.box === "none", JSON.stringify({ p0, pinched, keys }));
+  } finally {
+    dbg.detach();
+  }
+}
+
+// The same with cameras (the user's choice, 2026-12-23: "When you open a camera's ⚙, it shows that camera instead, changing
+// as you change its settings"): an OAK camera's ⚙ open in the Cameras card starts it for the small picture alone, its
+// settings seen in it at once; let go with its ⚙ closed, a main setting touched or Several cameras started; a tile's
+// picture, its page not loaded again; the main window's own OAK camera taken for it and given back.
+async function checkSmallPictureCameras({ js, win }) {
+  const shot = async (name) => fs.writeFileSync(path.join(outDir, `small-picture-${name}.png`), (await win.webContents.capturePage()).toPNG());
+  const HELP = `
+    const $ = (id) => document.getElementById(id), sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const until = async (fn, ms = 10000) => { for (let t = 0; t < ms; t += 50) { let v = null; try { v = fn(); } catch {} if (v) return v; await sleep(50); } return null; };
+    const A = "oak:SIMULATED-OAK-A", B = "oak:SIMULATED-OAK-B", st = () => SmallPicture.state();
+    const gear = (id) => [...document.querySelectorAll("#camerasRows button[data-open]")].find((b) => b.dataset.open === id);
+    // (as a press does: the focus goes to it, out of its settings' menus, which keep the card from being drawn again)
+    const press = (id) => { gear(id).focus({ preventScroll: true }); gear(id).click(); };
+    const shut = (id) => { if (gear(id) && gear(id).getAttribute("aria-expanded") === "true") press(id); };
+    // (a menu opened; a window that isn't in front, as this one may be, isn't told of the focus)
+    const open = (el) => { let told = false; const hear = () => (told = true); el.addEventListener("focusin", hear); el.focus({ preventScroll: true }); el.removeEventListener("focusin", hear); if (!told) el.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); };
+    const setting = (id, k) => document.querySelector('#camerasRows select[data-csid="' + id + '"][data-csset="' + k + '"]');
+    const frames = () => [...document.querySelectorAll("#multiCamGrid iframe")];
+    // (the simulated OAK's colour picture is grey, its depth picture reddish)
+    const red = (f) => { const c = f.contentDocument.getElementById("stage"), d = c.getContext("2d").getImageData(Math.round(c.width * 0.1), Math.round(c.height * 0.12), 1, 1).data; return d[0] > d[2] + 80; };
+    const lit = (f) => { const c = f.contentDocument.getElementById("stage"), d = c.getContext("2d").getImageData(Math.round(c.width * 0.1), Math.round(c.height * 0.12), 1, 1).data; return d[3] > 0 && d[0] + d[1] + d[2] > 60; };
+    const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; };
+    const countMain = async (ms) => { let n = 0; const off = HandTracker.onHandLandmarks(() => n++); await sleep(ms); if (typeof off === "function") off(); return n; };`;
+  const a = await js(`(async () => {${HELP}
+    const out = {};
+    $("smallPictureToggle").click();
+    $("camerasCard").scrollIntoView({ block: "start" });
+    await until(() => gear(A) && gear(B), 15000);
+    await until(() => st().shown === "main");
+    out.first = st().shown;
+    gear(A).click();
+    out.opened = await until(() => (st().shown === "camera" && frames()[0] && lit(frames()[0]) ? { ...st(), previewing: MultiCamera.previewing() } : null), 15000);
+    out.frame = frames()[0] && box(frames()[0]);
+    out.quiet = { active: MultiCamera.isActive(), remote: MultiCamera.remoteState().running, sentry: MultiCamera.sentryViews().length, sources: MultiCamera.previewSources().length, big: !$("wrap").hidden, wrap: getComputedStyle($("wrap")).position,
+      card: [$("multiCamCard").hidden, getComputedStyle($("multiCamCard")).visibility, $("multiCamCard").getBoundingClientRect().width], record: RobotMotion.isRecording(), present: RemoteRecordUI.cameras().find((c) => c.id === A).present };
+    out.mainRuns = await countMain(1000);
+    // A setting of its own, changed under its ⚙: seen in the small picture.
+    const change = (k, v) => { const s = setting(A, k); s.value = v; s.dispatchEvent(new Event("change", { bubbles: true })); };
+    out.greyFirst = !red(frames()[0]);
+    const t0 = performance.now();
+    change("picture", "depth");
+    out.depthSeen = await until(() => red(frames()[0]));
+    out.depthAfterMs = Math.round(performance.now() - t0);
+    return out;
+  })()`).catch((err) => ({ error: String((err && err.message) || err) }));
+  await shot("camera");
+  const b = await js(`(async () => {${HELP}
+    const out = {};
+    // A main setting touched: the main picture; its ⚙'s touched again: that camera; its ⚙ closed: let go.
+    open($("rotateSelect"));
+    out.main = await until(() => (st().shown === "main" && !MultiCamera.previewing() ? { grid: frames().length, hidden: $("multiCamCard").hidden, preview: $("multiCamCard").classList.contains("preview"), paused: HandTracker.isPaused() } : null));
+    open(setting(A, "picture"));
+    out.again = !!(await until(() => st().shown === "camera" && red(frames()[0])));
+    const s = setting(A, "picture"); s.value = "color"; s.dispatchEvent(new Event("change", { bubbles: true })); s.blur();
+    out.colour = !!(await until(() => !red(frames()[0]) && lit(frames()[0])));
+    gear(A).click();
+    out.closed = await until(() => (st().shown === "main" && !MultiCamera.previewing() && !frames().length ? { hidden: $("multiCamCard").hidden } : null));
+    // Closed while it's starting: never started.
+    gear(A).click();
+    gear(A).click();
+    await sleep(1500);
+    out.quick = { shown: st().shown, tiles: frames().length };
+    // Several cameras started over it: theirs, not the small picture's.
+    gear(A).click();
+    await until(() => st().shown === "camera");
+    await MultiCamera.start([A, B]);
+    await until(() => frames().length === 2 && frames().every((f) => f.contentWindow.Tile && lit(f)), 20000);
+    out.several = { active: MultiCamera.isActive(), previewing: MultiCamera.previewing(), wrap: $("wrap").hidden, preview: $("multiCamCard").classList.contains("preview"), shown: st().shown, note: $("multiCamNote").textContent.length > 0 };
+    // Out of sight, the tile touched last floats: its page not loaded again, its block kept.
+    frames().forEach((f, i) => (f.contentWindow.__mark = i + 1));
+    const tiles = () => [...document.querySelectorAll("#multiCamGrid .multi-cam-tile")];
+    const tall = $("multiCamGrid").getBoundingClientRect().height;
+    tiles()[1].querySelector("button.gear").click();
+    await sleep(200);
+    tiles()[1].querySelector("button.gear").click();
+    $("camerasCard").scrollIntoView({ block: "start" });
+    out.tile = await until(() => (st().shown === "tile" ? { ...st(), frame: box(frames()[1]), grid: $("multiCamGrid").getBoundingClientRect().height - tall, blocks: document.querySelectorAll(".sp-place").length } : null));
+    // Another's ⚙ touched in the Cameras card: that one's.
+    const other = gear(A);
+    if (other.getAttribute("aria-expanded") !== "true") other.click();
+    await until(() => setting(A, "picture"));
+    open(setting(A, "picture"));
+    out.other = await until(() => (st().id === A ? { ...st(), marks: frames().map((f) => f.contentWindow.__mark) } : null));
+    return out;
+  })()`).catch((err) => ({ error: String((err && err.message) || err) }));
+  await shot("tile");
+  const c = await js(`(async () => {${HELP}
+    const out = {};
+    window.scrollTo(0, 0);
+    out.back = await until(() => (st().shown === null ? { marks: frames().map((f) => f.contentWindow.__mark), blocks: document.querySelectorAll(".sp-place").length } : null));
+    MultiCamera.close();
+    out.closed = { wrap: $("wrap").hidden, paused: HandTracker.isPaused() };
+    shut(A);
+    // The main window's own OAK camera: looking for cameras leaves it running (and lists it); its ⚙'s small picture
+    // takes it, and gives it back.
+    await sleep(2600);
+    await HandTrackerApp.useOak();
+    await until(() => OakSource.isActive() && OakSource.info().id && OakSource.info().fps >= 0);
+    await RemoteRecordUI.scanCameras();
+    out.scan = { active: OakSource.isActive(), frames: await countMain(1000), listed: RemoteRecordUI.cameras().filter((x) => x.present).map((x) => x.id).filter((x) => /^oak:/.test(x)) };
+    $("camerasCard").scrollIntoView({ block: "start" });
+    // Not while the main picture's hands are at work (the hand mouse, gesture actions): it keeps its camera.
+    const real = PcControl.actionsAreOn;
+    PcControl.actionsAreOn = () => true;
+    press(A);
+    await sleep(1500);
+    out.atWork = { shown: st().shown, active: OakSource.isActive() };
+    PcControl.actionsAreOn = real;
+    open(setting(A, "picture"));
+    out.taken = await until(() => (st().shown === "camera" && lit(frames()[0]) ? { active: OakSource.isActive() } : null), 15000);
+    press(A);
+    out.given = !!(await until(() => OakSource.isActive() && st().shown === "main", 8000));
+    out.givenRuns = await countMain(1000);
+    // Another camera picked in the main window meanwhile: that one stays.
+    press(A);
+    await until(() => st().shown === "camera" && !OakSource.isActive(), 15000);
+    const sel = $("cameraSelect"), webcam = [...sel.options].find((o) => o.value && !/^__/.test(o.value));
+    sel.value = webcam.value;
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+    await sleep(4000);
+    out.picked = { source: HandTracker.getSource(), oak: OakSource.isActive(), previewing: MultiCamera.previewing(), shown: st().shown };
+    shut(A);
+    $("smallPictureToggle").click();
+    window.scrollTo(0, 0);
+    return out;
+  })()`).catch((err) => ({ error: String((err && err.message) || err) }));
+  const q = a.quiet || {}, o = a.opened || {}, near = (x, y, tol = 1) => Math.abs(x - y) <= tol;
+  check("Picture in picture: a camera's ⚙ opened in the Cameras card shows that camera in the small picture, beside the main one (both run), with nothing else taking it for Several cameras",
+    a.first === "main" && o.shown === "camera" && o.id === "oak:SIMULATED-OAK-A" && o.previewing === o.id && !!o.name && a.frame && near(a.frame.x, o.box.x) && near(a.frame.w, o.box.w) && near(a.frame.h, o.box.h) &&
+      q.active === false && q.remote === false && q.sentry === 0 && q.sources === 0 && q.big && q.wrap === "relative" && q.card[0] === false && q.card[1] === "hidden" && q.card[2] === 0 && q.present === true && a.mainRuns >= 5, JSON.stringify(a));
+  check("Picture in picture: a setting changed under that camera's ⚙ is seen in the small picture (its Picture to Depth); back to the main picture once a setting of its own is touched, and let go with its ⚙ closed, or closed before it had started",
+    a.greyFirst && a.depthSeen === true && b.main && b.main.grid === 0 && b.main.hidden && !b.main.preview && !b.main.paused && b.again && b.colour && b.closed && b.closed.hidden && b.quick && b.quick.shown === "main" && b.quick.tiles === 0,
+    JSON.stringify({ depthAfterMs: a.depthAfterMs, ...b, error: a.error || b.error }));
+  const t = b.tile || {}, v = b.several || {};
+  check("Picture in picture with Several cameras: started, they take the small picture's camera's place; the tile whose settings were touched last floats once it's out of sight, its page not loaded again and the others not moving",
+    v.active && v.previewing === null && v.wrap && !v.preview && v.note && t.shown === "tile" && t.id === "oak:SIMULATED-OAK-B" && near(t.frame.x, t.box.x) && near(t.frame.w, t.box.w) && near(t.grid, 0) && t.blocks === 1 &&
+      b.other && b.other.shown === "tile" && b.other.marks.join() === "1,2" && c.back && c.back.marks.join() === "1,2" && c.back.blocks === 0 && c.closed && !c.closed.wrap && !c.closed.paused, JSON.stringify({ several: v, tile: t, other: b.other, back: c.back, closed: c.closed, error: b.error || c.error }));
+  check("Looking for cameras leaves the main window's OAK camera running (its picture stood still from then on before) and lists it with the others; the small picture takes it for a camera's ⚙ only while its hands aren't at work, gives it back, and leaves another camera picked meanwhile",
+    c.scan && c.scan.active && c.scan.frames >= 3 && c.scan.listed.length === 3 && c.atWork && c.atWork.shown === "main" && c.atWork.active && c.taken && !c.taken.active && c.given && c.givenRuns >= 3 &&
+      c.picked && c.picked.source === "camera" && !c.picked.oak && !c.picked.previewing, JSON.stringify({ scan: c.scan, atWork: c.atWork, taken: c.taken, given: c.given, givenRuns: c.givenRuns, picked: c.picked, error: c.error }));
 }
 
 // An OAK camera zoomed (the user, 2026-11-30: "yes fix the oak helper"): its Zoom, set under its ⚙, starts it again with
@@ -7743,6 +8109,7 @@ async function checkSeveralVideos(win, js) {
 // A dark square on a light background, as MediaPipe gets it with the button off and on.
 async function checkBlackGloves(js) {
   const file = path.join(outDir, "videos", "dark-patch.mp4");
+  fs.mkdirSync(path.dirname(file), { recursive: true }); // (run alone, no other check has made it)
   spawnSync(exporter.ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0xd8d8d8:size=640x360:rate=30", "-t", "1",
     "-vf", "drawbox=x=270:y=130:w=100:h=100:color=0x181818:t=fill", "-c:v", "libx264", "-pix_fmt", "yuv420p", file]);
   const r = await js(`(async () => {
@@ -8037,6 +8404,7 @@ async function checkOptiTrack(js) {
 //    Record and Several cameras; remote recording on; no camera until it's asked).
 //  - Recording Converter: the Recording Converter, Annotate in it, and its own check (viewer.js
 //    selfTest: a recording converted to every motion format and read back).
+//  - 3D Models and Plant & Fungus Namer: each its page alone, opened by the app's first page, and its own check.
 async function checkOwnApps() {
   const open = async (page) => {
     const win = new BrowserWindow({
@@ -8154,6 +8522,32 @@ async function checkOwnApps() {
       out.models = { ...(out.models || {}), error: String((err && err.message) || err) };
     } finally {
       win.destroy();
+    }
+  }
+
+  // Plant & Fungus Namer (its own app, 2026-12-23): its first page opens its page in its place, as the app's (no way back
+  // to a tracker), and its own check: a picture opened, full screen and back, named with the model as the app gets it.
+  {
+    const win = new BrowserWindow({ show: false, width: 940, height: 960, webPreferences: OWN_PAGE });
+    let models = null;
+    try {
+      models = await servePlantModels();
+      const landed = new Promise((resolve) => win.webContents.on("did-finish-load", () => win.webContents.getURL().endsWith("/plant-namer.html") && resolve(true)));
+      win.loadURL("app://hand-tracker/plant-fungus-namer.html").catch(() => {}); // (its own load is cut short by the next page's)
+      out.plants = { landed: await Promise.race([landed, sleep(15000).then(() => false)]) };
+      Object.assign(out.plants, await win.webContents.executeJavaScript(`(async () => {
+        ${UNTIL}
+        await until(() => window.PlantsPage);
+        const r = { title: document.title, heading: document.querySelector("h1").textContent, back: !!document.querySelector("a.back-link") };
+        r.selfTest = await PlantsPage.selfTest();
+        return r;
+      })()`, true));
+      out.plants.canGoBack = (win.webContents.navigationHistory || win.webContents).canGoBack();
+    } catch (err) {
+      out.plants = { ...(out.plants || {}), error: String((err && err.message) || err) };
+    } finally {
+      win.destroy();
+      if (models) models.close();
     }
   }
 
@@ -8275,6 +8669,11 @@ async function checkOwnApps() {
     !c.error && c.title === "Recording Converter" && c.heading === "Recording Converter" && !c.back && c.annotate && c.buttons === "Choose Recording,Convert Recordings…,Open Video…,Convert Videos…" &&
       c.selfTest && c.selfTest.ok === true,
     JSON.stringify(c));
+  const pl = out.plants || {};
+  check("Plant & Fungus Namer (Windows, Mac, Linux): its first page opens its page as the app's (no way back to a tracker); its own check: a picture opened in the tall window, full screen and back, named with the model (five guesses)",
+    !pl.error && pl.landed && pl.title === "Plant & Fungus Namer" && pl.heading === "Plant & Fungus Namer" && !pl.back &&
+      pl.selfTest && pl.selfTest.ok === true && pl.selfTest.ownApp === true && pl.selfTest.model === "ready" && pl.selfTest.guesses === 5 && pl.selfTest.full && pl.selfTest.window,
+    JSON.stringify(pl));
   const md = out.models || {}, ss = out.sharedStore || {}, sp = out.sharedPage || {};
   check("3D Models (Windows, Mac, Linux): its first page opens the 3D Models page as the app's (no way back to a tracker), with its computers and Cluster's devices (each a window of its own), the library it shares; its own check: a box from an STL kept, read back, shown, saved in every format and taken out",
     !md.error && md.landed && md.title === "3D Models" && !md.back && md.menu && md.computers === "remote.html _blank" && md.cluster === "cluster.html?in=3d-models _blank" && md.shared === true &&

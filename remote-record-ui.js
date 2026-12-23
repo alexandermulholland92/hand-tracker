@@ -826,14 +826,19 @@
       }
       if (status && !status.ready) note = "OAK cameras need a one-time setup on the computer first (Several cameras… → Set up OAK support).";
       if (status && status.ready) {
-        // One the main window is using isn't listed: it's let go first (as Several cameras would).
-        if (OakSource.isActive()) {
-          OakSource.stop();
+        // One in use here isn't listed: the main window's and the small picture's are told from their ids, and carry on.
+        // (The main window's was let go for this look until 2026-12-23, and never taken back: its picture stood still
+        // once the Cameras card came into sight. One that hasn't said which it is yet is let go, and taken back after.)
+        const mainOak = OakSource.isActive() ? OakSource.info().id : "";
+        const inUse = [mainOak ? `oak:${mainOak}` : "", (cams().previewing && cams().previewing()) || ""].filter((id) => id.startsWith("oak:"));
+        const aside = OakSource.isActive() && !mainOak;
+        if (aside) {
+          cams().borrowOak();
           await sleep(2500);
         }
         // A camera just let go restarts for a few seconds and isn't listed meanwhile, so a
         // picked one that's missing is looked for again before it counts as unplugged.
-        const wantOak = wanted.filter((id) => id.startsWith("oak:"));
+        const wantOak = wanted.filter((id) => id.startsWith("oak:") && !inUse.includes(id));
         let devices = [], silent = [];
         for (let tries = 0; tries < 3; tries++) {
           try {
@@ -848,6 +853,8 @@
           await sleep(1500);
         }
         for (const d of devices) found.push({ id: `oak:${d.id}`, label: oakLabel(d.id, d.name) });
+        for (const id of inUse) if (!found.some((c) => c.id === id)) found.push({ id, label: labelOf(id) });
+        if (aside) cams().giveBack();
         // One plugged in that didn't answer is said, rather than just missing.
         if (silent.length) note = OakSource.silentNote(silent);
       }
@@ -981,6 +988,7 @@
   // ---------- what the phone asks for ----------
   async function startCameras() {
     if (cams().isActive()) return;
+    if (cams().endPreview) cams().endPreview(); // (the small picture's camera: free for them)
     await scan(); // a fresh look: one may have come or gone
     const need = requirement();
     if (!need.ok) throw new Error(need.message);

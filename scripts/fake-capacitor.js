@@ -699,11 +699,12 @@
   const RigLink = {
     rigRequest: (o) => (calls.push(["riglink.rigRequest", o.rig, o.path]), Remote.rigRequest(o)),
   };
-  // ?fakeapp=mouse | remote | converter | models: the Android app of its own's plugins only
+  // ?fakeapp=mouse | remote | converter | models | plants: the Android app of its own's plugins only
   // (MainActivity.java): Hand Mouse has no remote recording's, Remote Recording no hand mouse's,
-  // Recording Converter neither, 3D Models neither, with Cluster's way to your devices (its builds there).
+  // Recording Converter neither, 3D Models neither, with Cluster's way to your devices (its builds there),
+  // Plant & Fungus Namer neither, with the app's own full screen (Screen: ScreenPlugin.java, every app's, stood in for there).
   // (Kept for later pages too.)
-  const fakeApp = (/[?&]fakeapp=(mouse|remote|converter|models)\b/.exec(location.search) || [])[1] || sessionStorage.getItem("__fakeApp") || "full";
+  const fakeApp = (/[?&]fakeapp=(mouse|remote|converter|models|plants)\b/.exec(location.search) || [])[1] || sessionStorage.getItem("__fakeApp") || "full";
   sessionStorage.setItem("__fakeApp", fakeApp);
   // Capacitor's own web requests (both apps have it): here a file from the checks' model cache (check-android.js puts the
   // plant namer's there, and hands it over as base64, as the app's bridge does: a big file read here, in the page's
@@ -740,9 +741,13 @@
       throw new Error("No device here.");
     },
   };
-  const androidPlugins = { Filesystem, Share, NatNet, Remote, Udp, PhoneControl, RigServer, SentryWatch, BtHid, BtLink, ...(fakeApp === "full" ? { ClusterCall, Cluster } : fakeApp === "models" ? { Cluster } : {}) };
-  if (fakeApp === "mouse" || fakeApp === "converter" || fakeApp === "models") for (const k of ["NatNet", "RigServer", "SentryWatch", "BtLink"]) delete androidPlugins[k];
-  if (fakeApp === "remote" || fakeApp === "converter" || fakeApp === "models") for (const k of ["Udp", "PhoneControl", "BtHid"]) delete androidPlugins[k];
+  const Screen = {
+    fullScreen: async ({ on }) => (calls.push(["screen.fullScreen", !!on]), { on: !!on }),
+    addListener: async () => ({ remove: async () => {} }),
+  };
+  const androidPlugins = { Filesystem, Share, NatNet, Remote, Udp, PhoneControl, RigServer, SentryWatch, BtHid, BtLink, ...(fakeApp === "full" ? { ClusterCall, Cluster } : fakeApp === "models" ? { Cluster } : fakeApp === "plants" ? { Screen } : {}) };
+  if (["mouse", "converter", "models", "plants"].includes(fakeApp)) for (const k of ["NatNet", "RigServer", "SentryWatch", "BtLink"]) delete androidPlugins[k];
+  if (["remote", "converter", "models", "plants"].includes(fakeApp)) for (const k of ["Udp", "PhoneControl", "BtHid"]) delete androidPlugins[k];
   // (The self-test too: Remote Recording's goes from its first page to its rig, which runs it;
   // Recording Converter's from its first page to the converter.)
   const selfTest = /[?&]selftest=1\b/.test(location.search) || sessionStorage.getItem("__fakeSelfTest") === "1";

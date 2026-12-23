@@ -57,6 +57,8 @@ const APPS = {
   converter: { name: "Recording Converter", page: "viewer.html", id: "com.handtracker.converter", slug: "recording-converter", size: { width: 920, height: 960 } },
   // (3D Models: the 3D Models page alone, 2026-12-02; 3d-models.html marks it as the app's and opens models.html)
   models: { name: "3D Models", page: "3d-models.html", id: "com.handtracker.models", slug: "3d-models", size: { width: 1240, height: 900 } },
+  // (Plant & Fungus Namer: its page alone, 2026-12-23; plant-fungus-namer.html marks it as the app's and opens plant-namer.html)
+  plants: { name: "Plant & Fungus Namer", page: "plant-fungus-namer.html", id: "com.handtracker.plants", slug: "plant-fungus-namer", size: { width: 940, height: 960 } },
   // (Cluster: the Raspberry Pis running Cluster's service, cluster/node: cluster.html)
   cluster: { name: "Cluster", page: "cluster.html", id: "com.handtracker.cluster", slug: "hand-tracker-cluster", size: { width: 1080, height: 920 } },
   // (Cluster Call: calls between your own devices over Tailscale: cluster-call.html, electron/cluster-call.js)
@@ -92,6 +94,7 @@ const PAGES = new Map([
   ["viewer.html", { width: 920, height: 960 }],
   ["remote.html", { width: 760, height: 820 }],
   ["models.html", { width: 1240, height: 900 }], // (3D Models: 2026-12-01)
+  ["plant-namer.html", { width: 940, height: 960 }], // (Plant & Fungus Namer: 2026-12-23)
 ]);
 // Keys that work even while the app is minimized: the hand mouse and the floating keyboard on/off.
 const SHORTCUTS = { mouse: "CommandOrControl+Alt+M", keyboard: "CommandOrControl+Alt+K" };
@@ -367,13 +370,14 @@ function createWindow(page = "index.html", size = { width: 1320, height: 940 }, 
 }
 
 function buildMenu() {
+  const named = APP.name.replace(/&/g, "&&"); // (in a menu a single & marks the letter that opens it: "Plant & Fungus Namer")
   const template = [
     {
       label: "File",
       submenu: [
         {
           label: "Open Recording Converter",
-          visible: !["mouse", "converter", "cluster", "models"].includes(APP.kind), // (the converter's own app is it; 3D Models is its page alone)
+          visible: !["mouse", "converter", "cluster", "models", "plants"].includes(APP.kind), // (the converter's own app is it; 3D Models and Plant & Fungus Namer are their page alone)
           accelerator: "CmdOrCtrl+Shift+O",
           click: () => createWindow("viewer.html", { width: 920, height: 960 }),
         },
@@ -399,7 +403,7 @@ function buildMenu() {
       label: "Help",
       submenu: [
         {
-          label: `About ${APP.name}`,
+          label: `About ${named}`,
           click: async () => {
             const ffmpeg = (await exporter.isAvailable()) ? "available" : "not found";
             dialog.showMessageBox({
@@ -415,7 +419,17 @@ function buildMenu() {
   ];
   // A Mac's menu bar starts with the app's own menu, and copy and paste in text boxes
   // (Cmd+C, Cmd+V) only work through an Edit menu.
-  if (process.platform === "darwin") template.splice(0, 0, { role: "appMenu" }), template.splice(2, 0, { role: "editMenu" });
+  if (process.platform === "darwin") {
+    // (its own names for a name with an "&", which the Mac's ready-made menu would leave out)
+    template.splice(0, 0, named === APP.name ? { role: "appMenu" } : {
+      label: named,
+      submenu: [
+        { role: "about", label: `About ${named}` }, { type: "separator" }, { role: "services" }, { type: "separator" },
+        { role: "hide", label: `Hide ${named}` }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit", label: `Quit ${named}` },
+      ],
+    });
+    template.splice(2, 0, { role: "editMenu" });
+  }
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 

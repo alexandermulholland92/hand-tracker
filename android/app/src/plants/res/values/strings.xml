@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- Plant & Fungus Namer (the "plants" flavor): its own names, over src/main's. -->
+<resources>
+    <string name="app_name">Plant &amp; Fungus Namer</string>
+    <string name="title_activity_main">Plant &amp; Fungus Namer</string>
+    <string name="package_name">com.handtracker.plants</string>
+    <string name="custom_url_scheme">com.handtracker.plants</string>
+</resources>

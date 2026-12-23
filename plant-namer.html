@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<link rel="icon" type="image/png" href="favicon.png" />
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<!-- Plant & Fungus Namer (the user, 2026-12-23: "can you have the plant namer be its own page in the website listed on
+     top with the others as well as it's own app?" and "make the window for the plant namer taller with a fullscreen that
+     opens up when you tap on it"): the camera, a photo or a video in a tall window, and the name of the plant or fungus
+     in it. plant-namer-page.js, with the naming itself (plant-namer.js) and its look over a picture (plant-namer-ui.js). -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' data: blob: https://cloudflareinsights.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'" />
+<title>Plant &amp; Fungus Namer</title>
+<meta name="description" content="Point your camera at a plant or a mushroom, or open a photo of one, and see what it is: 25,682 plants and fungi of North America. A beta; your pictures stay on your device." />
+<!-- The look (appearance.js: Appearance in the app's settings): theme.css's colors, set before the page is drawn. -->
+<link rel="stylesheet" href="theme.css" />
+<script src="appearance.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-size: 13.5px; }
+  [hidden] { display: none !important; }
+  main, header { max-width: 1100px; margin-left: auto; margin-right: auto; }
+  header { display: flex; align-items: center; gap: 8px 12px; margin-bottom: 12px; flex-wrap: wrap; }
+  header .app-icon { width: 26px; height: 26px; border-radius: 7px; }
+  h1 { font-size: 19px; font-weight: 650; letter-spacing: -0.01em; margin: 0; color: var(--text-strong); }
+  .beta { font-size: 11px; font-weight: 700; letter-spacing: 0.04em; padding: 2px 8px; border-radius: var(--radius-pill); color: var(--accent-text); border: 1px solid var(--border); background: var(--surface-2); }
+  .back-link { flex-basis: 100%; color: var(--accent-text); font-size: 13px; text-decoration: none; }
+  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+  .toolbar label { font-size: 12px; color: var(--text-dim); display: inline-flex; align-items: center; gap: 6px; }
+  .note { font-size: 12.5px; color: var(--text-dim); line-height: 1.5; margin-top: 12px; max-width: 78ch; }
+
+  /* The window: as tall as the screen has room for (the page's title above it, its buttons under it), its picture whole
+     in it; full screen when it's tapped (html.plant-full) */
+  #plantBox { display: flex; flex-direction: column; height: 76vh; min-height: 340px; border-radius: var(--radius-l); overflow: hidden;
+    background: #000; border: 1px solid var(--card-border); box-shadow: var(--shadow-s); }
+  @supports (height: 1dvh) { #plantBox { height: 76dvh; } }
+  #plantView { position: relative; flex: 1; min-height: 0; }
+  #plantView video, #plantView img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  #plantView video.mirrored { transform: scaleX(-1); }
+  body.dragging #plantBox { outline: 2px dashed var(--accent); outline-offset: 3px; }
+  html.plant-full, html.plant-full body { overflow: hidden; }
+  html.plant-full #plantBox { position: fixed; inset: 0; z-index: 60; height: auto; min-height: 0; border: 0; border-radius: 0; }
+
+  /* Before there's a picture in it */
+  #plantStart { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center;
+    background: var(--stage-msg-bg); color: var(--stage-msg); line-height: 1.5; }
+  #plantStart .leaf { font-size: 44px; line-height: 1; }
+  #plantStart p { margin: 0; max-width: 34em; font-size: 14.5px; }
+  #plantStart .starts { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+  #plantStart button { padding: 11px 20px; font-size: 15px; }
+  #plantSaid.error { color: var(--danger-text); }
+
+  /* What's in the bar and under the names, in the window and full screen */
+  html.plant-full .pn-fullscreen, html:not(.plant-full) #plantView .pn-middle { display: none; }
+  html.plant-full .when-window, html:not(.plant-full) .when-full { display: none; }
+  html:not(.plant-full) #plantView .pn-overlay { cursor: zoom-in; }
+
+  #plantVideoRow { display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: var(--surface); color: var(--text); }
+  #plantVideoRow input { flex: 1; min-width: 60px; }
+  #plantVideoRow span { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-dim); }
+
+  .app-foot { max-width: 1100px; margin: 22px auto 6px; padding-top: 12px; border-top: 1px solid var(--border-soft); font-size: 12px; color: var(--text-dim); }
+  .app-foot label { display: inline-flex; align-items: center; gap: 8px; }
+  @media (max-width: 640px) { body { padding: 10px; } header { margin-bottom: 8px; } h1 { font-size: 17px; } }
+</style>
+</head>
+<body>
+<header>
+  <img class="app-icon" src="favicon.png" alt="" />
+  <h1>Plant &amp; Fungus Namer</h1>
+  <span class="beta" title="Still being tested: it can be wrong">beta</span>
+</header>
+<main>
+  <div id="plantBox">
+    <div id="plantView">
+      <video id="plantVideo" playsinline muted hidden></video>
+      <img id="plantPhoto" alt="The photo being named" hidden />
+      <div id="plantStart">
+        <div class="leaf" aria-hidden="true">🌿</div>
+        <p id="plantSaid" role="status"></p>
+        <div class="starts">
+          <button type="button" class="primary" data-plant="camera">Use the camera</button>
+          <button type="button" data-plant="open">Open a photo or video…</button>
+        </div>
+      </div>
+    </div>
+    <div id="plantVideoRow" hidden>
+      <button type="button" id="plantPause" title="Pause or play the video">❚❚ Pause</button>
+      <input type="range" id="plantSeek" min="0" max="1000" value="0" aria-label="Where in the video" />
+      <span id="plantTime"></span>
+    </div>
+  </div>
+  <div class="toolbar" id="plantTools" hidden>
+    <button type="button" id="plantCamera" data-plant="camera">Use the camera</button>
+    <button type="button" data-plant="open">Open a photo or video…</button>
+    <label id="plantCameraPick" hidden>Camera <select id="plantCameras" title="The camera that's used here. Remembered on this device."></select></label>
+  </div>
+  <input type="file" id="plantFile" accept="image/*,video/*" hidden />
+  <p class="note">A beta, still being tested: it can be wrong. It names 25,682 plants and fungi of North America, Bay Area sightings counting for more. On photos it hadn't seen, each as common as it is in the Bay Area, its first guess was right about 8 times in 10 and its five guesses held the right one 9 in 10. It never says whether anything is safe to eat.</p>
+  <p class="note">Your pictures stay on this device: the naming is done here. <span id="plantSize">What it names them with is downloaded once, the first time.</span></p>
+</main>
+<footer class="app-foot">
+  <label title="How the app looks: Auto follows this device's light or dark setting. Remembered on this device.">Appearance <select id="appearanceSelect" data-appearance></select></label>
+</footer>
+
+<script src="mobile-bridge.js"></script>
+<script src="sentry-models.js"></script>
+<script src="screen-modes.js"></script>
+<script src="plant-namer-ui.js"></script>
+<script src="plant-namer.js"></script>
+<script src="plant-namer-page.js"></script>
+</body>
+</html>

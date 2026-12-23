@@ -30,7 +30,7 @@ const { startFleetSim } = require("./fleet-sim.js");
 const ROOT = path.join(__dirname, "..");
 const WWW = path.join(ROOT, "www");
 const HOST = "hand-tracker";
-const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".json": "application/json", ".wasm": "application/wasm" };
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".wasm": "application/wasm" };
 
 app.commandLine.appendSwitch("use-fake-device-for-media-stream");
 app.commandLine.appendSwitch("use-fake-ui-for-media-stream");
@@ -61,6 +61,7 @@ protocol.registerSchemesAsPrivileged([
 const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-android-check-"));
 const MOUSE_WWW = path.join(outDir, "hand-mouse-www");
 const PLAY_WWW = path.join(outDir, "play-www"); // (Hand Tracker for Google Play's: app://play/, checkPlayApp)
+const PLANTS_WWW = path.join(outDir, "plants-www"); // (Plant & Fungus Namer's, its own app: app://plants/, checkOwnApps)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 function check(name, ok, detail = "") {
@@ -281,6 +282,8 @@ async function run() {
   execSync("node scripts/build-web.js", { cwd: ROOT, stdio: "inherit" });
   // Hand Mouse's files (its own app), served as app://hand-mouse/.
   execSync(`node scripts/build-web.js --hand-mouse --out "${MOUSE_WWW}"`, { cwd: ROOT, stdio: "inherit" });
+  // ...and Plant & Fungus Namer's, as app://plants/.
+  execSync(`node scripts/build-web.js --plants --out "${PLANTS_WWW}"`, { cwd: ROOT, stdio: "inherit" });
   // Capacitor's web requests (fake-capacitor.js's CapacitorHttp): a file from the checks' model cache by its name, as
   // base64 (a model's part cut from the whole one kept, sentry-models.js saying where); null: not found.
   ipcMain.handle("fake-http:get", (_event, name) => {
@@ -310,9 +313,9 @@ async function run() {
       return new Response(await res.arrayBuffer(), { status: res.status, headers });
     }
     const rel = decodeURIComponent(url.pathname) === "/" ? "/index.html" : decodeURIComponent(url.pathname);
-    const root = url.host === "hand-mouse" ? MOUSE_WWW : url.host === "play" ? PLAY_WWW : WWW;
+    const root = { "hand-mouse": MOUSE_WWW, play: PLAY_WWW, plants: PLANTS_WWW }[url.host] || WWW;
     const file = path.normalize(path.join(root, rel));
-    if ((url.host !== HOST && url.host !== "hand-mouse" && url.host !== "play") || !file.startsWith(root + path.sep) || !fs.existsSync(file)) return new Response("Not found", { status: 404 });
+    if (![HOST, "hand-mouse", "play", "plants"].includes(url.host) || !file.startsWith(root + path.sep) || !fs.existsSync(file)) return new Response("Not found", { status: 404 });
     return new Response(fs.readFileSync(file), { headers: { "Content-Type": MIME[path.extname(file)] || "application/octet-stream" } });
   });
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === "media"));
@@ -362,6 +365,8 @@ async function run() {
   }
   // npm run check:android -- --only plant: just the plant namer on a phone (once the app's up).
   if (/plant/i.test(only)) return checkPlantNamerPhone(js);
+  // (... -- --only picture: just Picture in picture)
+  if (/picture/i.test(only)) return checkSmallPicturePhone(win, js);
   await checkPlantNamerPhone(js);
   check("Converter link opens in place and buttons say Save",
     await js("!document.querySelector('a[href=\"viewer.html\"]').hasAttribute('target') && exportBtn.textContent.startsWith('Save') && motionExportBtn.textContent.startsWith('Save')"));
@@ -1000,36 +1005,167 @@ async function checkTrackerPages() {
     JSON.stringify(out));
 }
 
-// The plant namer (a beta: plant-namer.js) on a phone: its model and names downloaded by the app's own request (Capacitor's
-// CapacitorHttp, stood in for by fake-capacitor.js from the checks' cache, which this fills from the plant-models-4
-// release once, checked) and kept in the app's storage; it runs from the APK's bundle (its worker's ONNX Runtime from
-// vendor/); a photo it never trained on (CC0, iNaturalist: Pacific poison oak) named; Name it fills the screen with
-// Back camera in its bar (the fake camera isn't a back one: it says so), names the picture, and closes back to the page.
-async function checkPlantNamerPhone(js) {
+// The plant namer's model and names, in the checks' cache (filled once from their release, plant-models-4, each file
+// checked), where fake-capacitor.js's CapacitorHttp finds them.
+async function cachePlantModels() {
   const crypto = require("crypto");
   const { MODELS } = require("../sentry-models.js");
   const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
   const cache = path.join(os.tmpdir(), "hand-tracker-check-cache");
-  let out = {};
+  for (const m of [MODELS.plants, MODELS.plantNames]) {
+    const file = path.join(cache, m.name);
+    const have = fs.existsSync(file) ? fs.readFileSync(file) : null;
+    if (have && sha(have) === m.sha256) continue;
+    const res = await fetch(m.url);
+    const got = res.ok ? Buffer.from(await res.arrayBuffer()) : null;
+    if (!got || sha(got) !== m.sha256) throw new Error(`${m.name}: ${res.ok ? "not whole" : res.status}`);
+    fs.mkdirSync(cache, { recursive: true });
+    fs.writeFileSync(file, got);
+  }
+  return MODELS;
+}
+
+// The plant namer (a beta: plant-namer.js) on a phone. Hand Tracker's page: its switch (for the 🌿 on its cameras) off at
+// first, no card, and Plant & Fungus Namer's page linked at the top, opened in place. That page (plant-namer.html), with
+// the way back to the tracker: a photo it never trained on (CC0, iNaturalist: Pacific poison oak) opened, its model and
+// names downloaded by the app's own request (Capacitor's CapacitorHttp, stood in for by fake-capacitor.js) and kept in
+// the app's storage, over a gap in the connection; run from the APK's bundle (its worker's ONNX Runtime from vendor/),
+// the photo named; a tap opens the tall window full screen, where a tap names that spot, and Back goes back to the
+// window; the camera, its back one asked for, and its other one.
+// Picture in picture on a phone (small-picture.js: the user, 2026-12-23), with real touches: dragged with a finger, a
+// corner pulled, pinched with two, the page standing still; where it was once the app's started again; inside a phone
+// turned on its side; a camera's ⚙ (a phone has one camera at a time: the main picture waits, then carries on); ✕.
+async function checkSmallPicturePhone(win, js) {
+  const dbg = win.webContents.debugger, near = (x, y, tol = 1.5) => Math.abs(x - y) <= tol;
+  dbg.attach("1.3");
+  const touch = (type, points) => dbg.sendCommand("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+  const swipe = async (x, y, dx, dy) => {
+    await touch("touchStart", [[x, y]]);
+    for (let i = 1; i <= 6; i++) await touch("touchMove", [[x + (dx * i) / 6, y + (dy * i) / 6]]);
+    await touch("touchEnd", []);
+    await sleep(150);
+    return js("({ ...SmallPicture.state().box, scrolled: scrollY })");
+  };
+  const shot = async (name) => {
+    const dir = path.join(os.tmpdir(), "hand-tracker-check-phone");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `small-picture-${name}.png`), (await win.webContents.capturePage()).toPNG());
+  };
+  const HELP = `const $ = (id) => document.getElementById(id), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), st = () => SmallPicture.state();
+    const until = async (fn, ms = 12000) => { for (let t = 0; t < ms; t += 50) { let v = null; try { v = fn(); } catch {} if (v) return v; await sleep(50); } return null; };`;
+  const look = `(async () => {${HELP}
+    await until(() => window.SmallPicture && HandTracker.getFPS() > 0, 30000);
+    $("moreSettings").open = true;
+    await sleep(100);
+    $("showBar").scrollIntoView({ block: "center" });
+    await until(() => st().shown);
+    await sleep(250);
+    return { ...st(), room: { w: document.documentElement.clientWidth, h: innerHeight }, scrolled: scrollY, wide: document.documentElement.scrollWidth, side: $("smallPicture").dataset.side, end: $("smallPicture").dataset.end };
+  })()`;
+  try {
+    const off = await js(`(() => { const t = document.getElementById("smallPictureToggle"), was = t.textContent; t.click(); return was; })()`);
+    const a = await js(look), b0 = a.box || {};
+    await shot("phone");
+    const moved = await swipe(b0.x + b0.w / 2, b0.y + b0.h / 2, -90, -260);
+    // The corner towards the screen's middle pulled (its place says which: it's drawn there).
+    const at = await js("({ side: document.getElementById('smallPicture').dataset.side, end: document.getElementById('smallPicture').dataset.end })");
+    const left = at.side === "right", top = at.end === "bottom";
+    const pulled = await swipe(left ? moved.x + 8 : moved.x + moved.w - 8, top ? moved.y + 8 : moved.y + moved.h - 8, left ? -48 : 48, top ? -27 : 27);
+    const cx = pulled.x + pulled.w / 2, cy = pulled.y + pulled.h / 2;
+    await touch("touchStart", [[cx, cy - 20]]);
+    await touch("touchStart", [[cx, cy - 20], [cx, cy + 20]]);
+    for (let i = 1; i <= 5; i++) await touch("touchMove", [[cx, cy - 20 - i], [cx, cy + 20 + i]]);
+    await touch("touchEnd", []);
+    await sleep(200);
+    const pinched = await js("({ ...SmallPicture.state().box, scrolled: scrollY })");
+    check("Picture in picture on a phone: about half the screen's width at first, inside it; dragged with a finger, a corner pulled, pinched with two, each as far as the fingers went, and the page doesn't scroll",
+      off === "Picture in picture: OFF" && a.shown === "main" && a.wide <= a.room.w + 1 && b0.w > a.room.w * 0.35 && b0.w < a.room.w * 0.55 && near(b0.x + b0.w, a.room.w - 6) && near(b0.y + b0.h, a.room.h - 6) &&
+        near(moved.x, b0.x - 90) && near(moved.y, b0.y - 260) && near(moved.w, b0.w) && near(pulled.w, moved.w + 48, 3) && near(left ? pulled.x + pulled.w : pulled.x, left ? moved.x + moved.w : moved.x) &&
+        near(pinched.w, Math.min(a.room.w - 12, pulled.w * 1.25), 3) && [moved, pulled, pinched].every((x) => x.scrolled === a.scrolled), JSON.stringify({ a, moved, at, pulled, pinched }));
+
+    // The app started again: on, where it was and as big. The phone on its side, and back.
+    const loaded = new Promise((r) => win.webContents.once("did-finish-load", r));
+    win.webContents.reload();
+    await loaded;
+    const again = await js(look), size = win.getContentSize();
+    win.setContentSize(915, 412);
+    await sleep(700);
+    const side = await js(`(async () => {${HELP} await until(() => st().shown); return { ...st(), room: { w: document.documentElement.clientWidth, h: innerHeight } }; })()`);
+    win.setContentSize(...size);
+    await sleep(700);
+    const back = await js(look), g = again.box || {}, s = side.box || {}, k = back.box || {};
+    check("Picture in picture on a phone: still on once the app's started again, where it was and as big; inside the screen of a phone turned on its side, and back where it was upright again",
+      again.on && again.shown === "main" && near(g.w, pinched.w, 2) && near(g.x, pinched.x, 2) && near(g.y, pinched.y, 2) && side.room.w > side.room.h && s.x >= 5 && s.y >= 5 && s.x + s.w <= side.room.w - 5 && s.y + s.h <= side.room.h - 5 &&
+        near(k.w, g.w, 2) && near(k.x, g.x, 2) && near(k.y, g.y, 2), JSON.stringify({ pinched, again, side, back }));
+
+    // A camera's ⚙: that camera in it, the main picture waiting; then on as it was. A main setting: likewise.
+    const c = await js(`(async () => {${HELP}
+      const out = {}, gear = () => document.querySelector("#camerasRows button[data-open]"), frames = () => document.querySelectorAll("#multiCamGrid iframe").length;
+      const press = () => { gear().focus({ preventScroll: true }); gear().click(); };
+      const count = async (ms) => { let n = 0; const stop = HandTracker.onHandLandmarks(() => n++); await sleep(ms); if (typeof stop === "function") stop(); return n; };
+      $("camerasCard").scrollIntoView({ block: "start" });
+      out.found = !!(await until(gear, 15000));
+      if (!out.found) return out;
+      press();
+      out.open = await until(() => (st().shown === "camera" && HandTracker.isPaused() ? { id: st().id === gear().dataset.open, active: MultiCamera.isActive(), big: !$("wrap").hidden, frames: frames() } : null));
+      await sleep(1500);
+      press();
+      out.closed = await until(() => (st().shown === "main" && !HandTracker.isPaused() && !frames() ? { previewing: MultiCamera.previewing() } : null));
+      out.runs = await count(1500);
+      // Paused by hand beforehand: it stays so.
+      $("pauseToggle").click();
+      await until(() => HandTracker.isPaused());
+      press();
+      await until(() => st().shown === "camera");
+      press();
+      await until(() => st().shown === "main" && !frames());
+      out.stillPaused = HandTracker.isPaused();
+      $("pauseToggle").click();
+      out.resumed = !!(await until(() => !HandTracker.isPaused()));
+      out.badge = { hidden: $("pauseBadge").hidden, button: $("pauseToggle").firstChild.textContent };
+      await sleep(400); // (the screenshot after it: the page drawn again)
+      return out;
+    })()`).catch((err) => ({ error: String((err && err.message) || err) }));
+    await shot("phone-camera");
+    // ✕, tapped.
+    const x = await js("(() => { const r = document.querySelector('#smallPicture button').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()");
+    await touch("touchStart", [x]);
+    await touch("touchEnd", []);
+    await sleep(300);
+    const ended = await js("({ on: SmallPicture.state().on, shown: SmallPicture.state().shown, label: document.getElementById('smallPictureToggle').textContent, kept: JSON.parse(localStorage.getItem('hand-tracker:prefs')).smallPicture.on })");
+    await js("window.scrollTo(0, 0); document.getElementById('moreSettings').open = false; true");
+    check("Picture in picture on a phone: a camera's ⚙ shows that camera, the main picture waiting meanwhile (a phone has one camera at a time) and carrying on after, or still paused if it was; ✕ tapped turns it off",
+      c.found && c.open && c.open.id && c.open.active === false && c.open.big && c.open.frames === 1 && c.closed && c.closed.previewing === null && c.runs >= 5 && c.stillPaused && c.resumed &&
+        !ended.on && ended.shown === null && /OFF/.test(ended.label) && ended.kept === false, JSON.stringify({ c, ended }));
+  } finally {
+    dbg.detach();
+  }
+}
+
+async function checkPlantNamerPhone(js) {
+  let out = {}, win = null, MODELS = null;
   const limit = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`${what} didn't answer in ${ms / 1000} s`)), ms))]);
   try {
-    for (const m of [MODELS.plants, MODELS.plantNames]) {
-      const file = path.join(cache, m.name);
-      const have = fs.existsSync(file) ? fs.readFileSync(file) : null;
-      if (have && sha(have) === m.sha256) continue;
-      const res = await fetch(m.url);
-      const got = res.ok ? Buffer.from(await res.arrayBuffer()) : null;
-      if (!got || sha(got) !== m.sha256) throw new Error(`${m.name}: ${res.ok ? "not whole" : res.status}`);
-      fs.mkdirSync(cache, { recursive: true });
-      fs.writeFileSync(file, got);
-    }
+    MODELS = await cachePlantModels();
     const photo = fs.readFileSync(path.join(__dirname, "fixtures", "poison-oak-cc0.jpg")).toString("base64");
-    out = await limit(js(`(async () => {
+    win = new BrowserWindow({
+      show: false, width: 412, height: 915, useContentSize: true,
+      webPreferences: { preload: path.join(__dirname, "fake-capacitor.js"), contextIsolation: false, sandbox: false, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true },
+    });
+    win.webContents.on("console-message", (...args) => {
+      const d = args[0] && typeof args[0].message === "string" ? args[0] : { message: args[2] };
+      if (/^PLANT-STEP /.test(d.message)) console.log(`NOTE  ${d.message} at ${new Date().toLocaleTimeString()}`);
+    });
+    win.webContents.on("render-process-gone", (_event, d) => console.log(`NOTE  The plant namer's page ended (${d.reason}, ${d.exitCode}) at ${new Date().toLocaleTimeString()}.`));
+    await win.loadURL(`app://${HOST}/plant-namer.html`);
+    const pjs = (code) => win.webContents.executeJavaScript(code, true);
+    out = await limit(pjs(`(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const $ = (id) => document.getElementById(id);
       const until = async (fn, ms = 20000) => { for (let t = 0; t < ms; t += 100) { const v = fn(); if (v) return v; await sleep(100); } return null; };
       const step = (s) => (window.__plantStep = s, console.log("PLANT-STEP " + s));
       step("start");
+      await until(() => window.PlantsPage);
       const appFetch = mobile.fetchBytes;
       let gap = 0, tries = 0; // (its lookups failing, as a phone's do while it changes its Wi-Fi)
       mobile.fetchBytes = async (url) => {
@@ -1052,61 +1188,95 @@ async function checkPlantNamerPhone(js) {
         };
         req.onerror = () => resolve();
       });
-      const out = { offAtFirst: !PlantNamer.enabled() && $("plantCard").hidden };
-      $("plantNamerToggle").click();
-      out.on = PlantNamer.enabled() && !$("plantCard").hidden;
-      // (the user, 2026-12-23: Name it, just as the phone changed its Wi-Fi, said this error and stayed at it until
+      const back = document.querySelector("a.back-link");
+      const out = { title: document.title, back: back && back.getAttribute("href"), ownApp: PlantsPage.ownApp, start: !$("plantStart").hidden };
+      const res = () => ((document.querySelector("#plantView .pn-result") || {}).textContent || "").trim();
+      const bar = () => [...document.querySelectorAll("#plantView .pn-bar button")].filter((b) => b.offsetParent).map((b) => b.textContent).join();
+      const overlay = () => document.querySelector("#plantView .pn-overlay");
+      const st = () => PlantsPage.state();
+      const tapAt = (el, x, y) => {
+        const r = PlantNamerUI.shownRect(el);
+        overlay().dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: r.left + r.width * x, clientY: r.top + r.height * y }));
+      };
+      // (the user, 2026-12-23: naming it, just as the phone changed its Wi-Fi, said this error and stayed at it until
       // Name the middle was tapped a minute later: a tap tries again at once, and it goes on by itself over the gap)
       step("gap");
       const patience = SentryModels.PATIENCE.ms;
       SentryModels.PATIENCE.ms = 0;
       gap = 1;
-      $("plantNameIt").click();
-      const result = () => ((document.querySelector("#wrap .pn-result") || {}).textContent || "").trim();
-      out.gapSaid = await until(() => /couldn't get ready/.test(result()) && result(), 9000);
+      PlantsPage.openFile(new File([Uint8Array.from(atob("${photo}"), (c) => c.charCodeAt(0))], "poison-oak.jpg", { type: "image/jpeg" }));
+      out.gapSaid = await until(() => /couldn't get ready/.test(res()) && res(), 12000);
       out.gapHeld = tries === 1;
+      const tall = $("plantBox").getBoundingClientRect();
+      out.tall = { share: tall.height / innerHeight, scrolls: document.documentElement.scrollWidth > innerWidth, bar: bar() };
+      tapAt($("plantPhoto"), 0.5, 0.5);
+      const f = $("plantBox").getBoundingClientRect();
+      out.full = { on: st().full, fills: f.left === 0 && f.top === 0 && Math.round(f.width) === innerWidth && Math.round(f.height) === innerHeight, bar: bar() };
       SentryModels.PATIENCE.ms = patience;
       gap = 2;
-      document.querySelector("#wrap .pn-middle").click();
-      out.tapSaid = await until(() => /Getting the plant namer ready/.test(result()) && result(), 2000);
+      document.querySelector("#plantView .pn-middle").click();
+      out.tapSaid = await until(() => /Getting the plant namer ready/.test(res()) && res(), 2000);
       out.overGap = !!(await until(() => PlantNamer.state().state === "ready", 120000)) && tries >= 4;
-      document.querySelector("#wrap .pn-close").click();
-      step("prepare");
-      await PlantNamer.prepare(true);
-      await until(() => PlantNamer.state().state !== "loading", 90000);
+      step("name");
+      out.named = await until(() => /%/.test(res()) && res(), 20000); // (by itself, once it's ready)
       out.state = PlantNamer.state();
       out.asked = __fakeCapacitor.calls.filter((c) => c[0] === "http.request").map((c) => c[2].split("/").pop());
-      const img = new Image();
-      img.src = "data:image/jpeg;base64,${photo}";
-      await img.decode();
-      step("name");
-      const r = await PlantNamer.name(img);
+      const r = await PlantNamer.name($("plantPhoto"));
       out.answer = r.answer;
-      step("Name it");
-      $("plantNameIt").click();
-      out.full = !!(await until(() => document.documentElement.classList.contains("plant-full") && document.querySelector("#wrap .pn-overlay")));
-      const w = $("wrap").getBoundingClientRect();
-      out.fullScreen = Math.round(w.width) === innerWidth && Math.round(w.height) === innerHeight;
-      out.wrapRect = [w.left, w.top, w.width, w.height, innerWidth, innerHeight, getComputedStyle($("wrap")).position, getComputedStyle($("wrap")).maxWidth, getComputedStyle($("wrap")).aspectRatio];
-      out.buttons = [...document.querySelectorAll("#wrap .pn-bar button")].map((b) => b.textContent);
-      out.said = await until(() => { const t = document.querySelector("#wrap .pn-result"); return t && /%|Not sure/.test(t.textContent) && t.textContent; }, 20000);
-      out.note = $("plantMsg").textContent;
-      document.querySelector("#wrap .pn-close").click();
-      out.closed = !document.documentElement.classList.contains("plant-full") && !document.querySelector("#wrap .pn-overlay");
-      $("plantNamerToggle").click();
-      out.off = !PlantNamer.enabled() && $("plantCard").hidden;
+      // A spot, tapped full screen; Back: the window again.
+      step("spot");
+      tapAt($("plantPhoto"), 0.25, 0.5);
+      const sq = document.querySelector("#plantView .pn-square"), pic = PlantNamerUI.shownRect($("plantPhoto"));
+      out.square = !!(await until(() => {
+        const q = sq.getBoundingClientRect();
+        return !sq.hidden && Math.abs(q.width - Math.min(pic.width, pic.height) / 2) < 3 && q.left - pic.left < pic.width * 0.05;
+      }, 10000));
+      history.back();
+      out.backToWindow = !!(await until(() => !st().full, 4000)) && st().mode === "photo" && !!overlay();
+      // The camera: the back one asked for, then its other one, a mirror; let go with ✕.
+      step("camera");
+      const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices), wants = [];
+      navigator.mediaDevices.getUserMedia = (c) => (wants.push(c.video.facingMode && c.video.facingMode.ideal), real(c));
+      $("plantCamera").click();
+      await until(() => st().mode === "camera" && /%|Not sure/.test(res()));
+      out.camera = { on: st().camera, bar: bar(), mirrored: $("plantVideo").classList.contains("mirrored"), said: res().slice(0, 30) };
+      document.querySelector("#plantView .pn-side").click();
+      await until(() => wants.length === 2 && st().camera && /Back camera/.test(bar()));
+      out.other = { bar: bar(), mirrored: !!(await until(() => $("plantVideo").classList.contains("mirrored"), 4000)) };
+      out.wants = wants.join();
+      document.querySelector("#plantView .pn-close").click();
+      out.cameraOff = !st().camera && st().mode === null && !$("plantVideo").srcObject;
+      localStorage.removeItem("plants.facing");
       step("done");
       return out;
     })()`), 240000, "the phone's page");
+    // (Hand Tracker's page last: its switch, turned on, has the model downloaded there)
+    const tracker = await limit(js(`(() => {
+      const $ = (id) => document.getElementById(id), a = $("plantsLink");
+      const r = { off: !PlantNamer.enabled() && $("plantNamerToggle").textContent === "Plant namer on cameras (beta): OFF", card: !!$("plantCard"),
+        link: a && a.offsetParent ? [a.getAttribute("href"), a.target, a.textContent].join("|") : null };
+      $("plantNamerToggle").click();
+      r.on = PlantNamer.enabled();
+      $("plantNamerToggle").click();
+      r.offAgain = !PlantNamer.enabled();
+      return r;
+    })()`), 20000, "Hand Tracker's page");
+    out.tracker = tracker;
   } catch (err) {
     out.error = String((err && err.stack) || err);
-    out.step = await limit(js("window.__plantStep"), 5000, "the phone's page").catch(() => "(no answer)");
+    if (win && !win.isDestroyed()) out.step = await limit(win.webContents.executeJavaScript("window.__plantStep"), 5000, "the phone's page").catch(() => "(no answer)");
+  } finally {
+    if (win && !win.isDestroyed()) win.destroy();
   }
-  const a = out.answer || {};
-  check("The plant namer (a beta) on a phone: off at first; a tap tries again at once after its lookups failed, and it goes on by itself once they work; its model (in its parts) and names downloaded by the app's own request and kept; run from the APK's bundle, it names a photo it never trained on (Pacific poison oak); Name it fills the screen with Back camera in its bar, names the picture and closes back to the page",
-    !out.error && out.offAtFirst && out.on && /couldn't get ready: Unable to resolve host/.test(out.gapSaid || "") && out.gapHeld && /its model \(55 MB\)/.test(out.tapSaid || "") && out.overGap && out.state && out.state.state === "ready" && [MODELS.plantNames.name, ...MODELS.plants.parts].every((n) => (out.asked || []).includes(n)) &&
-      a.level === "species" && a.name === "Toxicodendron diversilobum" && out.full && out.fullScreen && (out.buttons || []).some((b) => /(Back|Front) camera/.test(b)) &&
-      /%|Not sure/.test(out.said || "") && out.closed && out.off,
+  const a = out.answer || {}, t = out.tracker || {}, tall = out.tall || {}, full = out.full || {}, cam = out.camera || {}, other = out.other || {};
+  check("The plant namer (a beta) on a phone, Hand Tracker's page: its switch for the 🌿 on its cameras off at first, no card, and Plant & Fungus Namer's page at the top, opened in place",
+    !out.error && t.off && !t.card && t.on && t.offAgain && t.link === "plant-namer.html||Plant & Fungus Namer", JSON.stringify(out.error ? { error: out.error } : t));
+  check("Plant & Fungus Namer's page on a phone: a photo opened in its tall window; its lookups failing is said, a tap tries again at once and it goes on by itself once they work; its model (in its parts) and names downloaded by the app's own request and kept; run from the APK's bundle, it names a photo it never trained on (Pacific poison oak) by itself; a tap opens it full screen, there one names that spot, and Back goes back to the window; the back camera, then the other one (a mirror), let go by ✕; the way back to the tracker",
+    !out.error && out.title === "Plant & Fungus Namer" && out.back === "index.html" && out.ownApp === false && out.start && /couldn't get ready: Unable to resolve host/.test(out.gapSaid || "") && out.gapHeld &&
+      tall.share > 0.7 && !tall.scrolls && tall.bar === "⛶ Full screen,✕" && full.on && full.fills && full.bar === "Name the middle,✕" &&
+      /its model \(55 MB\)/.test(out.tapSaid || "") && out.overGap && /Pacific poison oak/.test(out.named || "") && out.state && out.state.state === "ready" &&
+      [MODELS.plantNames.name, ...MODELS.plants.parts].every((n) => (out.asked || []).includes(n)) && a.level === "species" && a.name === "Toxicodendron diversilobum" &&
+      out.square && out.backToWindow && cam.on && !cam.mirrored && cam.bar === "⛶ Full screen,Live,Front camera,✕" && other.mirrored && /Back camera/.test(other.bar || "") && out.wants === "environment,user" && out.cameraOff,
     JSON.stringify(out));
 }
 
@@ -1127,12 +1297,14 @@ async function checkPlantNamerPhone(js) {
 //    (Back leaves the app), without the remote recording's or the hand mouse's plugins, without
 //    a "Back to tracker", and its own check passes (a recording converted to every motion format
 //    and read back). On an iPhone that check is its self-test, run by itself.
+//  - 3D Models and Plant & Fungus Namer the same way, each its page alone; Plant & Fungus Namer with only its own files
+//    (build-web.js --plants), none of them missing.
 async function checkOwnApps() {
   // (landsOn: the page a first page opens straight away in its place, which it waits for.)
   const open = async (url, landsOn = null) => {
     const win = new BrowserWindow({
       show: false, width: 412, height: 915, useContentSize: true,
-      webPreferences: { preload: path.join(__dirname, "fake-capacitor.js"), contextIsolation: false, sandbox: false, backgroundThrottling: false },
+      webPreferences: { preload: path.join(__dirname, "fake-capacitor.js"), contextIsolation: false, sandbox: false, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true },
     });
     const logs = [];
     win.webContents.on("console-message", (...args) => {
@@ -1348,6 +1520,37 @@ async function checkOwnApps() {
     w.win.destroy();
   }
 
+  // Plant & Fungus Namer (2026-12-23), Android: its first page, then its page in its place; full screen the app's own;
+  // its own check, the model downloaded as the app does. Then the iPhone's: its self-test, run by itself.
+  const missing = [];
+  session.defaultSession.webRequest.onCompleted({ urls: ["app://plants/*"] }, (d) => d.statusCode === 404 && missing.push(d.url));
+  await cachePlantModels();
+  w = await open(`app://plants/index.html?fakeapp=plants`, "/plant-namer.html");
+  try {
+    out.plantsAndroid = { url: w.win.webContents.getURL().replace(/^app:\/\/[^/]+/, ""), ...(await w.js(`(async () => {
+      ${UNTIL}
+      await until(() => window.PlantsPage);
+      const r = { title: document.title, back: !!document.querySelector("a.back-link"), plugins: Object.keys(Capacitor.Plugins).sort().join() };
+      r.selfTest = await PlantsPage.selfTest();
+      r.screen = __fakeCapacitor.calls.filter((c) => c[0] === "screen.fullScreen").map((c) => c[1]).join();
+      return r;
+    })()`)) };
+    out.plantsAndroid.canGoBack = (w.win.webContents.navigationHistory || w.win.webContents).canGoBack();
+  } catch (err) {
+    out.plantsAndroid = { ...(out.plantsAndroid || {}), error: String((err && err.message) || err) };
+  } finally {
+    w.win.destroy();
+  }
+  w = await open(`app://plants/index.html?fakeplatform=ios&selftest=1`, "/plant-namer.html");
+  try {
+    out.plantsIos = { url: w.win.webContents.getURL().replace(/^app:\/\/[^/]+/, ""), selfTest: await w.selfTest() };
+  } catch (err) {
+    out.plantsIos = { error: String((err && err.message) || err) };
+  } finally {
+    w.win.destroy();
+    session.defaultSession.webRequest.onCompleted(null);
+  }
+
   const ma = out.mouseAndroid || {}, mi = out.mouseIos || {}, ra = out.remoteAndroid || {}, ri = out.remoteIos || {};
   const ca = out.converterAndroid || {}, ci = out.converterIos || {};
   const da = out.modelsAndroid || {}, di = out.modelsIos || {};
@@ -1382,6 +1585,13 @@ async function checkOwnApps() {
     !da.error && da.selfTest && da.selfTest.ok === true && da.selfTest.ownApp === true && da.selfTest.webgl === true && da.selfTest.shown === true, JSON.stringify(da.selfTest || da));
   check("3D Models (iPhone): its self-test runs by itself on the 3D Models page and passes",
     !di.error && di.url === "/models.html" && di.selfTest && di.selfTest.ok === true && di.selfTest.ownApp === true && di.selfTest.back === false && di.selfTest.devices === true, JSON.stringify(di));
+  const pa = out.plantsAndroid || {}, pi = out.plantsIos || {}, ps = pa.selfTest || {};
+  check("Plant & Fungus Namer (Android): with only its own files (none missing), its first page opens its page in its place (Back leaves the app), with only its own plugins and no Back to tracker; its own check: a picture in the tall window, the app's own full screen and back, named with the model (five guesses)",
+    !pa.error && pa.url === "/plant-namer.html" && !pa.canGoBack && pa.title === "Plant & Fungus Namer" && !pa.back && pa.plugins === "Filesystem,Remote,Screen,Share" && pa.screen === "true,false" &&
+      ps.ok === true && ps.ownApp === true && ps.model === "ready" && ps.guesses === 5 && !missing.length,
+    JSON.stringify({ ...pa, missing }));
+  check("Plant & Fungus Namer (iPhone): its self-test runs by itself on its page and passes",
+    !pi.error && pi.url === "/plant-namer.html" && pi.selfTest && pi.selfTest.ok === true && pi.selfTest.ownApp === true && pi.selfTest.back === false && pi.selfTest.model === "ready", JSON.stringify(pi));
 }
 
 // The iPhone app (ios/: the same bundle, with Capacitor's iOS bridge, stood in for here with

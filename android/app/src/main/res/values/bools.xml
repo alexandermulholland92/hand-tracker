@@ -8,6 +8,8 @@
     <bool name="recording_converter">false</bool>
     <!-- 3D Models (the "models" flavor, src/models) is the 3D Models page alone. -->
     <bool name="models_app">false</bool>
+    <!-- Plant & Fungus Namer (the "plants" flavor, src/plants) is its page alone. -->
+    <bool name="plants_app">false</bool>
     <!-- Cluster (the "cluster" flavor, src/cluster) is the app for the Raspberry Pis running Cluster's service. -->
     <bool name="cluster_app">false</bool>
     <!-- Cluster Call (the "clustercall" flavor, src/clustercall) is the app for video calls between your own devices. -->

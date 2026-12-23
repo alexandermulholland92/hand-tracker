@@ -91,6 +91,12 @@ android {
             dimension "app"
             applicationId "com.handtracker.models"
         }
+        // Plant & Fungus Namer (plants: plant-fungus-namer.html as its index.html, 2026-12-23): its page alone, with only
+        // its own files (build-web.js --plants).
+        plants {
+            dimension "app"
+            applicationId "com.handtracker.plants"
+        }
         // Cluster Call (clustercall: cluster-call.html first): video calls between your own devices over Tailscale.
         clustercall {
             dimension "app"
@@ -158,6 +164,7 @@ android {
         remote.assets.srcDirs = ["src/remote/assets"]
         converter.assets.srcDirs = ["src/converter/assets"]
         models.assets.srcDirs = ["src/models/assets"]
+        plants.assets.srcDirs = ["src/plants/assets"]
         cluster.assets.srcDirs = ["src/cluster/assets"]
         play.assets.srcDirs = ["src/play/assets"]
     }

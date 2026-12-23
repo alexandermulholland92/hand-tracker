@@ -32,7 +32,9 @@ public class MainActivity extends BridgeActivity {
         // 3D Models has neither the hand mouse nor remote recording either: its AR (ModelArPlugin) and its way to
         // Cluster's devices (ClusterPlugin), for building models there.
         boolean models = getResources().getBoolean(R.bool.models_app);
-        boolean converter = getResources().getBoolean(R.bool.recording_converter) || cluster || call || models;
+        // Plant & Fungus Namer has none of those: only what every app has (its model's download, full screen).
+        boolean plants = getResources().getBoolean(R.bool.plants_app);
+        boolean converter = getResources().getBoolean(R.bool.recording_converter) || cluster || call || models || plants;
         // (Hand Tracker itself: none of the apps of its own)
         boolean full = !converter && !getResources().getBoolean(R.bool.remote_recording) && !getResources().getBoolean(R.bool.hand_mouse);
         registerPlugin(RemotePlugin.class);

@@ -14,6 +14,8 @@
  *   node scripts/build-web.js --hand-mouse --out <dir>   # Hand Mouse (the app with only the hand
  *                                                       # mouse): its page as index.html, and only
  *                                                       # its files
+ *   node scripts/build-web.js --plants --out <dir>       # Plant & Fungus Namer on a phone: its first page as
+ *                                                       # index.html, and only its files
  *   node scripts/build-web.js --play --out <dir>         # Hand Tracker for Google Play (the Android
  *                                                       # "play" flavor, scripts/build-play.js): all of
  *                                                       # it but the hidden dashboard features
@@ -39,11 +41,13 @@ const APP_FILES = [
   // (video labels as a layer of their own, the baby monitor and its crying model's loader: 2026-11-26)
   "label-ass.js", "label-layers.js", "baby-monitor.js", "baby-monitor-worklet.js", "sound-classifier.js", "sound-classifier-worker.js",
   "theremin.js", // (Theremin mode: 2026-11-27)
+  "small-picture.js", // (picture in picture: 2026-12-23)
   "cluster-call.html", "cluster-call-page.js", "cluster-call-outside.js", // (Cluster Call: its own app on phones, 2026-11-27; outside Tailscale, 2026-11-29)
   "screen-modes.js", // (full screen and picture-in-picture, a call's and a camera's: 2026-11-27)
   "theme.css", "appearance.js", // (the look every page has, Appearance in its settings: 2026-11-28)
   "sentry.js", "camera-video.js", "sentry-models.js", "models/kinds.js", "object-finder.js", "object-finder-worker.js", "second-look.js", "second-look-worker.js", "web-pc.js", "hid-core.js",
   "plant-namer.js", "plant-namer-worker.js", "plant-namer-ui.js", // (the plant namer, a beta: 2026-11-29; its model's downloaded, or the website's own copy)
+  "plant-namer.html", "plant-namer-page.js", "plant-fungus-namer.html", "plant-fungus-namer.js", // (Plant & Fungus Namer: its page, and its own app's first page; 2026-12-23)
   "remote-recording.html", "remote-recording.js", "recording-converter.html", "recording-converter.js",
   "3d-models.html", "3d-models.js", // (3D Models' own app: its first page, 2026-12-02)
   "cluster.html", "cluster.js", // (Cluster's own app, on phones too)
@@ -76,6 +80,12 @@ const CLUSTER_FILES = ["favicon.png", "apple-touch-icon.png", "cluster.js", "vid
   "cluster-call.html", "cluster-call-page.js", "cluster-call-outside.js", "screen-modes.js",
   // (a camera rig's device settings, Remote Recording's page, in the rig's card; 2026-12-12)
   "remote-client.html", "remote-client.js", "bt-link-client.js", "view-zoom.js", "plant-namer-ui.js"];
+// Plant & Fungus Namer on a phone (the Android app's "plants" flavor, the iPhone's ios-variant.js plants): its first page
+// as index.html, its page and the few files it loads, and ONNX Runtime's WebAssembly build for its model.
+const PLANTS = process.argv.includes("--plants");
+const PLANTS_FILES = ["favicon.png", "apple-touch-icon.png", "plant-fungus-namer.js", "plant-namer.html", "plant-namer-page.js", "plant-namer.js", "plant-namer-worker.js", "plant-namer-ui.js",
+  "sentry-models.js", "mobile-bridge.js", "screen-modes.js", "theme.css", "appearance.js"];
+const PLANTS_LIBRARIES = (list) => list.filter((rel) => rel.startsWith("node_modules/onnxruntime-web/dist/"));
 // (with ONNX Runtime's WebAssembly build: the hands found on the processor where there's no WebGL, hands-cpu-worker.js)
 const HAND_MOUSE_LIBRARIES = (list) => list.filter((rel) => rel.startsWith("node_modules/@mediapipe/hands/") || rel === "node_modules/@mediapipe/drawing_utils/drawing_utils.js" ||
   rel.startsWith("node_modules/onnxruntime-web/dist/"));
@@ -166,6 +176,7 @@ fs.rmSync(OUT, { recursive: true, force: true });
 // [from, to]: Hand Mouse's page is its index.html.
 const pages = HAND_MOUSE ? [["hand-mouse.html", "index.html"], ...HAND_MOUSE_FILES.map((f) => [f, f])]
   : CLUSTER ? [["cluster.html", "index.html"], ...CLUSTER_FILES.map((f) => [f, f])]
+  : PLANTS ? [["plant-fungus-namer.html", "index.html"], ...PLANTS_FILES.map((f) => [f, f])]
   : APP_FILES.filter((f) => !(PLAY && PLAY_LEFT_OUT.includes(f))).map((f) => [f, f]);
 for (const [from, rel] of pages) {
   // Pictures byte for byte: read as text, every byte over 127 became three (U+FFFD), which broke the
@@ -186,7 +197,7 @@ for (const [from, rel] of pages) {
   }
   write(rel, Buffer.from(text, "utf8"));
 }
-for (const rel of HAND_MOUSE ? HAND_MOUSE_LIBRARIES(LIBRARY_FILES) : CLUSTER ? [] : LIBRARY_FILES) write(vendorPath(rel), read(rel));
+for (const rel of HAND_MOUSE ? HAND_MOUSE_LIBRARIES(LIBRARY_FILES) : PLANTS ? PLANTS_LIBRARIES(LIBRARY_FILES) : CLUSTER ? [] : LIBRARY_FILES) write(vendorPath(rel), read(rel));
 
 // The website's pages name their scripts and stylesheets with a version ("?v=" and the start of the file's checksum),
 // and its scripts their workers and what those load: Cloudflare keeps a .js or .css file in a visitor's browser for 4
@@ -230,8 +241,8 @@ function versionNames() {
 }
 if (arg("--website")) versionNames();
 
-if (HAND_MOUSE || CLUSTER) {
-  console.log(`${path.relative(ROOT, OUT)}/ ready (${HAND_MOUSE ? "Hand Mouse" : "Cluster"}): ${count} files, ${(bytes / 1024 / 1024).toFixed(1)} MB`);
+if (HAND_MOUSE || CLUSTER || PLANTS) {
+  console.log(`${path.relative(ROOT, OUT)}/ ready (${HAND_MOUSE ? "Hand Mouse" : PLANTS ? "Plant & Fungus Namer" : "Cluster"}): ${count} files, ${(bytes / 1024 / 1024).toFixed(1)} MB`);
   process.exit(0);
 }
 // The website's own copies of the models a page can't download from GitHub (sentry-models.js's with a site: the plant

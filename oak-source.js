@@ -140,7 +140,7 @@
     unsubscribe = [
       desktop.oak.onFrame(show),
       desktop.oak.onStatus((s) => {
-        if (s.status === "running") info = { camera: s.camera || "OAK camera", depth: !!s.depth, fps: 0 };
+        if (s.status === "running") info = { camera: s.camera || "OAK camera", depth: !!s.depth, fps: 0, id: s.id || "" }; // (id: which one it is)
         onChange(s);
       }),
     ];

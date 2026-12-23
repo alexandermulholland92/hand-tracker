@@ -795,20 +795,9 @@
   // volume; its sound goes into recordings started while it's on (camera-video.js's clips, the Record card's video).
   if (window.Theremin) Theremin.init({ wrap, stage, toggle: $("thereminToggle"), prefs, setPref });
 
-  // The plant and fungus namer, a beta (plant-namer.js): its switch in More settings (off unless turned on),
-  // its card under the picture (Name it over this picture; Open Photo…) and, on a phone, Name it full screen
-  // with the back camera (the camera before comes back as it closes, not remembered as the one chosen).
-  if (window.PlantNamer && window.PlantNamerUI) {
-    PlantNamer.initPage({
-      toggle: $("plantNamerToggle"), card: $("plantCard"), wrap, stage, prefs, setPref, phone: onPhone,
-      frame: () => HandTracker.getFrameImage(), mirrored: () => mirrorOn,
-      cameras: {
-        list: () => HandTracker.listCameras(),
-        current: () => HandTracker.getCamera(),
-        use: (deviceId) => switchCamera({ deviceId: deviceId || prefs.cameraId || null, desktopSourceId: null, desktopName: "", stream: null, streamName: "", crop: null }).then(populateCameras),
-      },
-    });
-  }
+  // The plant and fungus namer's switch in More settings, a beta (off unless turned on): the 🌿 on each of Several
+  // cameras (multi-camera.js). Naming with one camera, a photo or a video: Plant & Fungus Namer's own page.
+  if (window.PlantNamer && window.PlantNamerUI) PlantNamer.initSwitch({ toggle: $("plantNamerToggle"), prefs, setPref });
 
   function setMirror(on) {
     mirrorOn = on;
@@ -1929,8 +1918,9 @@
 
   // ---------- Startup ----------
   async function main() {
-    // (Cluster Call and Cluster at the top: Hand Tracker's, not Remote Recording's rig, which shows this page too)
-    if (/[?&]rig=1(&|$)/.test(location.search)) for (const id of ["clusterCallLink", "clusterLink", "modelsLink"]) if (document.getElementById(id)) document.getElementById(id).hidden = true;
+    // (Cluster Call, Cluster, 3D Models and Plant & Fungus Namer at the top: Hand Tracker's, not Remote Recording's rig,
+    // which shows this page too)
+    if (/[?&]rig=1(&|$)/.test(location.search)) for (const id of ["clusterCallLink", "clusterLink", "modelsLink", "plantsLink"]) if (document.getElementById(id)) document.getElementById(id).hidden = true;
     videoFileInput.accept = VideoFormats.IMPORT_ACCEPT;
     setToggle(overlayToggle, overlayOn, "Overlay");
     setToggle(mirrorToggle, mirrorOn, "Mirror");
@@ -1950,11 +1940,12 @@
         viewerLink.removeAttribute("target");
         viewerLink.textContent = "Recording Converter";
       }
-      // (3D Models too: models.html has its own way back)
-      const modelsLink = document.getElementById("modelsLink");
-      if (modelsLink) {
-        modelsLink.removeAttribute("target");
-        modelsLink.textContent = "3D Models";
+      // (3D Models and Plant & Fungus Namer too: each has its own way back)
+      for (const [id, name] of [["modelsLink", "3D Models"], ["plantsLink", "Plant & Fungus Namer"]]) {
+        const link = document.getElementById(id);
+        if (!link) continue;
+        link.removeAttribute("target");
+        link.textContent = name;
       }
       // (Cluster Call and Cluster open in place too, where this app has what each needs: its calls, and Cluster's
       // requests to your devices)
@@ -1996,6 +1987,11 @@
     RemoteRecordUI.init({ desktop, mobile, prefs, setPref, app: window.HandTrackerApp });
     // Every camera's own settings on this page too, as remote recording's page has them (the apps).
     if (desktop || mobile) CameraSettings.initCard({ remote: RemoteRecordUI, card: $("camerasCard"), rows: $("camerasRows"), note: $("camerasNote"), refresh: $("camerasRefresh") });
+    // Picture in picture: the picture small over the page while its settings, further down, are changed (small-picture.js).
+    SmallPicture.init({
+      prefs, setPref, wrap, toggle: $("smallPictureToggle"), note: $("smallPictureNote"), cards: $("camerasRows"), grid: $("multiCamGrid"), phone: onPhone,
+      mainInUse: () => PcControl.isMouseOn() || PcControl.actionsAreOn() || !!(window.Theremin && Theremin.playing()),
+    });
     // Sentry mode, set up and seen from remote recording's page (hidden there): it watches
     // remote recording's cameras, Several cameras. Only where remote recording is (the apps).
     if (desktop || mobile) {
@@ -2176,6 +2172,7 @@
     hasUnsavedMotion: () => !!(motion && !motion.exported),
     saveMotionNow: (baseName) => saveMotionNow(baseName),
     useOak: () => useOak(),
+    useKinect: (id) => useKinect(id),
   };
 
   main().catch((err) => {

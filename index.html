@@ -27,21 +27,22 @@
   * { box-sizing: border-box; }
   body { margin: 0; padding: 20px; font-size: 13.5px; }
   [hidden] { display: none !important; }
-  /* The header: the app's icon and name, its build, then its links as small pill buttons. */
+  /* The header: the app's icon and name, its build, then its links as small pill buttons (each on one line: those that
+     don't fit beside the name go under it, at the right). */
   header {
-    display: flex; align-items: center; gap: 10px 14px; max-width: 1180px; margin: 0 auto 16px;
+    display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px 14px; max-width: 1180px; margin: 0 auto 16px;
   }
   .app-icon { width: 28px; height: 28px; border-radius: 8px; box-shadow: var(--shadow-s); }
-  h1 { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; margin: 0; color: var(--text-strong); }
+  h1 { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; margin: 0; color: var(--text-strong); white-space: nowrap; }
   #buildInfo { font-size: 12px; color: var(--text-faint); white-space: nowrap; }
   header .spacer { flex: 1; }
   #fpsBadge {
-    font-size: 12px; color: var(--text-dim); font-variant-numeric: tabular-nums; padding: 4px 10px;
+    font-size: 12px; color: var(--text-dim); font-variant-numeric: tabular-nums; padding: 4px 10px; white-space: nowrap;
     border-radius: var(--radius-pill); background: var(--surface); border: 1px solid var(--card-border);
   }
   a.header-link, #downloadMenu > summary {
     color: var(--text); font-size: 13px; text-decoration: none; padding: 6px 13px; border-radius: var(--radius-pill);
-    background: var(--surface-2); border: 1px solid var(--border); transition: background 0.15s, border-color 0.15s;
+    background: var(--surface-2); border: 1px solid var(--border); transition: background 0.15s, border-color 0.15s; white-space: nowrap;
   }
   a.header-link:hover, #downloadMenu > summary:hover { background: var(--surface-3); border-color: var(--accent); }
   /* The website's Download menu: each app's files on the latest build, and how to install one (download-menu.js). */
@@ -96,11 +97,6 @@
   }
   .rec-clock { color: var(--rec-fg); background: var(--rec-bg); border-color: var(--rec-border); -webkit-backdrop-filter: none; backdrop-filter: none; }
   #recBadge { position: absolute; top: 12px; left: 12px; }
-  /* (the plant namer full screen on a phone: plant-namer.js) */
-  html.plant-full, html.plant-full body { overflow: hidden; }
-  html.plant-full #wrap { position: fixed; inset: 0; z-index: 46; aspect-ratio: auto !important; width: auto !important; height: auto !important; max-width: none !important; border-radius: 0; border: 0; } /* (its camera's shape is set on it: not while full screen) */
-  .plant-photo { position: relative; margin-top: 10px; border-radius: var(--radius-m); overflow: hidden; background: var(--stage-bg); }
-  .plant-photo img { display: block; width: 100%; max-height: 70vh; object-fit: contain; }
   #thereminLayer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   #thereminLayer[hidden] { display: none; }
   .theremin-note { font-variant-numeric: tabular-nums; min-width: 13em; }
@@ -276,6 +272,42 @@
   #multiCamMissing:empty { display: none; }
   .multi-cam-caption { font-size: 12px; opacity: 0.85; margin-top: 4px; }
   .multi-cam-tile.no-picture iframe { opacity: 0.35; }
+  /* Picture in picture (small-picture.js): a picture drawn small over the page (sp-float), an empty block in its place
+     (sp-place), and over it the clear box that takes the drags. Several cameras' card with one camera started for the
+     small picture alone (preview) isn't seen itself. */
+  .sp-float { position: fixed !important; z-index: 43; margin: 0 !important; max-width: none !important; aspect-ratio: auto !important; border: 0 !important; border-radius: 10px !important;
+    overflow: hidden; background: #000; visibility: visible; }
+  .sp-float iframe { width: 100% !important; height: 100% !important; max-width: none !important; aspect-ratio: auto !important; border-radius: 0 !important; }
+  .sp-float #stage { transform: none !important; }
+  .sp-float .view-zoom-chip, .sp-float .pn-overlay { display: none !important; }
+  .sp-float #stageMessage { padding: 6px; gap: 6px; font-size: 11px; line-height: 1.35; }
+  .sp-float #recBadge, .sp-float #pauseBadge { top: auto; bottom: 6px; padding: 1px 7px; font-size: 10px; }
+  .sp-float #recBadge { left: 6px; }
+  .sp-float #pauseBadge { right: 6px; }
+  .sp-place { width: 100%; aspect-ratio: 16 / 9; border: 1px dashed var(--border); border-radius: var(--radius-l); }
+  .sp-place.tile { aspect-ratio: auto; border: 0; }
+  .sp-place.tile > div { width: 100%; aspect-ratio: 16 / 9; margin: 0 auto; border: 1px dashed var(--border); border-radius: 8px; }
+  .card.sp-free { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+  #multiCamCard.preview { position: fixed; left: 0; top: 0; width: 0; height: 0; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; visibility: hidden;
+    -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+  #smallPicture { position: fixed; z-index: 44; border-radius: 10px; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.32), 0 8px 28px rgba(0, 0, 0, 0.5); }
+  #smallPicture[hidden], #smallPicture .sp-name[hidden] { display: none; }
+  #smallPicture.held { cursor: grabbing; }
+  #smallPicture:focus { outline: none; }
+  #smallPicture:focus-visible:not(.mouse) { outline: 2px solid var(--focus); outline-offset: 2px; }
+  #smallPicture button { position: absolute; top: 0; right: 0; width: 34px; height: 34px; padding: 0; border: 0; background: none; box-shadow: none; color: #fff; font-size: 11px; line-height: 34px; cursor: pointer; }
+  #smallPicture button::before { content: ""; position: absolute; inset: 6px; z-index: -1; border-radius: 50%; background: rgba(12, 14, 18, 0.72); }
+  #smallPicture button:hover::before { background: rgba(12, 14, 18, 0.95); }
+  #smallPicture[data-side="left"] button { right: auto; left: 0; }
+  /* (the corner to pull, drawn: the one towards the window's middle) */
+  #smallPicture .sp-grip { position: absolute; width: 14px; height: 14px; pointer-events: none; opacity: 0.9; filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.9)); }
+  #smallPicture[data-side="right"] .sp-grip { left: 5px; border-left: 3px solid #fff; }
+  #smallPicture[data-side="left"] .sp-grip { right: 5px; border-right: 3px solid #fff; }
+  #smallPicture[data-end="bottom"] .sp-grip { top: 5px; border-top: 3px solid #fff; }
+  #smallPicture[data-end="top"] .sp-grip { bottom: 5px; border-bottom: 3px solid #fff; }
+  #smallPicture .sp-name { position: absolute; bottom: 5px; left: 5px; max-width: calc(100% - 34px); padding: 1px 7px; border-radius: 8px; background: rgba(12, 14, 18, 0.72); color: #fff;
+    font-size: 11px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
   /* The website's hand mouse pointer over the page (web-pc.js). */
   #handPointer { position: fixed; left: -11px; top: -11px; width: 22px; height: 22px; border-radius: 50%; z-index: 2147483647; pointer-events: none;
     border: 2px solid #fff; background: rgba(77, 171, 247, 0.45); box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.45); transition: background 0.1s; }
@@ -394,7 +426,7 @@
   /* Phones */
   @media (max-width: 600px) {
     body { padding: 12px; }
-    header { flex-wrap: wrap; gap: 6px 14px; }
+    header { justify-content: flex-start; gap: 6px 14px; }
     #threeContainer { height: 260px; }
     /* (a percentage alone doesn't hold a long camera name inside its label) */
     select { max-width: calc(100vw - 120px); }
@@ -415,6 +447,10 @@
   <!-- 3D models (models.html: the user, 2026-12-01, photogrammetry's and scanning apps' models looked around and
        shown with the live hands): a window of its own in the computer apps, the page in place on the phones. -->
   <a id="modelsLink" class="header-link" href="models.html" target="_blank" rel="noopener">3D Models ↗</a>
+  <!-- Plant & Fungus Namer (plant-namer.html: the user, 2026-12-23, "its own page in the website listed on top with the
+       others"): the plant namer's card was here before; a window of its own in the computer apps, the page in place on
+       the phones. -->
+  <a id="plantsLink" class="header-link" href="plant-namer.html" target="_blank" rel="noopener">Plant &amp; Fungus Namer ↗</a>
   <!-- Cluster Call and Cluster, all of each (the user, 2026-11-29: "have cluster call as a tab in hand tracker", "have a
        cluster section there as well", beside Recording Converter and Remote Recording): in a window of its own in the
        computer apps (Cluster Call's made hidden as the app starts, so a call rings in it), a page of its own on the
@@ -502,18 +538,6 @@
       <span id="vidName" class="status video-name"></span>
     </div>
     <div id="sourceNote" class="note" hidden></div>
-    <!-- The plant and fungus namer, a beta (plant-namer.js): while More settings' Plant namer (beta) is on. -->
-    <div id="plantCard" class="card" hidden>
-      <div class="section-label">Plant &amp; fungus namer (beta)</div>
-      <div class="toolbar">
-        <button id="plantNameIt" class="primary" title="Name the plant or fungus in the picture: its middle, again every second or so, or anywhere you click or tap. On a phone it fills the screen, with the back camera.">Name it</button>
-        <button id="plantPhotoBtn" title="Open a photo and name the plant or fungus in it (its middle, then anywhere you click or tap)">Open Photo…</button>
-        <input type="file" id="plantPhotoInput" accept="image/*" hidden />
-      </div>
-      <div id="plantMsg" class="note" role="status"></div>
-      <div id="plantPhotoBox" class="plant-photo" hidden><img id="plantPhoto" alt="The photo being named" /></div>
-      <div id="plantNote" class="note">A beta, still being tested: it can be wrong. It names 25,682 plants and fungi of North America (plant run 4), Bay Area sightings counting for more. On photos it hadn't seen, each as common as it is in the Bay Area, its first guess was right about 8 times in 10 and its five guesses held the right one 9 in 10. Its model (55 MB) is downloaded the first time.</div>
-    </div>
     <div id="opsRunBar" class="toolbar video-bar" hidden><span id="opsRunText" class="status"></span><span class="spacer"></span><button id="opsRunStop" hidden>Stop</button></div>
 
     <!-- Every camera found here and its own settings (camera-settings.js), as remote recording's
@@ -569,6 +593,8 @@
       <button id="overlayToggle" class="active" aria-pressed="true" title="Show the skeleton and labels (O)">Overlay: ON<kbd>O</kbd></button>
       <button id="mirrorToggle" class="active" aria-pressed="true" title="Mirror the view like a selfie camera. On by default for front cameras and webcams, off for rear cameras and video files; your choice is remembered for each camera. Times in the camera picture (a clock) are always kept the right way round; the Readable text button does the same for all text.">Mirror: ON</button>
       <button id="thereminToggle" aria-pressed="false" title="Play a theremin with your hands: where they are sets the note and the volume (Play with: how). Its sound plays here and goes into recordings started while it's on. It starts off each time; your choices are remembered.">Theremin: OFF</button>
+      <button id="smallPictureToggle" aria-pressed="false" title="Keep the picture in sight while you change its settings: once it's scrolled out of sight it's shown small, over the page. It shows whatever you're changing: the main picture, or a camera whose ⚙ you open under Cameras. Drag it anywhere; pull a corner or an edge (or pinch) for bigger or smaller; ✕ turns it off.">Picture in picture: OFF</button>
+      <span id="smallPictureNote" class="status" hidden>Scroll down and the picture follows, small: drag it anywhere, pull a corner or pinch to resize it.</span>
       </span>
     </div>
     <div class="toolbar options-bar" id="thereminOptions" hidden>
@@ -623,7 +649,7 @@
     </div>
     <div class="toolbar">
       <button id="readableToggle" aria-pressed="false" title="Optional, off by default. In mirrored view, find text in the camera picture (signs, screens, printing) and show it the right way round. Times (a clock) are kept the right way round either way. Your choice is remembered.">Readable text: OFF</button>
-      <button id="plantNamerToggle" aria-pressed="false" title="A beta, still being tested, off by default: name plants and fungi in the picture, in a photo you open, or in each of Sentry's cameras (🌿 on each). Its model (30 MB) is downloaded the first time. Your choice is remembered on this device.">Plant namer (beta): OFF</button>
+      <button id="plantNamerToggle" aria-pressed="false" title="A beta, still being tested, off by default: a 🌿 on each of Several cameras (and of Sentry's, on remote recording's page), which names the plant or fungus in its picture. What it names them with (55 MB) is downloaded the first time. For one camera, a photo or a video there's Plant &amp; Fungus Namer, at the top. Your choice is remembered on this device.">Plant namer on cameras (beta): OFF</button>
       <button id="legendToggle">What is Yaw / Pitch / Roll?</button>
       <button id="motiveToggle" hidden aria-pressed="false" title="OptiTrack Motive's live markers, rigid bodies and skeletons: the panel for connecting to Motive, shown below the 3D view. Your choice is remembered. It stays on while Motive is connected.">OptiTrack Motive: OFF</button>
     </div>
@@ -1152,6 +1178,7 @@
 <script src="theremin.js"></script>
 <script src="download-menu.js"></script>
 <script src="view-zoom.js"></script>
+<script src="small-picture.js"></script>
 <script src="model-library.js"></script>
 <script src="model-view.js"></script>
 <script src="model-depth.js"></script>

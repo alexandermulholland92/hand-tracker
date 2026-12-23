@@ -1,7 +1,9 @@
 /**
  * plant-namer.js — the plant and fungus namer, a beta (the user, 2026-11-29: "put it into the app for
- * testing purposes", then "make it public but with the testing note / Call it beta": behind More
- * settings' "Plant namer (beta)", off unless turned on, in the apps and on the website): it names the
+ * testing purposes", then "make it public but with the testing note / Call it beta"; 2026-12-23: a page
+ * and an app of its own, Plant & Fungus Namer, plant-namer.html and plant-namer-page.js, its card out of
+ * Hand Tracker, which keeps the 🌿 on its cameras behind More settings' "Plant namer on cameras (beta)",
+ * off unless turned on; in the apps and on the website): it names the
  * plant or fungus in a picture, or at a spot in it, as iNaturalist does. Its model (plant run 4,
  * 2026-12-23: YOLO11s-cls trained for this app, on from plant run 3's, on iNaturalist's open photos of
  * 25,682 plants and fungi of North America) is downloaded the first time it's wanted and checked
@@ -24,11 +26,9 @@
  *     image: a video, canvas, img or ImageBitmap; spot: [x, y] 0-1 of the picture as shown (null: the
  *     middle); side: the square's side as a share of its shorter side; mirrored: it's shown mirrored; tap: asked for
  *     by hand (after a failure it's tried again at once, not a minute later)
- *   PlantNamer.enabled() / PlantNamer.onEnabled(cb)          // the switch (initPage keeps it)
- *   PlantNamer.initPage({ toggle, card, wrap, stage, frame, mirrored, prefs, setPref, phone, cameras })
- *     the main page's: the switch, its card (Name it over the picture; Open Photo…) and, on a phone,
- *     Name it full screen with the back camera (cameras: { list, current, use } from app.js); on the
- *     website too, its model from the website's own copy (sentry-models.js's site)
+ *   PlantNamer.enabled() / PlantNamer.onEnabled(cb)          // Hand Tracker's switch for its cameras' 🌿
+ *   PlantNamer.initSwitch({ toggle, prefs, setPref })        // (initSwitch keeps it: multi-camera.js's tiles
+ *     have the 🌿 while it's on); on the website too, its model from the website's own copy (sentry-models.js's site)
  */
 
 (function (global) {
@@ -140,7 +140,7 @@
   async function name(image, { spot = null, side = spot ? SPOT_SIDE : 1, mirrored = false, tap = false } = {}) {
     if (state !== "ready") {
       // (a failure is said for a minute, then it's tried again; at once when it's asked for by hand)
-      if (state === "failed" && !tap && Date.now() - failedAt < RETRY_MS) throw new Error(`The plant namer couldn't get ready: ${error}`);
+      if (state === "failed" && !tap && Date.now() - failedAt < RETRY_MS) throw Object.assign(new Error(`The plant namer couldn't get ready: ${error}`), { again: true }); // (again: asked again by itself, plant-namer-ui.js)
       prepare(true);
       const mb = Math.round(((global.SentryModels && SentryModels.MODELS.plants.size) || 0) / 1e6);
       return { busy: `Getting the plant namer ready: its model (${mb} MB) is downloaded once, then it's named here…` };
@@ -158,108 +158,31 @@
     }
   }
 
-  // ---------- the switch, and the main page's card ----------
+  // ---------- Hand Tracker's switch: the 🌿 on each of its cameras ----------
   let on = false;
   const listeners = [];
   const enabled = () => on;
   const onEnabled = (cb) => listeners.push(cb);
 
-  function initPage({ toggle, card, wrap, stage, frame, mirrored = () => false, prefs = {}, setPref = () => {}, phone = false, cameras = null }) {
-    const $ = (id) => document.getElementById(id);
-    const nameBtn = $("plantNameIt"), photoBtn = $("plantPhotoBtn"), photoInput = $("plantPhotoInput");
-    const photoBox = $("plantPhotoBox"), photoImg = $("plantPhoto"), note = $("plantMsg"); // (what happened: the card's own note stays)
-    let view = null, photoView = null, photoUrl = null, cameraBefore = null;
-
+  function initSwitch({ toggle, prefs = {}, setPref = () => {} }) {
     function show() {
       toggle.classList.toggle("active", on);
       toggle.setAttribute("aria-pressed", String(on));
-      toggle.firstChild.textContent = `Plant namer (beta): ${on ? "ON" : "OFF"}`;
-      card.hidden = !on;
-    }
-    function setOn(value) {
-      on = !!value;
-      setPref("plantNamer", on);
-      if (!on) {
-        if (view) view.close();
-        if (photoView) photoView.close();
-        photoBox.hidden = true;
-      }
-      show();
-      for (const cb of listeners) cb(on);
+      toggle.firstChild.textContent = `Plant namer on cameras (beta): ${on ? "ON" : "OFF"}`;
     }
     on = prefs.plantNamer === true;
     show();
-    toggle.addEventListener("click", () => setOn(!on));
-
-    // Over the main picture (the camera or a video): live, the middle named every second or so. On a
-    // phone, full screen, with the back camera while it's open (the one before, back after).
-    async function backCamera(btn) {
-      if (!cameras) return;
-      const cams = await cameras.list().catch(() => []);
-      const now = cameras.current() || {};
-      const back = cams.find((c) => /\b(back|rear|environment|world)\b/i.test(c.label || ""));
-      const front = cams.find((c) => /\b(front|user|selfie|face)\b/i.test(c.label || ""));
-      const toBack = now.facing !== "environment";
-      const to = toBack ? back : front || (cameraBefore && cams.find((c) => c.deviceId === cameraBefore));
-      if (!to) return (note.textContent = toBack ? "This phone's back camera wasn't found." : "");
-      if (cameraBefore === null) cameraBefore = now.deviceId || "";
-      await cameras.use(to.deviceId);
-      if (btn) btn.textContent = toBack ? "Front camera" : "Back camera";
-    }
-    function openView() {
-      if (view && view.isOpen()) return;
-      if (photoView) photoView.close();
-      note.textContent = "";
-      if (phone) document.documentElement.classList.add("plant-full");
-      view = PlantNamerUI.open(wrap, {
-        target: () => stage,
-        name: (spot, tap) => name(frame(), { spot, mirrored: mirrored(), tap }),
-        live: true,
-        buttons: phone && cameras ? [{ label: "Back camera", title: "Name things with the phone's back camera (the camera you had comes back when this closes)", onClick: (b) => backCamera(b).catch((err) => (note.textContent = errText(err))) }] : [],
-        onClose: () => {
-          document.documentElement.classList.remove("plant-full");
-          view = null;
-          if (cameras && cameraBefore !== null) {
-            const was = cameraBefore;
-            cameraBefore = null;
-            cameras.use(was || null).catch(() => {});
-          }
-        },
-      });
-      // (on a phone, straight to the back camera: what plants are looked at with)
-      if (phone && cameras && (cameras.current() || {}).facing !== "environment") backCamera(view.element.querySelector(".pn-bar button:not(.pn-middle):not(.pn-live):not(.pn-close)")).catch(() => {});
-    }
-    nameBtn.addEventListener("click", openView);
-
-    // A photo opened here: shown in the card, its middle named, then anywhere clicked.
-    photoBtn.addEventListener("click", () => photoInput.click());
-    photoInput.addEventListener("change", () => {
-      const file = photoInput.files && photoInput.files[0];
-      photoInput.value = "";
-      if (!file) return;
-      note.textContent = "";
-      if (photoUrl) URL.revokeObjectURL(photoUrl);
-      photoUrl = URL.createObjectURL(file);
-      if (photoView) photoView.close();
-      photoImg.onload = () => {
-        photoBox.hidden = false;
-        photoView = PlantNamerUI.open(photoBox, {
-          target: () => photoImg,
-          name: (spot, tap) => name(photoImg, { spot, tap }),
-          onClose: () => {
-            photoBox.hidden = true;
-            photoView = null;
-          },
-        });
-      };
-      photoImg.onerror = () => (note.textContent = "That photo couldn't be opened here.");
-      photoImg.src = photoUrl;
+    toggle.addEventListener("click", () => {
+      on = !on;
+      setPref("plantNamer", on);
+      show();
+      if (on) prepare(); // (its model, downloaded the first time: ready by the time it's wanted)
+      for (const cb of listeners) cb(on);
     });
-    if (on) prepare(); // (turned on before: ready by the time it's wanted)
-    onEnabled((value) => value && prepare());
+    if (on) prepare();
   }
 
-  const api = { prepare, name, state: () => ({ state, error }), enabled, onEnabled, initPage, square };
+  const api = { prepare, name, state: () => ({ state, error }), enabled, onEnabled, initSwitch, square };
   if (typeof module === "object" && module.exports) module.exports = api;
   global.PlantNamer = api;
 })(typeof window !== "undefined" ? window : globalThis);

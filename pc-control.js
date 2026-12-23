@@ -842,6 +842,7 @@
     update,
     setMouse,
     isMouseOn: () => mouse.on,
+    actionsAreOn: () => actionsOn,
     gesturesChanged,
     // For the checks.
     _state: () => ({ mouse: { on: mouse.on, side: mouse.side, dragging: mouse.dragging, last: mouse.last }, actionsOn, rules, allow }),
