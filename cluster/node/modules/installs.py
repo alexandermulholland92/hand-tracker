@@ -31,6 +31,7 @@ APPS = (
     ("remote-recording", "Remote Recording", "remote"),
     ("recording-converter", "Recording Converter", "converter"),
     ("3d-models", "3D Models", "models"),
+    ("plant-fungus-namer", "Plant & Fungus Namer", "plants"),
     ("hand-tracker-cluster", "Cluster", "cluster"),
     ("cluster-call", "Cluster Call", "clustercall"),
 )

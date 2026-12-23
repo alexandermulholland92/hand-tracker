@@ -453,6 +453,7 @@ const OUR_APPS = [
   { kind: "remote", name: "Remote Recording", file: "RemoteRecording", deb: "remote-recording" },
   { kind: "converter", name: "Recording Converter", file: "RecordingConverter", deb: "recording-converter" },
   { kind: "models", name: "3D Models", file: "3DModels", deb: "3d-models" },
+  { kind: "plants", name: "Plant & Fungus Namer", file: "PlantFungusNamer", deb: "plant-fungus-namer" },
   { kind: "cluster", name: "Cluster", file: "Cluster", deb: "hand-tracker-cluster" },
   { kind: "clustercall", name: "Cluster Call", file: "ClusterCall", deb: "cluster-call" },
 ];

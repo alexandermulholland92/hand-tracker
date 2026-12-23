@@ -21,6 +21,8 @@
     { name: "Recording Converter", file: "RecordingConverter", deb: "recording-converter", mouse: false, camera: false },
     // (3D Models' own app, 2026-12-02: it films objects with the camera to build their models)
     { name: "3D Models", file: "3DModels", deb: "3d-models", mouse: false, camera: true },
+    // (Plant & Fungus Namer, 2026-12-23: it names what the camera sees)
+    { name: "Plant & Fungus Namer", file: "PlantFungusNamer", deb: "plant-fungus-namer", mouse: false, camera: true },
     // (Cluster on Android: built for 64-bit phones, its Python and the rest being built for those, and for 32-bit ones
     // on its own, 2026-12-05: Cluster32-*.apk)
     { name: "Cluster", file: "Cluster", deb: "hand-tracker-cluster", mouse: false, camera: false, android32: "Cluster32" },
