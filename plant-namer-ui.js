@@ -20,19 +20,32 @@
  *     closing: () => true,                   // its ✕: true to stay open (full screen left instead)
  *     note: "...",                           // HTML under its guesses, in place of what the namer is (a page that
  *                                            //   says that itself)
+ *     strip: element,                        // the page's own, over what it says: its clicks aren't the picture's (the
+ *                                            //   photos of the same plant)
  *     onClose })
- *   v.close(); v.nameNow(spot); v.isOpen()
+ *   v.close(); v.nameNow(spot); v.setLive(on); v.isOpen()
  *   PlantNamerUI.html(result, note)          // a result as HTML (escaped; note: as above)
  *
  * A result: { answer: { level: "species" | "genus" | "family" | null (unsure), name, common, share },
  *   guesses: [{ name, common, share, fungus }], fungus (the answer's a fungus), region: [x0, y0, x1, y1]
- *   (0-1 of the picture as shown), model } or { error } / { busy: "words" } (getting ready).
+ *   (0-1 of the picture as shown), model, place (its weights': an id of PLACES), photos (how many it's named from),
+ *   together ("2 photos together": how, in words) } or { error } / { busy: "words" } (getting ready).
  */
 
 (function (global) {
   const LIVE_MS = 1000; // (another look this long after the last one finished)
   const READY_MS = 1500; // (asked while it was getting ready: again this often, till it's named)
-  const ABOUT = "A beta, still being tested (plant run 4): 25,682 plants and fungi of North America; it can be wrong. On photos it hadn't seen, each as common as it is in the Bay Area, its first guess was right about 8 times in 10. It never says whether anything is safe to eat.";
+  // The menu "Where you are" (plant-namer.js): how it's called there and in a sentence, and how often its first guess, and one of
+  // its five, was right on photos it hadn't seen, each as common as it is there.
+  const PLACES = {
+    "bay-area": { name: "Bay Area", said: "the Bay Area", first: "about 8 times in 10", five: "9 in 10" },
+    california: { name: "California", said: "California", first: "about 8 times in 10", five: "9 in 10" },
+    "north-america": { name: "North America", said: "North America", first: "about 3 times in 4", five: "9 in 10" },
+  };
+  function about(id) {
+    const p = PLACES[id] || PLACES["bay-area"];
+    return `A beta, still being tested (plant run 4): 25,682 plants and fungi of North America; it can be wrong. On photos it hadn't seen, each as common as it is in ${p.said}, its first guess was right ${p.first}. It never says whether anything is safe to eat.`;
+  }
 
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const pct = (share) => `${Math.round(Math.max(0, Math.min(1, Number(share) || 0)) * 100)}%`;
@@ -51,15 +64,16 @@
     if (r.busy) return `<div class="pn-answer">${esc(r.busy)}</div>`;
     const a = r.answer || {};
     const guesses = Array.isArray(r.guesses) ? r.guesses.slice(0, 5) : [];
+    const how = r.together ? ` <span class="pn-dim">· ${esc(r.together)}</span>` : "";
     const head = a.level === "species" ? `${named(a.common, a.name)} <span class="pn-share">${pct(a.share)}</span>`
       : a.level === "genus" ? `${named(a.common, a.name, "genus")} <span class="pn-share">${pct(a.share)}</span> <span class="pn-dim">· not sure which species</span>`
         : a.level === "family" ? `${named(a.common, a.name, "family")} <span class="pn-share">${pct(a.share)}</span> <span class="pn-dim">· not sure of the genus</span>`
           : `<span class="pn-dim">Not sure what this is. Its best guesses:</span>`;
     const list = guesses.map((g) => `<li>${named(g.common, g.name)} <span class="pn-share">${pct(g.share)}</span></li>`).join("");
     const mushroom = "Never eat a wild mushroom because an app named it.";
-    const after = note === null ? `<div class="pn-note">${esc(ABOUT + (r.fungus ? ` ${mushroom}` : ""))}</div>`
+    const after = note === null ? `<div class="pn-note">${esc(about(r.place) + (r.fungus ? ` ${mushroom}` : ""))}</div>`
       : `${r.fungus ? `<div class="pn-note pn-warn">${mushroom}</div>` : ""}${note ? `<div class="pn-note">${note}</div>` : ""}`;
-    return `<div class="pn-answer">${head}</div>${list ? `<ol class="pn-guesses">${list}</ol>` : ""}${after}`;
+    return `<div class="pn-answer">${head}${how}</div>${list ? `<ol class="pn-guesses">${list}</ol>` : ""}${after}`;
   }
 
   // Where a picture element shows its picture, in the page: a canvas, video or img drawn "contain"
@@ -99,6 +113,12 @@
         b.onClick(btn);
       });
       bar.insertBefore(btn, b.first ? bar.firstChild : bar.querySelector(".pn-close"));
+    }
+    if (opts.strip) { // (what the page has of its own there, and what it says under it: together at the bottom)
+      const low = doc.createElement("div");
+      low.className = "pn-low";
+      low.append(opts.strip, out);
+      el.appendChild(low);
     }
     if (opts.canLive === false) el.querySelector(".pn-live").hidden = true;
     host.appendChild(el);
@@ -162,7 +182,8 @@
       }, ms);
     }
     el.addEventListener("click", (e) => {
-      if (e.target.closest(".pn-bar")) return;
+      const path = e.composedPath(); // (as it was when clicked: a button of the strip's may be gone by now)
+      if (path.includes(bar) || (opts.strip && path.includes(opts.strip))) return;
       if (opts.onTap && opts.onTap()) return;
       if (e.target.closest(".pn-result")) return;
       const t = shownRect(typeof opts.target === "function" ? opts.target() : opts.target);
@@ -175,12 +196,13 @@
       nameNow([x, y]);
     });
     el.querySelector(".pn-middle").addEventListener("click", () => nameNow(null));
-    liveBtn.addEventListener("click", () => {
-      live = !live;
+    function setLive(on) {
+      live = on;
       showLive();
       if (live) nameNow(null);
       else if (!waiting) clearTimeout(timer);
-    });
+    }
+    liveBtn.addEventListener("click", () => setLive(!live));
     el.querySelector(".pn-close").addEventListener("click", () => {
       if (!opts.closing || !opts.closing()) close();
     });
@@ -201,10 +223,10 @@
     }
     showLive();
     nameNow(null);
-    return { close, nameNow, isOpen: () => !closed, element: el };
+    return { close, nameNow, setLive, isOpen: () => !closed, element: el };
   }
 
-  const api = { open, html, shownRect };
+  const api = { open, html, shownRect, PLACES };
   if (typeof module === "object" && module.exports) module.exports = api;
   global.PlantNamerUI = api;
 })(typeof window !== "undefined" ? window : globalThis);

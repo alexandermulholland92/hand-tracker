@@ -1233,6 +1233,37 @@ async function checkPlantNamerPhone(js) {
       }, 10000));
       history.back();
       out.backToWindow = !!(await until(() => !st().full, 4000)) && st().mode === "photo" && !!overlay();
+      // Another photo of the same plant (the phone's picker asked for several): kept small over the names, big enough for a
+      // finger, named together; ✕ leaves it out. Where you are, changed: named again for there, and back.
+      step("together");
+      const input = $("plantFile"), asks = [], where = $("plantPlace"), alone = /^(?!.*together).*%/;
+      input.click = () => asks.push([input.multiple, input.accept].join());
+      const strip = document.querySelector("#plantView .pn-strip");
+      const settled = (re) => until(() => overlay() && !overlay().classList.contains("pn-busy") && re.test(res()) && res());
+      await settled(alone);
+      const lower = Object.assign(document.createElement("canvas"), { width: 281, height: 250 });
+      lower.getContext("2d").drawImage($("plantPhoto"), 0, -250);
+      const more = new DataTransfer();
+      more.items.add(new File([await new Promise((r) => lower.toBlob(r, "image/jpeg", 0.95))], "lower.jpg", { type: "image/jpeg" }));
+      strip.querySelector(".pn-more").click();
+      input.files = more.files;
+      input.dispatchEvent(new Event("change"));
+      const inside = (el) => { const r = el.getBoundingClientRect(), b = $("plantView").getBoundingClientRect(); return r.width > 0 && r.left >= b.left && r.right <= b.right && r.top >= b.top && r.bottom <= b.bottom; };
+      out.together = { said: await settled(/2 photos together/), asks: asks.join("|"), kept: st().kept, window: !st().full };
+      const thumb = strip.querySelector(".pn-thumb"), size = thumb ? thumb.getBoundingClientRect() : { width: 0, height: 0 };
+      out.together.fits = strip.children.length === 2 && [...strip.children, document.querySelector("#plantView .pn-result")].every(inside) && Math.min(size.width, size.height) >= 44 &&
+        document.documentElement.scrollWidth <= innerWidth;
+      if (thumb) thumb.click();
+      out.together.leftOut = !!(await settled(alone)) && st().kept === 0;
+      const at = {}, before = (await PlantNamer.name($("plantPhoto"))).answer.share; // (the photo shown now: the one added)
+      for (const id of ["north-america", "bay-area"]) {
+        where.value = id;
+        where.dispatchEvent(new Event("change"));
+        await until(() => PlantNamer.place() === id, 5000);
+        const r = await PlantNamer.name($("plantPhoto"));
+        at[id] = { place: r.place, share: r.answer.share, page: $("plantWhere").textContent, said: !!(await settled(new RegExp("Pacific poison oak.*?" + Math.round(r.answer.share * 100) + "%"))) };
+      }
+      out.where = { ...at, before, fits: where.getBoundingClientRect().right <= innerWidth && (where.getBoundingClientRect().height >= 40 || !matchMedia("(pointer: coarse)").matches) }; // (a finger's size on a phone: this test window has a mouse)
       // The camera: the back one asked for, then its other one, a mirror; let go with ✕.
       step("camera");
       const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices), wants = [];
@@ -1269,6 +1300,7 @@ async function checkPlantNamerPhone(js) {
     if (win && !win.isDestroyed()) win.destroy();
   }
   const a = out.answer || {}, t = out.tracker || {}, tall = out.tall || {}, full = out.full || {}, cam = out.camera || {}, other = out.other || {};
+  const tg = out.together || {}, wh = out.where || {}, na = wh["north-america"] || {}, bay = wh["bay-area"] || {};
   check("The plant namer (a beta) on a phone, Hand Tracker's page: its switch for the 🌿 on its cameras off at first, no card, and Plant & Fungus Namer's page at the top, opened in place",
     !out.error && t.off && !t.card && t.on && t.offAgain && t.link === "plant-namer.html||Plant & Fungus Namer", JSON.stringify(out.error ? { error: out.error } : t));
   check("Plant & Fungus Namer's page on a phone: a photo opened in its tall window; its lookups failing is said, a tap tries again at once and it goes on by itself once they work; its model (in its parts) and names downloaded by the app's own request and kept; run from the APK's bundle, it names a photo it never trained on (Pacific poison oak) by itself; a tap opens it full screen, there one names that spot, and Back goes back to the window; the back camera, then the other one (a mirror), let go by ✕; the way back to the tracker",
@@ -1278,6 +1310,10 @@ async function checkPlantNamerPhone(js) {
       [MODELS.plantNames.name, ...MODELS.plants.parts].every((n) => (out.asked || []).includes(n)) && a.level === "species" && a.name === "Toxicodendron diversilobum" &&
       out.square && out.backToWindow && cam.on && !cam.mirrored && cam.bar === "⛶ Full screen,Live,Front camera,✕" && other.mirrored && /Back camera/.test(other.bar || "") && out.wants === "environment,user" && out.cameraOff,
     JSON.stringify(out));
+  check("...several photos of the same plant there: ＋ Another photo asks the phone for several pictures, the one kept is a thumbnail big enough for a finger, all of it inside the window, named together, ✕ leaves it out; Where you are: North America names it with its own weights, the Bay Area again as before",
+    !out.error && /Pacific poison oak.*2 photos together/.test(tg.said || "") && tg.asks === "true,image/*" && tg.kept === 1 && tg.window && tg.fits && tg.leftOut &&
+      na.place === "north-america" && na.said && na.page === "North America" && na.share < bay.share && bay.place === "bay-area" && bay.said && bay.page === "the Bay Area" && Math.abs(bay.share - wh.before) < 1e-6 && wh.fits,
+    JSON.stringify(out.error ? { error: out.error, step: out.step } : { together: tg, where: wh }));
 }
 
 // Hand Mouse, Remote Recording and Recording Converter, the apps of their own, as the phone apps

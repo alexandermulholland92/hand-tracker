@@ -173,6 +173,17 @@ hr { border: 0; border-top: 1px solid var(--border-soft); }
 .pn-bar button { padding: 5px 10px; font-size: 12.5px; background: var(--overlay); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
 .pn-result { position: absolute; left: 8px; right: 8px; bottom: 8px; max-height: 45%; overflow: auto; padding: 8px 11px; border-radius: var(--radius-m);
   background: var(--overlay); color: var(--text); font-size: 13px; line-height: 1.4; cursor: default; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); box-shadow: var(--shadow-s); }
+/* (a row of the page's own over what it says: the photos of the same plant kept, plant-namer-page.js) */
+.pn-low { position: absolute; left: 8px; right: 8px; bottom: 8px; max-height: 60%; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+.pn-low .pn-result { position: static; min-height: 0; max-height: none; pointer-events: auto; }
+.pn-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; cursor: default; }
+.pn-strip > * { pointer-events: auto; }
+.pn-strip button, .pn-strip .pn-said { padding: 5px 10px; font-size: 12.5px; background: var(--overlay); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.pn-strip .pn-said { border-radius: var(--radius-m); color: var(--danger-text); }
+.pn-strip .pn-thumb { position: relative; width: 52px; height: 52px; padding: 0; overflow: hidden; border: 2px solid #8ce99a; border-radius: 8px; }
+.pn-thumb canvas { display: block; width: 100%; height: 100%; }
+.pn-thumb canvas.mirrored { transform: scaleX(-1); }
+.pn-thumb span { position: absolute; top: 1px; right: 1px; width: 18px; height: 18px; border-radius: 50%; background: rgba(0, 0, 0, 0.65); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
 .pn-answer { font-size: 14.5px; }
 .pn-answer.pn-err { color: var(--danger-text); font-size: 13px; }
 .pn-guesses { margin: 4px 0 0; padding-left: 20px; color: var(--text-dim); font-size: 12.5px; }
@@ -181,7 +192,7 @@ hr { border: 0; border-top: 1px solid var(--border-soft); }
 .pn-note { margin-top: 4px; color: var(--text-faint); font-size: 11.5px; }
 .pn-note.pn-warn { color: var(--warn-text); font-size: 12.5px; }
 @media (pointer: coarse) {
-  .pn-bar button { padding: 9px 14px; font-size: 15px; }
+  .pn-bar button, .pn-strip button { padding: 9px 14px; font-size: 15px; }
   .pn-answer { font-size: 17px; }
   .pn-guesses { font-size: 14px; }
 }

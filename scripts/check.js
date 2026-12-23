@@ -1414,6 +1414,71 @@ async function servePlantModels() {
 // (a window's page: full screen there stays inside the window, which is hidden)
 const OWN_PAGE = { preload: path.join(__dirname, "..", "electron", "preload.js"), contextIsolation: true, sandbox: true, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true };
 
+// The plant namer's worker by itself, its model stood in for: photo n's shares are shares[n]. What it adds up is worked out
+// here again, from its names file and plant-places.js as they are, which have to be of the model the app has now.
+async function checkPlantSums() {
+  const vm = require("vm");
+  const { MODELS } = require("../sentry-models.js");
+  const out = {};
+  const models = await servePlantModels();
+  try {
+    const names = JSON.parse(fs.readFileSync(path.join(models.cache, MODELS.plantNames.name), "utf8")), K = names.kinds.length;
+    const read = (f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
+    const waiting = new Map(), loads = [];
+    let id = 0;
+    const sparse = (list) => Float32Array.from({ length: K }, (_, i) => list[i] || 0);
+    const shares = [sparse({ 5: 0.6, 900: 0.3, 25000: 0.1 }), sparse({ 900: 0.5, 5: 0.02, 77: 0.48 }), sparse({ 25000: 1 })];
+    const ctx = vm.createContext({ URL, Blob, atob, location: { href: "app://hand-tracker/plant-namer-worker.js" }, fetch: async () => { throw new Error("not here"); },
+      ort: { env: { wasm: {} }, Tensor: function (_type, data) { this.data = data; }, InferenceSession: { create: async () => ({ inputNames: ["x"], outputNames: ["y"],
+        // (the first photo takes the longest: the answers come in the order asked all the same)
+        run: async ({ x }) => (await new Promise((r) => setTimeout(r, 30 - 10 * Math.round(x.data[0] * 255))), { y: { data: shares[Math.round(x.data[0] * 255)] } }) }) } },
+      importScripts: (...files) => { for (const f of files) if (!/ort/.test(f)) (loads.push(f), vm.runInContext(read(f), ctx)); },
+      postMessage: (m) => (waiting.get(m.id)(m), waiting.delete(m.id)) });
+    ctx.self = ctx;
+    vm.runInContext(read("plant-namer-worker.js"), ctx);
+    const ask = (msg) => new Promise((resolve) => (waiting.set(++id, resolve), ctx.onmessage({ data: { id, ...msg } })));
+    const photo = (n) => ({ pixels: Object.assign(new Uint8ClampedArray(224 * 224 * 4), { 0: n }).buffer });
+    const bay = names.kinds.map((k) => k[6]);
+    await ask({ model: new ArrayBuffer(8), weights: new Float32Array(bay).buffer, limits: names.answer, genus: new Int32Array(names.kinds.map((k) => k[4])).buffer,
+      family: new Int32Array(names.kinds.map((k) => k[5])).buffer, genera: names.genera.length, families: names.families.length });
+    // (what it should say of these photos with these weights)
+    const said = (list, w) => {
+      const s = Array.from({ length: K }, (_, i) => (list.length === 1 ? list[0][i] : Math.max(0, list.reduce((a, p) => a * Math.max(p[i], 1e-4), 1) ** (1 / list.length) - 1e-4)) * w[i]);
+      const sum = s.reduce((a, b) => a + b, 0), best = s.indexOf(Math.max(...s));
+      const inGenus = s.reduce((a, b, i) => a + (names.kinds[i][4] === names.kinds[best][4] ? b : 0), 0);
+      return { best, share: s[best] / sum, genus: inGenus / sum };
+    };
+    const same = (r, list, w) => {
+      const e = said(list, w);
+      return r.ok && r.photos === list.length && r.top[0][0] === e.best && Math.abs(r.top[0][1] - e.share) < 1e-4 && r.genus[1] >= e.genus - 1e-4 && r.top.length === 5;
+    };
+    out.alone = same(await ask(photo(0)), [shares[0]], bay) && !loads.length;
+    const [first, both] = await Promise.all([ask({ ...photo(0), keep: "a" }), ask({ ...photo(1), together: ["a", "never kept"] })]);
+    out.together = first.photos === 1 && same(both, [shares[0], shares[1]], bay);
+    ctx.PlantPlaces || vm.runInContext(read("plant-places.js"), ctx);
+    const P = ctx.PlantPlaces;
+    out.file = P.model === names.model && P.kinds === K && MODELS.plants.name.startsWith(names.model) && Object.keys(P.places).join() === "california,north-america";
+    out.places = {};
+    for (const [place, p] of Object.entries(P.places)) {
+      const bytes = Buffer.from(p.weights, "base64"), w = [...bytes].map((b) => Math.exp(p.low + p.step * b)), mean = w.reduce((a, b) => a + b, 0) / K;
+      const went = await ask({ place }), r = await ask({ ...photo(1), together: ["a"] });
+      out.places[place] = went.ok && bytes.length === K && Math.abs(mean - 1) < 0.02 && same(r, [shares[0], shares[1]], w) && r.place === place && JSON.stringify(r.limits) === JSON.stringify(p.answer) &&
+        ["species", "genus", "family"].every((l) => p.answer[l] > 0.1 && p.answer[l] < 1);
+    }
+    out.unknown = (await ask({ place: "the moon" })).error;
+    await ask({ place: null });
+    await ask({ forget: ["a"] });
+    const after = await ask({ ...photo(1), together: ["a"] });
+    out.back = same(after, [shares[1]], bay) && after.place === null && JSON.stringify(after.limits) === JSON.stringify(names.answer);
+  } catch (err) {
+    out.error = String((err && err.stack) || err);
+  } finally {
+    models.close();
+  }
+  check("The plant namer's worker: several photos of a plant named together (each kind's geometric mean, less the floor), in the order asked; plant-places.js is of the app's model, and California's and North America's weights and limits are used as it has them; a place it doesn't know refused; a photo let go is out",
+    !out.error && out.alone && out.together && out.file && out.places.california && out.places["north-america"] && /doesn't know that place/.test(out.unknown || "") && out.back, JSON.stringify(out));
+}
+
 // The plant namer, a beta (plant-namer.js; the user, 2026-11-29: "put it into the app for testing purposes", "Call it beta"):
 //  - Hand Tracker's page (2026-12-23: its card gone to a page of its own): More settings' switch, for the 🌿 on its
 //    cameras, off at first; its model and names made ready; a photo it was never trained on (CC0, from iNaturalist:
@@ -1424,10 +1489,15 @@ const OWN_PAGE = { preload: path.join(__dirname, "..", "electron", "preload.js")
 //    itself; a click there opens it full screen, and there names the spot clicked; ✕ and Escape go back to the window;
 //    a video named as it plays, not over and over while it's paused, a spot clicked while it's busy named next; the
 //    camera, let go when its ✕ closes it; what can't be opened said.
+//  - Several photos of the same plant there, named together ("＋ Another photo", with a video or the camera "＋ Keep this
+//    view"), and its menu Where you are, which Hand Tracker's page follows (the user, 2026-12-23, asked which to add:
+//    "Several photos of a plant (Recommended),Choose where you are (Recommended)"); the worker's sums for both, with a
+//    stand-in for the model whose shares are known.
 //  - Sentry's cameras: 🌿 on a tile, and remote recording's page asking the computer (its own switch, in Device
 //    settings), the request checked.
 //  - The website: the page there, with the site's own copy of the model.
 async function checkPlantNamer(js) {
+  await checkPlantSums();
   const http = require("http");
   const { MODELS } = require("../sentry-models.js");
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1531,11 +1601,67 @@ async function checkPlantNamer(js) {
       out.escape = again && !!(await until(() => !st().full && !(history.state && history.state.plantFull), 4000)) && st().mode === "photo";
       close();
       out.closed = st().mode === null && !overlay() && !$("plantStart").hidden && !$("plantPhoto").hasAttribute("src");
+      // Several photos of the same plant: "＋ Another photo" asks for pictures, several at once; one that can't be opened is
+      // said, the one shown is kept beside, both named together, the window still the window; ✕ on it leaves it out; another
+      // photo opened is another plant. What's kept is named as the photo itself is.
+      const input = $("plantFile"), asks = [];
+      input.click = () => asks.push([input.multiple, input.accept].join());
+      const strip = () => document.querySelector("#plantView .pn-strip"), thumbs = () => [...strip().querySelectorAll(".pn-thumb")], more = () => strip().querySelector(".pn-more");
+      const answered = (re) => until(() => overlay() && !overlay().classList.contains("pn-busy") && re.test(res()) && res());
+      const alone = /^(?!.*together).*%/;
+      const whole = new File([bytes("${photo}")], "poison-oak.jpg", { type: "image/jpeg" });
+      give(whole);
+      await answered(alone);
+      const of = async (image) => (await real.call(PlantNamer, image)).answer.share;
+      const lower = Object.assign(document.createElement("canvas"), { width: 281, height: 250 });
+      lower.getContext("2d").drawImage($("plantPhoto"), 0, -250);
+      const other = new File([await new Promise((r) => lower.toBlob(r, "image/jpeg", 0.95))], "lower.jpg", { type: "image/jpeg" });
+      const several = { before: thumbs().length === 0 && more().textContent, cut: Math.abs((await of($("plantPhoto"))) - (await of(PlantNamer.cut($("plantPhoto"))))) < 0.002 };
+      more().click();
+      const dt = new DataTransfer();
+      for (const f of [new File(["x"], "broken.jpg", { type: "image/jpeg" }), other]) dt.items.add(f);
+      input.files = dt.files;
+      input.dispatchEvent(new Event("change"));
+      several.two = await answered(/2 photos together/);
+      const small = thumbs()[0].getBoundingClientRect(), low = document.querySelector("#plantView .pn-result").getBoundingClientRect(), box = $("plantView").getBoundingClientRect();
+      several.kept = { ...st(), shown: $("plantPhoto").naturalHeight, thumbs: thumbs().length, said: strip().textContent };
+      several.over = small.width >= 44 && small.bottom <= low.top && small.top >= box.top && low.bottom <= box.bottom;
+      thumbs()[0].click();
+      several.out = !!(await answered(alone)) && { ...st(), thumbs: thumbs().length };
+      more().click();
+      give(whole);
+      await answered(/2 photos together/);
+      document.querySelector('#plantTools [data-plant="open"]').click();
+      give(whole);
+      several.anew = !!(await answered(alone)) && { ...st(), thumbs: thumbs().length };
+      several.asks = asks.join("|");
+      out.several = several;
+      // Where you are: the Bay Area unless another's picked; what's shown is named again for there, the page's numbers its own.
+      const where = $("plantPlace");
+      const pickPlace = async (id) => {
+        where.value = id;
+        where.dispatchEvent(new Event("change"));
+        await until(() => PlantNamer.place() === id, 5000);
+        const r = await real.call(PlantNamer, $("plantPhoto"));
+        const said = await answered(new RegExp("Pacific poison oak.*?" + Math.round(r.answer.share * 100) + "%"));
+        return { place: r.place, share: r.answer.share, said: !!said, numbers: ["plantWhere", "plantFirst", "plantFive"].map((i) => $(i).textContent).join("|"), stored: localStorage.getItem("plants.place") };
+      };
+      out.places = { menu: [...where.options].map((o) => o.textContent).join(), first: where.value, bay0: await of($("plantPhoto")), ca: await pickPlace("california"), na: await pickPlace("north-america"), bay: await pickPlace("bay-area") };
+      close();
       // A video: named as it plays; a spot clicked while it's still looking is named next; paused, named once; moved, again.
       give(new File([bytes("${fs.readFileSync(clip).toString("base64")}")], "clip.webm", { type: "video/webm" }));
       out.video = await until(() => st().mode === "video" && /%/.test(res()) && res());
       out.firstOfVideo = /poison oak/i.test(out.video || "");
       out.videoRow = !$("plantVideoRow").hidden && !$("plantSeek").disabled && /^0:0\\d \\/ 0:0\\d$/.test($("plantTime").textContent);
+      // "＋ Keep this view", up to five: named together with the picture that plays on.
+      const keepLabel = more().textContent;
+      more().click();
+      const two = await answered(/2 views together/);
+      out.views = { label: keepLabel, two: !!two, ...st(), live: document.querySelector("#plantView .pn-live").getAttribute("aria-pressed") };
+      for (let i = 0; i < 4; i++) more().click();
+      out.views.most = !!(await answered(/6 views together/)) && st().kept === 5 && !more();
+      for (let i = 0; i < 5; i++) thumbs()[0].click();
+      out.views.none = !!(await answered(alone)) && st().kept === 0 && !!more();
       slow = 500;
       PlantsPage.openFull();
       await until(() => overlay().classList.contains("pn-busy"), 6000);
@@ -1575,6 +1701,13 @@ async function checkPlantNamer(js) {
       PlantNamer.name = real;
       return out;
     })()`, true), "Plant & Fungus Namer's page");
+    // Hand Tracker's page follows the place picked there (its cameras' 🌿), and back.
+    const follows = async (id) => {
+      await own.webContents.executeJavaScript(`PlantNamer.setPlace(${JSON.stringify(id)})`);
+      for (let i = 0; i < 50 && (await js("PlantNamer.place()")) !== id; i++) await sleep(100);
+      return js(`(async () => { const c = Object.assign(document.createElement("canvas"), { width: 64, height: 64 }); c.getContext("2d").fillRect(0, 0, 64, 64); return (await PlantNamer.name(c)).place; })()`);
+    };
+    out.follows = [await follows("california"), await follows("bay-area")].join();
     // Sentry's cameras (Several cameras, with remote recording on): 🌿 on a tile; the page's own 🌿, the computer naming.
     const setup = await js(`(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1680,6 +1813,7 @@ async function checkPlantNamer(js) {
   }
   const m = out.middle || {}, a = m.answer || {}, t = out.tile || {}, p = out.page || {}, q = (out.asked || {}).plant || {}, w = out.site || {};
   const o = out.own || {}, of = o.full || {}, oc = o.camera || {};
+  const sv = o.several || {}, sk = sv.kept || {}, so = sv.out || {}, sa = sv.anew || {}, pl = o.places || {}, vw = o.views || {};
   check("The plant namer (a beta) on Hand Tracker's cameras: its switch in More settings off at first, no card (its page is linked at the top); its model and names made ready on the page; a held-back photo of Pacific poison oak named so (the species, sure), its five guesses; a spot named in a square half the picture's side (mirrored: at its right edge); 🌿 on Several cameras' tiles; remote recording's page: its own switch, 🌿 naming the camera's middle by the computer, the request checked (a camera that isn't running, none named)",
     !out.error && out.link && out.link.shown && out.link.href === "plant-namer.html" && out.link.text === "Plant & Fungus Namer ↗" && out.noCard && out.offAtFirst && out.turnsOn &&
       out.state && out.state.state === "ready" && a.level === "species" && a.name === "Toxicodendron diversilobum" && a.share > 0.8 && m.n === 5 && m.fungus === false &&
@@ -1695,6 +1829,16 @@ async function checkPlantNamer(js) {
       o.firstOfVideo && o.videoRow && o.tapWhileBusy && o.spotStays && o.pausedQuiet && o.movedNamed && o.videoClosed &&
       oc.mode === "camera" && oc.camera && oc.mirrored && oc.bar === "⛶ Full screen,Live,✕" && oc.last === "camera" && o.cameraOff && /Save it as a JPEG/.test(o.heic || "") && !!o.broken,
     JSON.stringify(o.title ? o : { error: out.error }));
+  check("Several photos of the same plant: ＋ Another photo asks for pictures, several at once; the one shown is kept beside the new one and they're named together, the window still a window; one it can't open is said; ✕ leaves one out, another photo opened is another plant; with a video, ＋ Keep this view, five at most, the naming going on",
+    !out.error && sv.before === "＋ Another photo" && sv.cut && /Pacific poison oak/.test(sv.two || "") && sk.kept === 1 && !sk.full && sk.shown === 250 && sk.thumbs === 1 && /couldn't be opened/.test(sk.said || "") && sv.over &&
+      so.kept === 0 && !so.full && so.thumbs === 0 && sa.kept === 0 && sa.thumbs === 0 && sv.asks === "true,image/*|true,image/*|false,image/*,video/*" &&
+      vw.label === "＋ Keep this view" && vw.two && vw.kept === 1 && !vw.full && vw.live === "true" && vw.most && vw.none,
+    JSON.stringify(o.several ? { several: sv, views: vw } : { error: out.error }));
+  check("Where you are: the Bay Area unless another's picked; California and North America name what's shown again with their own weights and numbers, remembered; the Bay Area again as before; Hand Tracker's page (its cameras' 🌿) follows",
+    !out.error && pl.menu === "Bay Area,California,North America" && pl.first === "bay-area" && pl.ca.place === "california" && pl.ca.said && pl.ca.stored === "california" && /^California\|about 8 times in 10\|/.test(pl.ca.numbers) &&
+      pl.na.place === "north-america" && pl.na.said && pl.na.stored === "north-america" && /^North America\|about 3 times in 4\|/.test(pl.na.numbers) && pl.na.share < pl.ca.share && pl.ca.share !== pl.bay0 &&
+      pl.bay.place === "bay-area" && pl.bay.said && Math.abs(pl.bay.share - pl.bay0) < 1e-6 && /^the Bay Area\|/.test(pl.bay.numbers) && out.follows === "california,bay-area",
+    JSON.stringify(o.places ? { places: pl, follows: out.follows } : { error: out.error }));
   check("Plant & Fungus Namer on the website: linked at the top, its page there names the photo with the site's own copy of the model (in its parts) and names",
     !out.error && w.website && w.linked && !w.back && w.start && w.state && w.state.state === "ready" && /Pacific poison oak/.test(w.answer || "") &&
       [...MODELS.plants.parts.map((n) => "/plant-models/" + n), "/plant-models/" + MODELS.plantNames.name].every((u) => (w.asked || []).includes(u)),
@@ -8227,6 +8371,9 @@ async function checkOptiTrack(js) {
   const shown = () => js(`({ card: !document.getElementById("motiveCard").hidden, button: document.getElementById("motiveToggle").textContent,
     offered: !document.getElementById("motiveToggle").hidden, note: !document.getElementById("captureMotiveNote").hidden,
     saved: (JSON.parse(localStorage.getItem("hand-tracker:prefs")) || {}).motiveShown })`);
+  // (The real tracking back, if simulated hands ran before this, as with --only viewer: without it no picture is
+  // drawn, and the video below has nothing in it.)
+  await js("if (window.__realSend) Hands.prototype.send = window.__realSend; true");
   const motiveAtStart = await shown();
   await js("document.getElementById('motiveToggle').click(); true");
   const motiveOn = await shown();

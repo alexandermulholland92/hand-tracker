@@ -9,6 +9,10 @@
  *   its webcams, one picked is remembered. The camera's only open while its picture shows: let go while the page is out
  *   of sight, and opened again as it comes back.
  *   A photo or a video: opened, dropped on the page or pasted. A video plays round and round, with a pause and a slider.
+ *   Several photos of the same plant (the user, the same day: "Several photos of a plant"): "＋ Another photo", or with the
+ *   camera or a video "＋ Keep this view"; up to MOST kept beside what's shown, small over the names, and named together
+ *   with it. Another camera, photo or video opened, or the window closed: another plant.
+ *   Where you are (the user, the same day: "Choose where you are"): a menu under the window (plant-namer.js's places).
  *
  * PlantsPage.selfTest() is the app's own check (the iPhone build runs it: window.__htSelfTest).
  */
@@ -47,6 +51,7 @@
   let turn = 0; // (a camera, photo or video asked for later wins)
   let full = false;
   let still = null; // a paused video's middle, already named: { at, result }
+  let spotShown = null; // the spot it looked at last (null: the middle)
 
   function say(text, error = false) {
     said.textContent = text;
@@ -56,17 +61,115 @@
   // ---------- the window: what it shows, and the namer over it ----------
   const picture = () => (mode === "photo" ? photo : video);
 
-  async function nameIt(spot, tap) {
+  async function nameIt(spot, tap, again = false) {
     const el = picture();
+    spotShown = spot;
     const paused = mode === "video" && video.paused;
     if (paused && !tap && still && still.at === video.currentTime) return still.result; // (the same picture)
     const at = video.currentTime;
-    const result = await PlantNamer.name(el, { spot, mirrored: el === video && video.classList.contains("mirrored"), tap });
+    // (the ones kept that the namer hasn't yet, and what's shown, asked for at once: what's shown is looked at now)
+    const telling = kept.filter((look) => !look.told).map((look) => PlantNamer.name(look.picture, { keep: look.name }).then((r) => (look.told = !!r.answer), () => {}));
+    const result = await PlantNamer.name(el, { spot, mirrored: mirrored(), tap, together: kept.map((look) => look.name) });
+    await Promise.all(telling);
     if (result && result.answer) {
       remember(KEEP.model, MODEL.name);
+      if (result.photos <= kept.length && !again) { // (a namer started afresh hasn't the ones kept: told again)
+        for (const look of kept) look.told = false;
+        return nameIt(spot, tap, true);
+      }
+      if (result.photos > 1) result.together = `${result.photos} ${mode === "photo" ? "photos" : "views"} together`;
       still = paused && !spot ? { at, result } : null;
     }
     return result;
+  }
+
+  // ---------- several photos of the same plant ----------
+  // Each kept as what the namer looked at there (a small canvas, shown in the strip over the names).
+  const MOST = 5; // (beside what's shown)
+  let kept = []; // [{ name, picture, told }] (told: the namer has it)
+  let looks = 0;
+  const strip = Object.assign(document.createElement("div"), { className: "pn-strip" });
+  const mirrored = () => picture() === video && video.classList.contains("mirrored");
+
+  function button(cls, title, onClick, ...inside) {
+    const b = Object.assign(document.createElement("button"), { type: "button", className: cls, title });
+    b.append(...inside);
+    b.addEventListener("click", onClick);
+    return b;
+  }
+  function showStrip(why = "") {
+    const photos = mode === "photo";
+    strip.replaceChildren(
+      ...kept.map((look, i) => {
+        const b = button("pn-thumb", `Leave this ${photos ? "photo" : "view"} out`, () => leaveOut(look), look.picture, Object.assign(document.createElement("span"), { textContent: "✕" }));
+        b.setAttribute("aria-label", `Leave ${photos ? "photo" : "view"} ${i + 1} out`);
+        return b;
+      }),
+      ...(kept.length >= MOST ? []
+        : photos ? [button("pn-more", "Another photo of the same plant, say its leaf or its flower: they're named together, and that's right more often", () => choose(true), "＋ Another photo")]
+          : [button("pn-more", "Keep what it looks at now, then show it another part of the same plant, say its flower: they're named together, and that's right more often", keepView, "＋ Keep this view")]),
+      ...(why ? [Object.assign(document.createElement("span"), { className: "pn-said", textContent: why })] : []),
+    );
+  }
+  function keep(image, spot, flipped = false) {
+    const look = PlantNamer.cut(image, { spot, mirrored: flipped });
+    if (!look || kept.length >= MOST) return;
+    look.classList.toggle("mirrored", flipped);
+    kept.push({ name: `look-${++looks}`, picture: look, told: false });
+  }
+  // The camera's or a video's view now, kept; then on to the next one.
+  function keepView() {
+    if (mode !== "camera" && mode !== "video") return;
+    keep(video, spotShown, mirrored());
+    still = null;
+    showStrip();
+    overlay.setLive(true);
+  }
+  function leaveOut(look) {
+    kept = kept.filter((l) => l !== look);
+    PlantNamer.forget([look.name]);
+    still = null;
+    showStrip();
+    if (overlay) overlay.nameNow(spotShown);
+  }
+  function anotherPlant() {
+    PlantNamer.forget(kept.map((look) => look.name));
+    kept = [];
+    spotShown = null;
+  }
+  // More photos of the same plant: the one shown is kept, and the last of these is shown.
+  async function addPhotos(files) {
+    if (mode !== "photo") return;
+    const mine = turn;
+    const opened = [];
+    let why = "";
+    for (const file of files.slice(0, MOST - kept.length)) {
+      const url = URL.createObjectURL(file), image = new Image();
+      image.src = url;
+      if (await image.decode().then(() => true, () => false)) opened.push({ url, image });
+      else {
+        URL.revokeObjectURL(url);
+        why = cantOpen(file, false);
+      }
+    }
+    const last = opened.pop();
+    if (mine !== turn || !last) {
+      for (const o of [...opened, ...(last ? [last] : [])]) URL.revokeObjectURL(o.url);
+      if (mine === turn) showStrip(why);
+      return;
+    }
+    keep(photo, spotShown);
+    for (const o of opened) {
+      keep(o.image, null);
+      URL.revokeObjectURL(o.url);
+    }
+    dropFile();
+    fileUrl = last.url;
+    photo.src = last.url;
+    await photo.decode().catch(() => {});
+    if (mine !== turn) return;
+    present("photo");
+    showStrip(why);
   }
 
   function present(next) {
@@ -76,7 +179,7 @@
       was.close();
     }
     mode = next;
-    still = null;
+    still = spotShown = null;
     start.hidden = !!mode;
     $("plantTools").hidden = !mode;
     $("plantCamera").hidden = mode === "camera";
@@ -88,7 +191,9 @@
       pick.hidden = true;
     }
     if (!mode) return closeFull();
+    showStrip();
     overlay = PlantNamerUI.open(view, {
+      strip,
       target: picture,
       name: nameIt,
       live: mode !== "photo",
@@ -113,6 +218,7 @@
   function clear(text = FIRST, error = false) {
     turn++;
     cameraOn = false;
+    anotherPlant();
     if (!error) remember(KEEP.last, null);
     dropCamera();
     dropFile();
@@ -198,6 +304,7 @@
     dropCamera();
     dropFile();
     if (mode !== "camera") {
+      anotherPlant();
       present(null);
       say("Opening the camera…");
     }
@@ -272,6 +379,7 @@
     fileUrl = null;
   }
 
+  const cantOpen = (file, clip) => (/hei[cf]/i.test(`${file.type} ${file.name}`) ? "This device can't open that kind of photo (HEIC). Save it as a JPEG first." : `That ${clip ? "video" : "photo"} couldn't be opened here.`);
   function openFile(file) {
     if (!file) return;
     clear("Opening it…");
@@ -280,7 +388,7 @@
     fileUrl = URL.createObjectURL(file);
     const failed = () => {
       if (mine !== turn) return;
-      clear(/hei[cf]/i.test(`${file.type} ${file.name}`) ? "This device can't open that kind of photo (HEIC). Save it as a JPEG first." : `That ${clip ? "video" : "photo"} couldn't be opened here.`, true);
+      clear(cantOpen(file, clip), true);
     };
     const el = clip ? video : photo;
     el[clip ? "onloadeddata" : "onload"] = async () => {
@@ -315,17 +423,25 @@
   });
   seek.addEventListener("change", () => seek.blur());
 
+  // The device's own picker: a photo or a video, or (same) more photos of the same plant.
   const input = $("plantFile");
+  let same = false;
+  function choose(more = false) {
+    same = input.multiple = more;
+    input.accept = more ? "image/*" : "image/*,video/*";
+    input.click();
+  }
   input.addEventListener("change", () => {
-    const file = input.files && input.files[0];
-    openFile(file);
+    const files = [...(input.files || [])];
     input.value = "";
+    if (same) addPhotos(files);
+    else openFile(files[0]);
   });
   document.addEventListener("click", (e) => {
     const b = e.target.closest("[data-plant]");
     if (!b) return;
     if (b.dataset.plant === "camera") openCamera();
-    else input.click();
+    else choose();
   });
   // Dropped on the page, or pasted.
   const dropped = (data) => [...((data && data.files) || [])].find((f) => /^(image|video)\//.test(f.type) || /\.(jpe?g|png|webp|gif|bmp|avif|hei[cf]|mp4|m4v|mov|webm|mkv|avi)$/i.test(f.name));
@@ -342,6 +458,22 @@
     openFile(dropped(e.dataTransfer));
   });
   window.addEventListener("paste", (e) => openFile(dropped(e.clipboardData)));
+
+  // ---------- where you are ----------
+  const where = $("plantPlace");
+  where.replaceChildren(...PlantNamer.PLACES.map((id) => new Option(PlantNamerUI.PLACES[id].name, id)));
+  function showPlace() {
+    const id = PlantNamer.place(), p = PlantNamerUI.PLACES[id];
+    where.value = id;
+    $("plantWhere").textContent = p.said;
+    $("plantFirst").textContent = p.first;
+    $("plantFive").textContent = p.five;
+    still = null;
+    if (overlay) overlay.nameNow(spotShown); // (what's shown, weighed for there)
+  }
+  where.addEventListener("change", () => PlantNamer.setPlace(where.value));
+  PlantNamer.onPlace(showPlace);
+  showPlace();
 
   // ---------- as the page opens ----------
   say(FIRST);
@@ -394,9 +526,16 @@
         const r = await PlantNamer.name(photo, { tap: true });
         out.guesses = (r.guesses || []).length;
         out.shares = (r.guesses || []).every((x) => x.share >= 0 && x.share <= 1);
+        // Another photo of it, named with the first; and as if in California (its weights are in the app, not downloaded).
+        const was = PlantNamer.place();
+        await addPhotos([new File([await new Promise((r) => c.toBlob(r, "image/jpeg"))], "self-test-2.jpg", { type: "image/jpeg" })]);
+        out.two = await until(() => /2 photos together/.test(strip.nextSibling.textContent), 20000);
+        await PlantNamer.setPlace("california", false);
+        out.place = (await PlantNamer.name(photo, { tap: true })).place;
+        await PlantNamer.setPlace(was, false);
       }
       clear();
-      const named = out.guesses === 5 && out.shares;
+      const named = out.guesses === 5 && out.shares && out.two && out.place === "california";
       const notHad = s.state !== "ready" && /download|network|host|connection|offline|timed out/i.test(s.error);
       out.ok = ownApp && !out.back && out.opened && out.tall > 60 && out.full && out.window && (named || notHad);
     } catch (err) {
@@ -407,5 +546,5 @@
   }
   if (window.__htSelfTest && ownApp) selfTest().then((out) => console.log("HT-SELFTEST " + JSON.stringify(out)));
 
-  window.PlantsPage = { openFile, openCamera, openFull, closeFull, clear: () => clear(), selfTest, ownApp, state: () => ({ mode, full, facing, camera: !!stream }) };
+  window.PlantsPage = { openFile, addPhotos, openCamera, keepView, openFull, closeFull, clear: () => clear(), selfTest, ownApp, state: () => ({ mode, full, facing, camera: !!stream, kept: kept.length }) };
 })();

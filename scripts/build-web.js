@@ -46,7 +46,7 @@ const APP_FILES = [
   "screen-modes.js", // (full screen and picture-in-picture, a call's and a camera's: 2026-11-27)
   "theme.css", "appearance.js", // (the look every page has, Appearance in its settings: 2026-11-28)
   "sentry.js", "camera-video.js", "sentry-models.js", "models/kinds.js", "object-finder.js", "object-finder-worker.js", "second-look.js", "second-look-worker.js", "web-pc.js", "hid-core.js",
-  "plant-namer.js", "plant-namer-worker.js", "plant-namer-ui.js", // (the plant namer, a beta: 2026-11-29; its model's downloaded, or the website's own copy)
+  "plant-namer.js", "plant-namer-worker.js", "plant-places.js", "plant-namer-ui.js", // (the plant namer, a beta: 2026-11-29; its model's downloaded, or the website's own copy)
   "plant-namer.html", "plant-namer-page.js", "plant-fungus-namer.html", "plant-fungus-namer.js", // (Plant & Fungus Namer: its page, and its own app's first page; 2026-12-23)
   "remote-recording.html", "remote-recording.js", "recording-converter.html", "recording-converter.js",
   "3d-models.html", "3d-models.js", // (3D Models' own app: its first page, 2026-12-02)
@@ -83,7 +83,7 @@ const CLUSTER_FILES = ["favicon.png", "apple-touch-icon.png", "cluster.js", "vid
 // Plant & Fungus Namer on a phone (the Android app's "plants" flavor, the iPhone's ios-variant.js plants): its first page
 // as index.html, its page and the few files it loads, and ONNX Runtime's WebAssembly build for its model.
 const PLANTS = process.argv.includes("--plants");
-const PLANTS_FILES = ["favicon.png", "apple-touch-icon.png", "plant-fungus-namer.js", "plant-namer.html", "plant-namer-page.js", "plant-namer.js", "plant-namer-worker.js", "plant-namer-ui.js",
+const PLANTS_FILES = ["favicon.png", "apple-touch-icon.png", "plant-fungus-namer.js", "plant-namer.html", "plant-namer-page.js", "plant-namer.js", "plant-namer-worker.js", "plant-places.js", "plant-namer-ui.js",
   "sentry-models.js", "mobile-bridge.js", "screen-modes.js", "theme.css", "appearance.js"];
 const PLANTS_LIBRARIES = (list) => list.filter((rel) => rel.startsWith("node_modules/onnxruntime-web/dist/"));
 // (with ONNX Runtime's WebAssembly build: the hands found on the processor where there's no WebGL, hands-cpu-worker.js)
