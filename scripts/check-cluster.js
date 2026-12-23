@@ -482,8 +482,9 @@ app.whenReady().then(async () => {
     // (the user, 2026-12-22: "Make transmission show the total ratio as well as the ratio for each torrent" -> "Cluster
     // app's Transmission tab", "All-time": the stand-in's 1.2345, 0.049 and none yet; all-time 4125 sent of 10000)
     const allTime = await until(async () => /all-time ratio 0\.41/.test(await js("document.getElementById('trLine').textContent")));
-    check("Each torrent's ratio on the line under its name, cut as Transmission writes it (none yet: –), and the all-time ratio at the top of the tab",
-      /^seeding · ratio 1\.23 · /.test(pctOf("t0").line || "") && /ratio 0\.04/.test(pctOf("t1").line || "") && /ratio –/.test(pctOf("t2").line || "") && !!allTime,
+    // (and what each has sent: the user, 2026-12-23: "Yes add the amount shared"; the stand-in's half a megabyte, 1 and 1.5)
+    check("Each torrent's amount sent and its ratio on the line under its name, cut as Transmission writes it (none yet: –), and the all-time ratio at the top of the tab",
+      /^seeding · 500 KB sent · ratio 1\.23 · /.test(pctOf("t0").line || "") && / · 1 MB sent · ratio 0\.04/.test(pctOf("t1").line || "") && / · 2 MB sent · ratio –/.test(pctOf("t2").line || "") && !!allTime,
       [pcts.map((p) => p.line), await js("document.getElementById('trLine').textContent")]);
     const sums = await js("[...document.querySelectorAll('#trList details.traffic > summary')].map((s) => s.textContent)");
     check("...its speeds on it, 0 too", sums.length === 3 && sums.every((s) => /^Traffic\s+↓ \d+ KB\/s\s+↑ \d+ KB\/s$/.test(s)) && sums.some((s) => /↑ 2 KB\/s/.test(s)) && sums.some((s) => /↑ 0 KB\/s/.test(s)), sums);
@@ -635,7 +636,7 @@ app.whenReady().then(async () => {
     const farLeft = await until(async () => {
       await farReport();
       const t = await js("document.getElementById('dlList').innerText");
-      return /faraway: 25\.0% · 25 min left · ↓ 2\.0 MB\/s/.test(t) && /on faraway · then \S+ takes it over · ratio [–0-9.]+ · into .* · 25 min left/.test(t) && t;
+      return /faraway: 25\.0% · 25 min left · ↓ 2\.0 MB\/s/.test(t) && /on faraway · then \S+ takes it over · 0 B sent · ratio [–0-9.]+ · into .* · 25 min left/.test(t) && t;
     }, 30000);
     check("...its time left: on that computer's part (as its Transmission says) and on the whole download (its slowest part's)", !!farLeft, farLeft || (await js("document.getElementById('dlList').innerText")));
     const keptWhere = await js("localStorage.getItem('cluster.addOn')");
@@ -671,8 +672,9 @@ app.whenReady().then(async () => {
     }, 30000);
     check("A download's card: what its computers have downloaded so far, of its size; and each computer's line, of its share",
       !!sizedAdd.ok && !!amounts, amounts || [sizedAdd, await js("document.getElementById('dlList').innerText")]);
-    // (its ratio: what its computers have sent of it, over its size: 150 MB of 1 GB)
-    check("...and its ratio: what its computers have sent of it, over its size", /on faraway · then \S+ takes it over · ratio 0\.15 · into /.test(amounts || ""), amounts);
+    // (what its computers have sent of it, and its ratio, that over its size: 150 MB of 1 GB)
+    check("...and what its computers have sent of it, and its ratio, that over its size",
+      /on faraway · then \S+ takes it over · 150 MB sent · ratio 0\.15 · into /.test(amounts || ""), amounts);
     await js(`${sizedButton("Pause")}.click(); null`);
     const twoWays = await until(() => js(`!!${sizedButton("Pause downloading and copying")} && !!${sizedButton("Pause downloading, keep copying to ")}`));
     await js("document.getElementById('message').textContent = ''; null");
@@ -776,6 +778,17 @@ app.whenReady().then(async () => {
       const c = await keptLook();
       return c && isSplit(c) && c;
     }, 30000);
+    // (faraway says it has sent 30 MB of it, which stays counted once it's in this Pi's Transmission: the user,
+    // 2026-12-23: "Yes add the amount shared" -> "Count all computers")
+    const keptWord = () => ask(port, "POST", "/api/action", { module: "downloads", action: "beat", args: { worker: "faraway", ready: true, free: true, why: "",
+      room: 100e9, reserve: 4e9, net: 2000, pieces: false, torrents: [{ hash: keptShow.hash, name: "Kept Show", pct: 0.1, status: 4, down: 1e6, up: 1e5, eta: 900,
+        size: 5e8, left: 4.5e8, peers: 2, error: "", meta: 1, upEver: 3e7, downEver: 5e7 }] } });
+    const keptSent = keptFirst && (await until(async () => {
+      await keptWord();
+      await nearBeat();
+      const c = await keptLook();
+      return c && / · 30 MB sent · ratio 0\.03 · into /.test(c.text) && c.text;
+    }, 30000));
     if (keptFirst) await keptPress("Stop splitting");
     const keptStopped = keptFirst && (await until(async () => {
       await bothBeat();
@@ -785,6 +798,19 @@ app.whenReady().then(async () => {
     check("A split stopped, its computers still copying what they have here: Keep splitting offered beside Stop copying",
       !!keptStopped && ["Keep splitting", "Stop copying"].every((b) => keptStopped.buttons.includes(b)) && !keptStopped.buttons.includes("Stop splitting"),
       keptStopped || [await js("document.getElementById('message').textContent"), keptHere(), keptAdd, await keptLook()]);
+    const keptLines = async () => {
+      const lines = (await js(`((c) => c && [...c.querySelectorAll('.cams')].map((x) => x.textContent))(${card("Kept Show")})`)) || [];
+      return [lines[0] || "", lines.find((x) => x.startsWith("In all: ")) || ""];
+    };
+    const keptBoth = keptStopped && (await until(async () => {
+      await bothBeat();
+      const t = (fakeState().added || []).find((x) => x.hash === keptShow.hash), sent = t ? 500000 * t.id + 3e7 : 0;
+      const [line, all] = await keptLines();
+      return t && line.includes(` · ${Math.round(sent / 1e6)} MB sent · ratio ${(Math.floor(sent / 1e7) / 100).toFixed(2)} · `) &&
+        all.includes(`↑ ${Math.round(sent / 1e6)} MB (30 MB of it by the computers that downloaded it)`) && !/ sent · ratio /.test((await keptLook()).text) && [line, all];
+    }, 30000));
+    check("What a split's computers sent: on its card, then counted with this Pi's own on the torrent's in the list, its ratio too, and how much was theirs",
+      !!keptSent && !!keptBoth, [!!keptSent, await keptLines(), ((await keptLook()) || {}).text]);
     if (process.env.HT_CLUSTER_SHOT && keptStopped) await js(`${keptCard}.scrollIntoView({ block: "center" }); null`);
     await shot("6b2-keep-splitting");
     await js("document.getElementById('message').textContent = ''; null");

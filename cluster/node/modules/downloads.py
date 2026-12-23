@@ -2291,6 +2291,7 @@ def take_word(node, args):
         has_tr = {r["hash"] for r in said if not r.get("pieces")}
         has_pieces = {r["hash"] for r in said if r.get("pieces")}
         _reports[worker] = reps
+        note_sent(mem, worker, said)
         changed = False
         # (which pieces it has of each part of a split, at this word and the one before: copied once in both)
         for e in mem["list"]:
@@ -2379,6 +2380,38 @@ def rep_of(reps, e, p):
     whether it's a part by pieces): its Transmission's torrent, or its part by pieces. One computer may have both of one
     download (its Transmission's copy stopped to copy what it has, and a part by pieces of the rest: split_other)."""
     return reps.get((e["hash"], bool(p.get("pieces"))))
+
+
+SENT_KEPT = 1000  # (the torrents whose computers' amounts sent are kept: the newest)
+
+
+def note_sent(mem, worker, said):
+    """What a computer has sent of each torrent in the list, by its word, kept under the torrent's hash: after its part
+    is done, moved to another computer or removed, and after the download itself, so that a torrent's amount sent and its
+    ratio count every computer that had a part of it (sent_elsewhere; the user, 2026-12-23: "Yes add the amount shared"
+    -> "Count all computers"). Each count is [before, now]: one that began again (its part removed, then given again) adds
+    to what it had sent before; one only a little lower than it was (its part started again from what it last saved) is
+    the same one. Saved with the list, which every end of a part changes."""
+    listed = {e["hash"] for e in mem["list"]}
+    for r in said:
+        up = r.get("upEver")
+        if r["hash"] not in listed or not isinstance(up, (int, float)) or up <= 0:
+            continue  # (0: nothing sent yet, or a part just started that hasn't said)
+        c = mem.setdefault("sent", {}).setdefault(r["hash"], {}).setdefault(worker + ("/pieces" if r.get("pieces") else ""), [0, 0])
+        if up < c[1] / 2:
+            c[0] += c[1]
+            c[1] = up
+        else:
+            c[1] = max(c[1], up)
+    while len(mem.get("sent") or {}) > SENT_KEPT:
+        del mem["sent"][next(iter(mem["sent"]))]
+
+
+def sent_elsewhere(node):
+    """What the computers that downloaded each torrent, or a part of it, have sent of it, besides the cluster's
+    Transmission (the home's own share of a split is one of them): {hash: bytes}."""
+    with _lock:
+        return {h: sum(before + now for before, now in by.values()) for h, by in (book(node).get("sent") or {}).items()}
 
 
 def wants_for(node, mem, worker, reps):
@@ -3395,7 +3428,7 @@ def act_list(node, args):
     now = time.time()
     with _lock:
         mem = book(node)
-        out = []
+        out, sent = [], sent_elsewhere(node)
         for e in mem["list"]:
             parts, done, total, got = [], 0, 0, 0
             for idx, p in enumerate(e["parts"]):
@@ -3437,7 +3470,9 @@ def act_list(node, args):
                         "created": e["created"], "size": e.get("size"), "pct": had + (1 - had) * frac if had is not None else frac,
                         "copied": sum(p["copied"] for p in parts), "got": min(got, want) if want is not None else got, "want": want,
                         "parts": parts, "check": e.get("check"), "fromTr": bool(e.get("tr")), "had": had, "unsplit": unsplit,
-                        "queued": _queued.get(e["id"]), "canSplit": can_split_more(e), "canKeep": can_keep(e)})
+                        "queued": _queued.get(e["id"]), "canSplit": can_split_more(e), "canKeep": can_keep(e),
+                        # (all its computers have sent of it, those whose parts are done or moved too: note_sent)
+                        "sent": sent.get(e["hash"], 0)})
         computers = [{"name": n, "ready": b.get("ready"), "free": b.get("free"), "why": b.get("why") or "", "room": b.get("room"),
                       "reserve": b.get("reserve"), "net": b.get("net"), "pieces": b.get("pieces"), "sets": b.get("sets"), "heard": now - b["at"] < FRESH_S,
                       "lowRoom": bool(b.get("lowRoom")), "helps": b.get("helps") or 0}

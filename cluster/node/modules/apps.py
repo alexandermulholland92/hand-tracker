@@ -1273,12 +1273,23 @@ def tr_seconds(node):
 
 
 def act_torrents(node, args):
+    """Every torrent, for the page. Its amount sent (sentEver) and its ratio (uploadRatio: that over its size) count what
+    the computers that downloaded it, or a part of it, sent too, besides the cluster's Transmission (downloads.py's
+    sent_elsewhere; the user, 2026-12-23: "Yes add the amount shared" -> "Count all computers"); uploadedEver is its
+    Transmission's own."""
     try:
         t = ask_tr(node, "torrent-get", {"fields": ["id", "name", "percentDone", "status", "rateDownload", "rateUpload", "downloadDir", "errorString", "eta", "totalSize",
                                                     "hashString", "downloadedEver", "uploadedEver", "queuePosition", "peersConnected", "addedDate",
-                                                    "metadataPercentComplete", "uploadRatio"]})
+                                                    "metadataPercentComplete", "uploadRatio", "sizeWhenDone"]})
     except (RuntimeError, OSError) as e:
         return {"ok": False, "error": str(e)}
+    dl = node.modules.get("downloads")
+    others = dl.mod.sent_elsewhere(node) if dl and dl.mod.is_home(node) else {}
+    for x in t.get("torrents", []):
+        also = others.get(str(x.get("hashString") or "").lower(), 0)
+        x["sentEver"] = (x.get("uploadedEver") or 0) + also
+        if also and (x.get("sizeWhenDone") or 0) > 0:
+            x["uploadRatio"] = x["sentEver"] / float(x["sizeWhenDone"])
     return {"ok": True, "torrents": t.get("torrents", [])}
 
 

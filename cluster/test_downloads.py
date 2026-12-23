@@ -438,6 +438,7 @@ def status(chosen, down):
     size = lambda k: min((k + 1) * pl, total) - k * pl
     left = sum(size(k) for k in chosen if k not in got)
     json.dump({"have": have, "of": len(chosen), "done": bool(chosen) and have == len(chosen), "down": down, "up": 0, "peers": 2, "error": "",
+               "upEver": 100 * len(got),  # (100 bytes sent for each piece it has got)
                "left": left, "wantBytes": sum(size(k) for k in chosen), "ver": ver, "busy": [],
                "bits": base64.b64encode(bytes(bits)).decode()}, open(os.path.join(state, "status.json.new"), "w"))
     os.replace(os.path.join(state, "status.json.new"), os.path.join(state, "status.json"))
@@ -1241,6 +1242,47 @@ def keep_splitting():
           out["late"] == ([False, False, False], True, True, False), out)
 
 
+def amounts_sent():
+    """(in this process, the module itself) What each computer has sent of a torrent, added up (the user, 2026-12-23: "Yes
+    add the amount shared" -> "Count all computers"): a count that began again adds to the one before, one only a little
+    lower than it was is the same one, and what's kept outlives the part, the download and a restart."""
+    sys.path.insert(0, os.path.join(HERE, "node", "modules"))
+    import downloads as D
+
+    class Mem(dict):
+        def save(self):
+            pass
+
+    class Node:
+        def __init__(self, was=None):
+            self.mem = Mem(was or {})
+
+        def memory(self, module):
+            return self.mem
+
+    node, h, other = Node(), "a" * 40, "b" * 40
+    mem = D.book(node)
+    mem["list"].append({"id": "d1", "hash": h, "parts": []})
+    total = lambda n=node, x=h: D.sent_elsewhere(n).get(x, 0)
+    seen = [total()]
+    for worker, pieces, up in (("pie", False, 100), ("pie", False, 250), ("pie", False, 0), ("pie", False, 40), ("pie", False, 100), ("pie", False, 90),
+                               ("pie", True, 1000), ("rhubarb", False, 7), ("rhubarb", False, None)):
+        D.note_sent(mem, worker, [{"hash": h, "pieces": pieces, "upEver": up}])
+        seen.append(total())
+    check("What each computer has sent of a torrent, added up: by its Transmission and by its part by pieces; begun again, added to what it sent before",
+          seen == [0, 100, 250, 250, 290, 350, 350, 1350, 1357, 1357], seen)
+    D.note_sent(mem, "pie", [{"hash": other, "pieces": False, "upEver": 5000}])
+    check("...a torrent that isn't in the list isn't counted", total(x=other) == 0, mem.get("sent"))
+    mem["list"].clear()
+    again = Node(json.loads(json.dumps(mem)))
+    check("...and it's kept once the download is done, and through a restart", total() == 1357 and total(again) == 1357, again.mem)
+    for i in range(D.SENT_KEPT + 5):
+        x = "%040x" % i
+        mem["list"][:] = [{"id": "d2", "hash": x, "parts": []}]
+        D.note_sent(mem, "pie", [{"hash": x, "upEver": 1}])
+    check("...for the newest %d torrents" % D.SENT_KEPT, len(mem["sent"]) == D.SENT_KEPT and h not in mem["sent"] and x in mem["sent"], len(mem["sent"]))
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
@@ -1253,6 +1295,7 @@ def main():
     hand_back_after_restart()
     regot_shared_pieces()
     keep_splitting()
+    amounts_sent()
     tmp = tempfile.mkdtemp(prefix="ht-downloads-test-")
     home = os.path.join(tmp, "home")
     gtk = os.path.join(home, ".config", "transmission")
@@ -1296,6 +1339,8 @@ def main():
     entry = lambda did: next((d for d in listing().get("downloads", []) if d["id"] == did), None)
     cluster_has = lambda h: next((t for t in (tr_ask(pi_tr, "torrent-get", {"fields": ["hashString", "percentDone", "status", "downloadDir"]}) or {}).get("torrents", [])
                                   if t["hashString"] == h), None)
+    # (a torrent on the page's list: its amount sent and its ratio, every computer's counted; each stand-in Transmission says 5,000)
+    on_page = lambda h: next((t for t in ask(pi, "POST", "/api/action", {"module": "apps", "action": "torrents", "args": {}})[1].get("torrents", []) if t["hashString"] == h), {})
     own_port = lambda name: json.load(open(os.path.join(tmp, name + "-own", "settings.json")))["rpc-port"]
     own_has = lambda name, h: next((t for t in (tr_ask(own_port(name), "torrent-get", {}) or {}).get("torrents", []) if t["hashString"] == h), None)
     same = lambda a, b: os.path.exists(a) and os.path.exists(b) and open(a, "rb").read() == open(b, "rb").read()
@@ -1341,6 +1386,9 @@ def main():
         check("...pi's copy is the torrent's file, byte for byte", same(os.path.join(movies, "Movie One.mkv"), os.path.join(swarm, h1, "Movie One.mkv")))
         deleted = wait_for(lambda: not own_has("rhubarb", h1) and not os.path.exists(os.path.join(tmp, "rhubarb-downloads", e1["id"])), 30)
         check("...and once pi has all of it, rhubarb's copy is deleted", bool(deleted), os.listdir(os.path.join(tmp, "rhubarb-downloads")))
+        p1 = on_page(h1)
+        check("...what rhubarb sent of it still counted in the torrent's amount sent and its ratio, with what pi's Transmission has",
+              p1.get("uploadedEver") == 5000 and p1.get("sentEver") == 10000 and abs((p1.get("uploadRatio") or 0) - 10000 / 2500000.0) < 1e-9, p1)
 
         # 2. Split by files between the computers, pi too, kept seeding there; then handed to pi
         raw2, h2, files2 = make_torrent(swarm, "Show S01", [("e1.mkv", 1200000), ("e2.mkv", 900000), ("e3.mkv", 700000), ("extras/notes.txt", 0), ("e1.srt", 20000)])
@@ -1367,8 +1415,11 @@ def main():
         time.sleep(3)
         check("...and the three keep seeding their parts (pi's own Transmission its own; pi's copy not in the cluster's Transmission)",
               own_has("rhubarb", h2) and own_has("pie", h2) and own_has("pi", h2) and not cluster_has(h2) and (entry(e2["id"]) or {}).get("state") == "seeding", entry(e2["id"]))
+        check("...what the three have sent of it on its card", (entry(e2["id"]) or {}).get("sent") == 15000, entry(e2["id"]))
         code, a = dl(pi, "after", {"id": e2["id"], "after": "home"})
         handed = wait_for(lambda: entry(e2["id"]) is None and (cluster_has(h2) or {}).get("percentDone") == 1, 60)
+        p2 = on_page(h2)
+        check("...and all of it counted once pi's Transmission has it", p2.get("sentEver") == 20000 and 0 < (p2.get("uploadRatio") or 0) < 0.01, p2)
         dropped = wait_for(lambda: not own_has("rhubarb", h2) and not own_has("pie", h2) and not own_has("pi", h2) and
                            not os.path.exists(os.path.join(tmp, "pi-downloads", e2["id"])), 30)
         check("Handed to pi later: its Transmission checks it and seeds it, then the computers' copies are deleted (pi's own share's too)",
@@ -1597,6 +1648,10 @@ def main():
         check("...their pieces copied into its own files on pi, then its Transmission checks them and goes on: every file it wants, byte for byte",
               bool(done8) and all(same(os.path.join(movies, "Begun", f), os.path.join(swarm, h8, "Begun", f)) for f in ("a.mkv", "c.mkv")),
               (e8 and entry(e8["id"]), cluster_has(h8)))
+        p8 = on_page(h8)
+        check("...what the computers' parts sent counted in its amount sent (100 bytes for each piece they got)",
+              p8.get("uploadedEver") == 5000 and 5000 + 100 * 20 < (p8.get("sentEver") or 0) and p8["sentEver"] % 100 == 0 and
+              abs((p8.get("uploadRatio") or 0) - p8["sentEver"] / float(p8.get("sizeWhenDone") or 1)) < 1e-9, p8)
         gone8 = wait_for(lambda: not any(os.path.exists(os.path.join(tmp, n + "-downloads", e8["id"] + ".p")) for n in ("pi", "pie", "rhubarb")), 30) if e8 else None
         code9, a9 = dl(pi, "split", {"hash": h8})
         code10, a10 = dl(pi, "split", {"hash": "0" * 40})

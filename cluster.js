@@ -1042,6 +1042,11 @@
   // (an eta given: a number of seconds, not none at all; Number(null) is 0, which said "under a minute left" for every
   // part by pieces, whose computers said none: the user, 2026-12-13: "it always says less than 1 minute remaining when split")
   const etaOf = (x) => (x === null || x === undefined || x === "" || !Number.isFinite(Number(x)) ? -1 : Number(x));
+  // What a torrent has sent, beside its ratio, so a big or new one's shows it moving while the ratio still says 0.00 (the
+  // user, 2026-12-23: "Yes add the amount shared" -> "Count all computers": by its Transmission and by every computer
+  // that downloaded it or a part of it, sentEver; a home whose service is from before that says only its Transmission's)
+  const sentEver = (t) => (typeof t.sentEver === "number" ? t.sentEver : t.uploadedEver);
+  const sentWords = (b) => (typeof b === "number" && b >= 0 ? `${bytes(b)} sent` : "");
   // A torrent's ratio (what it has sent over its size), written as Transmission writes it: cut, not rounded, to two
   // places below 10, one below 100, whole above; -2 from Transmission: ∞; -1: – ; none given (a device's service from
   // before ratios): nothing (the user, 2026-12-22: "Make transmission show the total ratio as well as the ratio for
@@ -1201,7 +1206,9 @@
     summary.dataset.fkey = "sum:" + key;
     box.append(summary);
     const peers = typeof t.peersConnected === "number" ? ` · ${t.peersConnected} peer${t.peersConnected === 1 ? "" : "s"} connected` : "";
-    box.append(el("div", { className: "cams" }, `In all: ↓ ${bytes(t.downloadedEver)}  ↑ ${bytes(t.uploadedEver)}${peers}`));
+    const others = sentEver(t) - (t.uploadedEver || 0); // (sent by the computers that downloaded it, or a part of it)
+    box.append(el("div", { className: "cams" }, `In all: ↓ ${bytes(t.downloadedEver)}  ↑ ${bytes(sentEver(t))}` +
+      `${others > 0 ? ` (${bytes(others)} of it by the computers that downloaded it)` : ""}${peers}`));
     const button = (label, fkey, run, disabled = false) => {
       const b = el("button", { textContent: label, disabled });
       b.dataset.fkey = fkey + ":" + key;
@@ -1456,7 +1463,7 @@
     $("trList").replaceChildren(torrents.error ? el("div", { className: "warn-line" }, "⚠ " + torrents.error) : "", ...list.map((t) => {
       const b = el("button", { textContent: t.status === 0 ? "Resume" : "Pause" });
       b.onclick = () => act(home, "apps", "torrent", { do: t.status === 0 ? "start" : "stop", ids: [t.id] }).then(() => loadTorrents(true));
-      const bits = [STATUS[t.status] || "", torrentLeft(t), ratioWords(t.uploadRatio), homeRel(t.downloadDir, add.browsing && add.browsing.home)];
+      const bits = [STATUS[t.status] || "", torrentLeft(t), sentWords(sentEver(t)), ratioWords(t.uploadRatio), homeRel(t.downloadDir, add.browsing && add.browsing.home)];
       const key = /^[0-9a-f]{40}$/i.test(t.hashString || "") ? t.hashString.toLowerCase() : null;
       const [done, pct] = percent(t);
       // (split between computers just now: it waits here meanwhile, its Resume with it; else, one begun can be)
@@ -1799,10 +1806,11 @@
       seeding: d.parts.some((p) => p.device === home.name) ? `on ${home.name}; ${who} keep seeding their parts of it` : `on ${home.name}, not seeded there; ${who} ${keep} seeding it`,
       failed: "stopped",
     }[d.state] || d.state;
-    // (its ratio: what its computers have sent of it, over its size; one the cluster's Transmission began has its own
-    // on its card in the list below)
-    const sent = d.parts.reduce((s, p) => s + (Number(p.upEver) || 0), 0), whole = d.want || d.size;
-    const ratio = d.fromTr || !d.parts.some((p) => "upEver" in p) ? "" : ratioWords(whole > 0 ? sent / whole : sent ? -2 : -1);
+    // (what its computers have sent of it, those whose parts are done or moved too, and its ratio, that over its size; one
+    // that's in the cluster's Transmission too has both on its card in the list below)
+    const sent = typeof d.sent === "number" ? d.sent : d.parts.reduce((s, p) => s + (Number(p.upEver) || 0), 0), whole = d.want || d.size;
+    const below = d.fromTr || torrents.list.some((t) => (t.hashString || "").toLowerCase() === d.hash);
+    const ratio = below || !d.parts.some((p) => "upEver" in p) ? "" : `${sentWords(sent)} · ${ratioWords(whole > 0 ? sent / whole : sent ? -2 : -1)}`;
     const then = d.state === "checking" || d.state === "seeding" || d.state === "failed" ? "" : d.unsplit ? ` · then it checks them and downloads the rest` :
       d.fromTr ? ` · copied into ${home.name}'s files as it goes, then its Transmission goes on` :
       d.after === "home" ? ` · then ${home.name} takes it over` : ` · then ${who} ${keep} seeding it`;

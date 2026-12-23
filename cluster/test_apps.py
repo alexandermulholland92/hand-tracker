@@ -117,7 +117,7 @@ def torrents():
                     "rateDownload": 0 if a.get("paused") else 3000, "rateUpload": 0 if a.get("paused") else 100})
     order = queue(s, [t["id"] for t in out])
     for t in out:
-        t.update(hashString=t.pop("hash", None) or hashlib.sha1(t["name"].encode()).hexdigest(), downloadedEver=1000000 * t["id"], uploadedEver=500000 * t["id"],
+        t.update(hashString=t.pop("hash", None) or hashlib.sha1(t["name"].encode()).hexdigest(), downloadedEver=1000000 * t["id"], uploadedEver=500000 * t["id"], sizeWhenDone=10 ** 9,
                  peersConnected=3, queuePosition=order.index(t["id"]), addedDate=1795000000 + 86400 * t["id"])
     return out
 def queue(s, ids):
@@ -427,6 +427,8 @@ def main():
         # -> "Cluster app's Transmission tab", "All-time"): each torrent's as Transmission gives it, and the all-time
         # one (all sent over all received since it was set up) in its summary
         check("...and each its ratio, as Transmission gives it", [ts.get(i, {}).get("uploadRatio") for i in (1, 2, 3)] == [1.2345, 0.049, -1], a)
+        # (the user, 2026-12-23: "Yes add the amount shared"; no other computer downloaded these: cluster/test_downloads.py)
+        check("...and what it has sent", all(t.get("sentEver") == t.get("uploadedEver") for t in ts.values()), a)
         ever = wait_for(lambda: "all-time ratio 0.41" in apps(pi_port).get("summary", "") and apps(pi_port), 20)
         check("Its summary has the all-time ratio (all sent over all received, cut to two places as Transmission writes it)",
               bool(ever) and ever.get("ratio") == "0.41" and ever.get("everUp") == 4125 and ever.get("everDown") == 10000, apps(pi_port))

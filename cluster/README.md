@@ -337,10 +337,11 @@ for that Pi.
     folders and progress) and settings into it; "Give them back" undoes it.
   - **New downloads:** they go into a folder you choose in your home, and a folder not shared yet
     is shared then.
-  - **Ratios:** each torrent's line has its own (what it has sent over its size), a download on other
-    computers' what they've sent of it over its size, and the Transmission tab's first line the
-    all-time one: all it has sent over all it has received since it was set up, torrents removed
-    since then too.
+  - **Amount sent and ratio:** each torrent's line has what it has sent and its ratio (that over its
+    size). Both count what every computer that downloaded it, or a part of it, sent too, from
+    2026-12-23 on (what was sent for a download before then wasn't kept); under its Traffic, how much
+    of it was theirs. The Transmission tab's first line has the all-time ratio: all its Transmission
+    has sent over all it has received since it was set up, torrents removed since then too.
   - **Each torrent** has a drop-down with its speeds on it (0 too). Inside it:
     - what the torrent has received and sent in all, and its peers;
     - **Ask for more peers**: its trackers asked now;
