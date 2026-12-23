@@ -94,6 +94,7 @@ final class AppUpdates {
     // (one by itself: Play Protect can take minutes to check an app first, seen 2-15 on the Wing, longer
     // than a job may run; so it's left installing, and its answer added to the note when it comes)
     private static final long BACKGROUND_WAIT_MS = 20 * 1000;
+    private static final long CHECK_MS = 6L * 3600 * 1000; // (Play Protect's check, waited for that long before it's tried again)
     private static final String CHANNEL = "app-updates";
     private static final int NOTIFICATION_ID = 21;
     private static final int MAX_ANSWER = 2 * 1024 * 1024;
@@ -102,7 +103,6 @@ final class AppUpdates {
     static final ReentrantLock LOCK = new ReentrantLock();
     // Cluster on the screen (AppUpdatePlugin): it isn't updated by itself then, as that closes it.
     static volatile boolean open;
-    private static int code = 1;
 
     private AppUpdates() {
     }
@@ -340,7 +340,10 @@ final class AppUpdates {
 
     // ---------- installed (or Android asked first) ----------
     // background: no one is looking, so Android's question becomes a notification (AppUpdateResult).
-    static void install(Context ctx, String pkg, File apk, boolean background) throws IOException {
+    // -> its session, by which its answer is known: also the number its answer is asked for with, so each install has
+    // one of its own (a count that began again with each start of Cluster gave a new install the number of one still
+    // being checked, whose answer then came under the new one's name)
+    static int install(Context ctx, String pkg, File apk, boolean background) throws IOException {
         PackageInstaller installer = ctx.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(pkg);
@@ -356,15 +359,21 @@ final class AppUpdates {
             Intent result = new Intent(ctx, AppUpdateResult.class).setPackage(ctx.getPackageName())
                     .putExtra(AppUpdateResult.EXTRA_PKG, pkg).putExtra(AppUpdateResult.EXTRA_BACKGROUND, background);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
-            session.commit(PendingIntent.getBroadcast(ctx, nextCode(), result, flags).getIntentSender());
+            session.commit(PendingIntent.getBroadcast(ctx, id, result, flags).getIntentSender());
         } catch (IOException | RuntimeException e) {
             installer.abandonSession(id);
             throw e;
         }
+        return id;
     }
 
-    private static synchronized int nextCode() {
-        return code++;
+    // Android's answer for this install, waited for up to ms: another's (one left installing before) isn't this one's.
+    private static Object[] answer(LinkedBlockingQueue<Object[]> results, int session, long ms) throws InterruptedException {
+        long end = System.nanoTime() + ms * 1000000;
+        while (true) {
+            Object[] r = results.poll(Math.max(0, end - System.nanoTime()), TimeUnit.NANOSECONDS);
+            if (r == null || (Integer) r[0] == session) return r;
+        }
     }
 
     // The apps asked for, in APPS' order (Cluster last): each downloaded, checked, installed, and its
@@ -375,8 +384,9 @@ final class AppUpdates {
         JSONArray failed = new JSONArray();
         JSONArray asks = new JSONArray();
         JSONArray pending = new JSONArray();
+        String commit = latest.optString("commit");
         LinkedBlockingQueue<Object[]> results = new LinkedBlockingQueue<>();
-        AppUpdateResult.listener = (pkg, ok, error) -> results.offer(new Object[] {pkg, ok, error});
+        AppUpdateResult.listener = (session, ok, error) -> results.offer(new Object[] {session, ok, error});
         try {
             for (String[] app : APPS) {
                 String pkg = app[0];
@@ -388,23 +398,24 @@ final class AppUpdates {
                     File apk = download(ctx, pkg, asset, progress);
                     progress.tell(pkg, "install", apk.length(), apk.length(), null);
                     results.clear();
-                    install(ctx, pkg, apk, background);
-                    Object[] r = results.poll(background ? BACKGROUND_WAIT_MS : ASK_MS, TimeUnit.MILLISECONDS);
+                    int session = install(ctx, pkg, apk, background);
+                    Object[] r = answer(results, session, background ? BACKGROUND_WAIT_MS : ASK_MS);
                     //noinspection ResultOfMethodCallIgnored
                     apk.delete();
-                    if (r == null && background) {
+                    if (r == null) {
                         // (left installing: its answer goes in the note when it comes, resultLater; one that
                         // came just as it was marked is taken here instead)
-                        markPending(ctx, pkg);
-                        r = results.poll();
-                        if (r == null) {
+                        markPending(ctx, pkg, session, commit);
+                        r = answer(results, session, 0);
+                        if (r != null) {
+                            unmarkPending(ctx, session);
+                        } else if (background) {
                             pending.put(pkg);
                             progress.tell(pkg, "pending", 0, 0, null);
                             continue;
                         }
-                        unmarkPending(ctx, pkg);
                     }
-                    if (r == null) throw new Exception("No answer from Android (its question may still be open).");
+                    if (r == null) throw new Exception("No answer from Android yet: it may still be checking the app, or its question may still be open.");
                     if (AppUpdateResult.ASKS.equals(r[2])) {
                         asks.put(pkg);
                         progress.tell(pkg, "asks", 0, 0, null);
@@ -432,20 +443,62 @@ final class AppUpdates {
         return out;
     }
 
-    // ---------- the answer for an install by itself, after the job moved on (AppUpdateResult) ----------
-    static synchronized void markPending(Context ctx, String pkg) {
+    // ---------- installs Android is still checking, after the look or the page moved on (AppUpdateResult) ----------
+    // Each kept as "<package> <session> <the build> <when>" until its answer comes. A look leaves such an app alone:
+    // on a phone where Play Protect takes long (up to 50 minutes an app on the Wing, 2026-12-23), each look downloaded it
+    // again and left one more behind it, and the build before, still being checked, came in last, over the newest.
+    static synchronized void markPending(Context ctx, String pkg, int session, String commit) {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         java.util.Set<String> s = new java.util.HashSet<>(p.getStringSet("pending", new java.util.HashSet<>()));
-        s.add(pkg);
+        s.add(pkg + " " + session + " " + commit + " " + System.currentTimeMillis());
         p.edit().putStringSet("pending", s).commit();
     }
 
-    static synchronized boolean unmarkPending(Context ctx, String pkg) {
+    // -> its package, or null when it isn't one of those
+    static synchronized String unmarkPending(Context ctx, int session) {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         java.util.Set<String> s = new java.util.HashSet<>(p.getStringSet("pending", new java.util.HashSet<>()));
-        boolean was = s.remove(pkg);
-        p.edit().putStringSet("pending", s).commit();
-        return was;
+        String pkg = null;
+        for (String one : new ArrayList<>(s)) {
+            String[] f = one.split(" ");
+            if (f.length != 4 || !f[1].equals(String.valueOf(session))) continue;
+            pkg = f[0];
+            s.remove(one);
+        }
+        if (pkg != null) p.edit().putStringSet("pending", s).commit();
+        return pkg;
+    }
+
+    // The apps whose install of this build Android is still checking. One of an older build is taken back (if Android
+    // still lets go of it), one that's over or hasn't been answered in CHECK_MS forgotten.
+    static synchronized java.util.Set<String> beingChecked(Context ctx, String commit) {
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        PackageInstaller installer = ctx.getPackageManager().getPackageInstaller();
+        java.util.Set<String> had = p.getStringSet("pending", new java.util.HashSet<>());
+        java.util.Set<String> still = new java.util.HashSet<>();
+        java.util.Set<String> pkgs = new java.util.HashSet<>();
+        List<Integer> back = new ArrayList<>();
+        for (String one : had) {
+            String[] f = one.split(" ");
+            if (f.length != 4) continue; // (from before they were kept so)
+            int session = Integer.parseInt(f[1]);
+            if (installer.getSessionInfo(session) == null) continue;
+            if (f[2].equals(commit) && System.currentTimeMillis() - Long.parseLong(f[3]) < CHECK_MS) {
+                still.add(one);
+                pkgs.add(f[0]);
+            } else {
+                back.add(session);
+            }
+        }
+        if (!still.equals(had)) p.edit().putStringSet("pending", still).commit();
+        for (int session : back) {
+            try {
+                installer.abandonSession(session);
+            } catch (RuntimeException e) {
+                // (over just now, or too far along)
+            }
+        }
+        return pkgs;
     }
 
     // Android's answer for one a look left installing: added to what the look said (kept until
@@ -453,8 +506,9 @@ final class AppUpdates {
     private static boolean looking;
     private static final StringBuilder ARRIVED = new StringBuilder();
 
-    static void resultLater(Context ctx, String pkg, boolean ok, String error) {
-        if (pkg == null || !unmarkPending(ctx, pkg)) return;
+    static void resultLater(Context ctx, int session, boolean ok, String error) {
+        String pkg = unmarkPending(ctx, session);
+        if (pkg == null) return;
         String when = DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date());
         String piece = " " + nameOf(pkg) + (ok ? " updated (" + when + ")." : " not installed (" + when + "): " + error);
         synchronized (AppUpdates.class) {
@@ -476,11 +530,17 @@ final class AppUpdates {
             JSONObject assets = latest.getJSONObject("apps");
             List<String> silent = new ArrayList<>();
             List<String> asking = new ArrayList<>();
+            java.util.Set<String> checked = beingChecked(ctx, commit);
+            List<String> checking = new ArrayList<>();
             JSONArray apps = apps(ctx);
             for (int i = 0; i < apps.length(); i++) {
                 JSONObject a = apps.getJSONObject(i);
                 String pkg = a.getString("pkg");
                 if (!a.optBoolean("installed") || upToDate(a, latest) || !assets.has(pkg)) continue;
+                if (checked.contains(pkg)) {
+                    checking.add(a.getString("name"));
+                    continue;
+                }
                 // (by itself only where Android lets it: an app Cluster installed, from Android 12;
                 // Cluster itself not while it's open, as that would close it under your finger)
                 if (Build.VERSION.SDK_INT >= 31 && a.optBoolean("ours")) {
@@ -489,8 +549,10 @@ final class AppUpdates {
                     asking.add(a.getString("name"));
                 }
             }
+            String waits = checking.isEmpty() ? "" : "Android is still checking " + String.join(", ", checking) + " (build " + commit.substring(0, 7) + ") before "
+                    + (checking.size() == 1 ? "it goes" : "they go") + " in.";
             if (silent.isEmpty() && asking.isEmpty()) {
-                said(ctx, "Up to date (build " + commit.substring(0, 7) + ").");
+                said(ctx, waits.isEmpty() ? "Up to date (build " + commit.substring(0, 7) + ")." : waits);
                 return;
             }
             String busy = recording(ctx);
@@ -531,6 +593,7 @@ final class AppUpdates {
                 for (int i = 0; i < failed.length(); i++) {
                     s.append(nameOf(failed.getJSONObject(i).getString("pkg"))).append(": ").append(failed.getJSONObject(i).getString("error")).append(" ");
                 }
+                if (!waits.isEmpty()) s.append(waits).append(" ");
                 if (!installing.isEmpty()) s.append("Installing ").append(String.join(", ", installing)).append(" (build ").append(commit, 0, 7).append("; Android checks each first):");
                 synchronized (AppUpdates.class) {
                     s.append(ARRIVED);
