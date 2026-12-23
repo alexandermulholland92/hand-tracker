@@ -217,7 +217,10 @@ final class AppUpdates {
     }
 
     // GitHub's newest build: what GitHub's API said for it, kept (through restarts) while the git server's tag
-    // says it's still the newest, or no newer one is out yet.
+    // says it's still the newest, or no newer one is out yet; and only for the apps it was looked through for:
+    // a Cluster that has just updated itself may know one more (the user, 2026-12-23: "The new cluster update
+    // shows the plant and fungus namer without an install button": the answer kept was the Cluster before's,
+    // which didn't know that app, so it had no file for it until the next build).
     static JSONObject latest(Context ctx) throws Exception {
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String tag = buildTag();
@@ -225,6 +228,7 @@ final class AppUpdates {
         try {
             String k = prefs.getString("latest", "");
             if (!k.isEmpty()) kept = new JSONObject(k);
+            if (kept != null && !known().equals(kept.optString("known"))) kept = null;
         } catch (Exception ignored) {
             // (none kept)
         }
@@ -232,6 +236,13 @@ final class AppUpdates {
         JSONObject out = latest();
         prefs.edit().putString("latest", out.toString()).apply();
         return out;
+    }
+
+    // (the apps this Cluster looks for, and their files' names)
+    private static String known() {
+        StringBuilder s = new StringBuilder();
+        for (String[] a : APPS) s.append(String.join(" ", a)).append(';');
+        return s.toString();
     }
 
     static JSONObject latest() throws Exception {
@@ -272,6 +283,7 @@ final class AppUpdates {
         out.put("commit", commit);
         out.put("published", r.optString("published_at", ""));
         out.put("apps", apps);
+        out.put("known", known());
         return out;
     }
 

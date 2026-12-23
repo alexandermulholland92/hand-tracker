@@ -667,7 +667,8 @@ jobs:
             done
             # (kept by the build before this one too: still from the one it named)
             from=$(jq -r --arg what "$1" '((.body // "") | capture("The " + $what + " files are from an earlier build, (?<c>[0-9a-f]{40}) \\((?<d>[0-9-]{10})\\)") | .c + " (" + .d + ")") // (.targetCommitish + " (" + .publishedAt[0:10] + ")")' was.json)
-            if [ "$3" = cancelled ]; then why="GitHub had no Mac free to build them this time"; else why="building them didn't work this time"; fi
+            # (a job that never got a Mac: "abandoned" here, "cancelled" on the run's page)
+            case "$3" in abandoned | cancelled) why="GitHub had no Mac free to build them this time" ;; *) why="building them didn't work this time" ;; esac
             echo " The $1 files are from an earlier build, $from: $why." | tee -a kept.txt
           }
           keep Mac .dmg "$MAC"
