@@ -1562,7 +1562,13 @@
       return [];
     }
   }
-  const fileOf = async (name) => (await takeList((t) => t.files.some((f) => f.name === name))).flatMap((t) => t.files).find((f) => f.name === name);
+  // A take's file by its name. A clip whose labelled copy has just taken its place (electron/label-layers.js),
+  // before its alert says so: that copy, as Home Assistant's links find it (electron/remote-record.js).
+  const fileOf = async (name) => {
+    const names = [name, name.replace(/\.mp4$/i, " (labels).mp4")];
+    const files = (await takeList((t) => t.files.some((f) => names.includes(f.name)))).flatMap((t) => t.files);
+    return files.find((f) => f.name === names[0]) || files.find((f) => f.name === names[1]);
+  };
   // A take's file, a slice at a time -> a Blob (null if the player was closed meanwhile).
   async function fetchFile(p, name, size, type, progress) {
     const parts = [];
@@ -1588,7 +1594,10 @@
       v.play().catch(() => {}); // (if it may not start by itself: its ▶)
     };
     if (played && played.name === name) return show(played.url);
-    if (!size) size = ((await fileOf(name)) || {}).size || 0;
+    if (!size) {
+      const f = await fileOf(name);
+      if (f) ({ name, size } = f);
+    }
     if (p.stop) return;
     if (!size) {
       note.textContent = `That video isn't on ${hostName()} any more.`;

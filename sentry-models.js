@@ -1,15 +1,15 @@
 /**
  * sentry-models.js — Sentry mode's two models for finding animals, downloaded the first time
- * they're wanted from this project's sentry-models-4 release, each checked against its size and
+ * they're wanted from this project's sentry-models releases, each checked against its size and
  * SHA-256, then kept: by the Windows, Mac and Linux app itself (electron/sentry-models.js, in
  * its data folder), on a phone by the app's own web request (mobile.fetchBytes: a page can't
- * fetch GitHub's release files) in the app's storage (IndexedDB). Trained for this app (run 10,
- * 2026-11-21): see THIRD_PARTY_NOTICES.md.
+ * fetch GitHub's release files) in the app's storage (IndexedDB). Trained for this app: see
+ * THIRD_PARTY_NOTICES.md.
  *   finder: the object finder (object-finder.js) for cameras that don't find objects themselves:
- *     YOLOv8 nano trained further on animals (animals10, the OAK cameras' model too), its kinds in
- *     models/kinds.js.
+ *     YOLOv8 nano trained further on animals (animals10-11, the OAK cameras' model too: run 10's weights and
+ *     run 11's, half each, 2026-12-22), its kinds in models/kinds.js.
  *   second: the second look (second-look.js): a model of another kind (SSDLite, MobileNetV3) that
- *     finds people and animals in a black-and-white close-up (nightlook8).
+ *     finds people and animals in a black-and-white close-up (nightlook8, run 10's, 2026-11-21).
  * And the plant namer's (a beta, plant-namer.js), the same way, from the plant-models-3 release, or on the
  * website from its own copy beside the page (site):
  *   plants: the model (plants3, YOLO11s-cls), plantNames: its names (JSON).
@@ -20,10 +20,10 @@
  */
 
 (function (global) {
-  const BASE = "https://github.com/alexandermulholland92/hand-tracker/releases/download/sentry-models-4/";
+  const RELEASES = "https://github.com/alexandermulholland92/hand-tracker/releases/download/";
   const MODELS = {
-    finder: { name: "animals10.onnx", url: BASE + "animals10.onnx", size: 12932491, sha256: "9a7dcbfbf85c22166a6cac45a578ee261584b4c224f44df10d6f5b36f4f3cc0c" },
-    second: { name: "nightlook8.onnx", url: BASE + "nightlook8.onnx", size: 8982877, sha256: "684c1fd20f33c5e542c85e93130b956f4e2d9a0d893d3130fc00218365b3e566" },
+    finder: { name: "animals10-11.onnx", url: RELEASES + "sentry-models-5/animals10-11.onnx", size: 13338269, sha256: "5e39f3eaab681d9633464f741b60a2c59bb91ba105d2802bf6f1d84d3682f136" },
+    second: { name: "nightlook8.onnx", url: RELEASES + "sentry-models-4/nightlook8.onnx", size: 8982877, sha256: "684c1fd20f33c5e542c85e93130b956f4e2d9a0d893d3130fc00218365b3e566" },
   };
   // The plant namer's (a beta: plant-namer.js), from the plant-models-3 release: plant run 3 (YOLO11s-cls trained for
   // this app on iNaturalist's open photos of 10,250 western-US plants and fungi, taught by run 2's, 2026-12-13) and its names (each
@@ -35,7 +35,7 @@
   const PLANT_PARTS = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => "plants3.onnx.part" + i);
   MODELS.plants = { name: "plants3.onnx", url: PLANT_BASE + "plants3.onnx", size: 74477427, sha256: "e9d2f6802ad042927531ae8e34c6fa2de7338f52503eebe015e3b180a15fba2f", site: "plant-models/plants3.onnx", parts: PLANT_PARTS, partBytes: 8388608 };
   MODELS.plantNames = { name: "plants3-names.json", url: PLANT_BASE + "plants3-names.json", size: 757441, sha256: "cb03161c9ad8243801c2eeeaa05d506193f2ad71a28d8be70978bbe872d4eee3", site: "plant-models/plants3-names.json" };
-  const OLD = ["yolov8n_coco.onnx", "animals7.onnx", "nightlook5.onnx", "animals8.onnx", "nightlook6.onnx", "plants1.onnx", "plants1-names.json", "plants2.onnx", "plants2-names.json"]; // (sentry-models-1's second look, run 7's: sentry-models-2, run 8's: sentry-models-3, plant run 1's: plant-models-1, plant run 2's: plant-models-2)
+  const OLD = ["yolov8n_coco.onnx", "animals7.onnx", "nightlook5.onnx", "animals8.onnx", "nightlook6.onnx", "animals10.onnx", "plants1.onnx", "plants1-names.json", "plants2.onnx", "plants2-names.json"]; // (sentry-models-1's second look, run 7's: sentry-models-2, run 8's: sentry-models-3, run 10's object finder: sentry-models-4, plant run 1's: plant-models-1, plant run 2's: plant-models-2)
   const DB = "hand-tracker-models"; // (a phone's IndexedDB: each model, by its name)
 
   // The model whole: its size and SHA-256 as published.

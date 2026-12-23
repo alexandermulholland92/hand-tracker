@@ -45,17 +45,20 @@ SOFTWARE.
 
 The object finder an OAK camera runs with *Find objects* on: YOLOv8 nano by Ultralytics
 (`yolov8n.pt`, trained on COCO), trained further for this app on more pictures of animals
-(animals10: open collections of camera-trap and wildlife pictures, and the user's own), under the
+(animals10-11: two trainings' weights, half each; camera-trap collections shared on LILA BC,
+<https://lila.science>, Open Images' photos, under CC BY 2.0, iNaturalist photos shared by their
+photographers under CC0, CC BY or CC BY-NC, each listed with its photographer, licence and sighting in
+`animals10-11-credits.csv.gz` on the sentry-models-5 release, and the user's own), under the
 GNU Affero General Public License v3.0 (<https://github.com/ultralytics/ultralytics/blob/main/LICENSE>).
 Hand Tracker's `scripts/yolo-blob.py` makes it into the camera's model (its last layer as
 Luxonis's luxonis/tools make it for depthai, Apache License 2.0), compiled with Luxonis's
 blobconverter. It isn't part of the app: the desktop app downloads it from this project's
-oak-models-5 release, checked against its checksum, the first time *Find objects* is turned on.
+oak-models-6 release, checked against its checksum, the first time *Find objects* is turned on.
 
 The app's own object finder (Sentry mode's animals on cameras that don't find objects themselves)
-runs the same model, as Ultralytics' own exporter makes it for ONNX (`animals10.onnx`, its kinds in
+runs the same model, as Ultralytics' own exporter makes it for ONNX (`animals10-11.onnx`, its kinds in
 `models/kinds.js`), under the same licence. It isn't part of the apps either: they download it
-from this project's sentry-models-4 release, checked against its checksum, the first time it's
+from this project's sentry-models-5 release, checked against its checksum, the first time it's
 wanted. ONNX Runtime Web runs it (below).
 
 ## SSDLite with MobileNetV3 (Sentry mode's second look)
