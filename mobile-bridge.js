@@ -929,9 +929,9 @@ var p=(${make.toString()})({dragScrolls:true});p.where=function(sel){var e=docum
   // second look's model, say (second-look.js).
   async function fetchBytes(url) {
     const http = plugin("CapacitorHttp");
-    if (!http) throw new Error("this app can't download it");
+    if (!http) throw Object.assign(new Error("this app can't download it"), { final: true });
     const res = await http.request({ url, method: "GET", responseType: "arraybuffer", connectTimeout: 30000, readTimeout: 120000 });
-    if (!(res.status >= 200 && res.status < 300)) throw new Error(`its download failed (${res.status})`);
+    if (!(res.status >= 200 && res.status < 300)) throw Object.assign(new Error(`its download failed (${res.status})`), { status: res.status }); // (its status: sentry-models.js's patiently)
     return fromBase64(typeof res.data === "string" ? res.data : "");
   }
 

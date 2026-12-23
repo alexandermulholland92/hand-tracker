@@ -1261,7 +1261,8 @@ async function checkSentrySecondLook() {
 
 // Sentry's models (electron/sentry-models.js, sentry-models.js), with a stand-in download: one
 // that isn't whole (short, or changed) is refused and not kept; a whole one is kept and used again
-// without downloading; a kept copy that's spoilt is downloaded again; a failed download says so.
+// without downloading; a kept copy that's spoilt is downloaded again; a failed download says so; one that fails
+// for want of a connection is tried again by itself until there is one, or for as long as its patience lasts.
 // Then the real ones in the app (the release's own, downloaded once into the checks' cache, then
 // served from here as HAND_TRACKER_SENTRY_MODELS_URL): the object finder and the second look made
 // ready on the page, kept in the app's data folder (the second look's model before them deleted),
@@ -1270,7 +1271,7 @@ async function checkSentryModels(js) {
   const crypto = require("crypto");
   const http = require("http");
   const { sentryModel } = require("../electron/sentry-models.js");
-  const { MODELS, OLD } = require("../sentry-models.js");
+  const { MODELS, OLD, PATIENCE } = require("../sentry-models.js");
   const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-check-models-"));
   const good = Buffer.from("a stand-in model");
@@ -1302,7 +1303,23 @@ async function checkSentryModels(js) {
     out.again = (await tryWith(fake)) === "kept" && fetched === n;
     fs.writeFileSync(path.join(dir, "models", expect.name), "spoilt");
     out.spoilt = (await tryWith(fake)) === "kept" && fetched === n + 1;
-    out.failed = await tryWith(async () => ({ ok: false, status: 404 }), { ...expect, name: "other.onnx" });
+    let asked = 0;
+    out.failed = await tryWith(async () => (asked++, { ok: false, status: 404 }), { ...expect, name: "other.onnx" });
+    out.noOnce = asked === 1; // (the server's own no: not asked again)
+    const patience = { ...PATIENCE };
+    out.patience = patience.ms;
+    Object.assign(PATIENCE, { ms: 400, step: 20 });
+    const noNet = (times) => async () => {
+      if (asked++ < times) throw new Error("net::ERR_NAME_NOT_RESOLVED");
+      return fake();
+    };
+    asked = 0;
+    out.gap = (await tryWith(noNet(3), { ...expect, name: "gap.onnx" })) === "kept" && asked === 4;
+    asked = 0;
+    const t0 = Date.now();
+    out.noNet = await tryWith(noNet(Infinity), { ...expect, name: "never.onnx" });
+    out.gaveUp = asked > 3 && Date.now() - t0 >= 400 && Date.now() - t0 < 5000;
+    Object.assign(PATIENCE, patience);
     out.which = await sentryModel(dir, fake, "other").catch((err) => err.message);
     // The real ones.
     const cache = path.join(os.tmpdir(), "hand-tracker-check-cache");
@@ -1359,8 +1376,8 @@ async function checkSentryModels(js) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
   const p = out.page || {};
-  check("Sentry's models: a download that isn't whole (short, or changed) is refused and not kept; a whole one is kept and used again without downloading; a kept copy that's spoilt is downloaded again; a failed download says so; the real ones (13 MB and 9 MB, checked) are made ready on the page and kept in the app's data folder, the second look's model before them deleted; the object finder looks at a picture, the second look close up around a box in it",
-    !out.error && /didn't download whole/.test(out.short) && /didn't download whole/.test(out.changed) && out.notKept && out.first === "kept" && out.again && out.spoilt && /download failed \(404\)/.test(out.failed) && /no such model/.test(out.which) &&
+  check("Sentry's models: a download that isn't whole (short, or changed) is refused and not kept; a whole one is kept and used again without downloading; a kept copy that's spoilt is downloaded again; a failed download says so; one without a connection is tried again by itself for up to a minute; the real ones (13 MB and 9 MB, checked) are made ready on the page and kept in the app's data folder, the second look's model before them deleted; the object finder looks at a picture, the second look close up around a box in it",
+    !out.error && /didn't download whole/.test(out.short) && /didn't download whole/.test(out.changed) && out.notKept && out.first === "kept" && out.again && out.spoilt && /download failed \(404\)/.test(out.failed) && out.noOnce && out.patience === 60000 && out.gap && /NAME_NOT_RESOLVED/.test(out.noNet) && out.gaveUp && /no such model/.test(out.which) &&
       !out.download && p.second === "ready" && p.finder === "ready" && p.found && p.close && p.inside && out.keptByApp && out.oldGone,
     JSON.stringify(out));
 }

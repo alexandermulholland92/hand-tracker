@@ -9,7 +9,8 @@
  *   const v = PlantNamerUI.open(host, {      // over host (positioned: its picture is in it)
  *     target: () => element | { left, top, width, height },  // the picture as shown (a canvas, video or img
  *                                            //   drawn "contain" is measured inside its box; a rect is the picture's)
- *     name: async (spot) => result,          // spot: [x, y] (0-1 of the picture as shown) or null (the middle)
+ *     name: async (spot, tap) => result,     // spot: [x, y] (0-1 of the picture as shown) or null (the middle);
+ *                                            //   tap: asked for by hand, not by its own next look
  *     live: true,                            // the middle named again every second or so until a spot is tapped
  *     buttons: [{ label, title, onClick }],  // more buttons in its bar (a phone's Back camera)
  *     onClose })
@@ -108,14 +109,14 @@
       square.style.width = `${(x1 - x0) * t.width}px`;
       square.style.height = `${(y1 - y0) * t.height}px`;
     }
-    async function nameNow(spot) {
+    async function nameNow(spot, tap = true) {
       if (closed || busy) return;
       busy = true;
       const mine = ++asked;
       el.classList.add("pn-busy");
       let r;
       try {
-        r = await opts.name(spot || null);
+        r = await opts.name(spot || null, tap);
       } catch (err) {
         r = { error: String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, "") };
       }
@@ -133,7 +134,7 @@
         if (!el.isConnected) return close(); // (its picture went away: a camera closed)
         if (closed || !live) return;
         if (doc.hidden) return schedule(LIVE_MS);
-        nameNow(null);
+        nameNow(null, false);
       }, ms);
     }
     el.addEventListener("click", (e) => {

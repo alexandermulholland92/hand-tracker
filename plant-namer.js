@@ -20,9 +20,10 @@
  *
  *   PlantNamer.prepare(now)             // downloaded (once) and loaded, if it isn't; tried again a minute after it fails
  *   PlantNamer.state()                  // { state: "off" | "loading" | "ready" | "failed", error }
- *   await PlantNamer.name(image, { spot, side, mirrored })   // -> a result (plant-namer-ui.js says its shape);
+ *   await PlantNamer.name(image, { spot, side, mirrored, tap })   // -> a result (plant-namer-ui.js says its shape);
  *     image: a video, canvas, img or ImageBitmap; spot: [x, y] 0-1 of the picture as shown (null: the
- *     middle); side: the square's side as a share of its shorter side; mirrored: it's shown mirrored
+ *     middle); side: the square's side as a share of its shorter side; mirrored: it's shown mirrored; tap: asked for
+ *     by hand (after a failure it's tried again at once, not a minute later)
  *   PlantNamer.enabled() / PlantNamer.onEnabled(cb)          // the switch (initPage keeps it)
  *   PlantNamer.initPage({ toggle, card, wrap, stage, frame, mirrored, prefs, setPref, phone, cameras })
  *     the main page's: the switch, its card (Name it over the picture; Open Photo…) and, on a phone,
@@ -136,12 +137,13 @@
     return { answer, guesses, fungus: (group || kind(top))[3] === 1, region: sq.shown, model: names.model };
   }
 
-  async function name(image, { spot = null, side = spot ? SPOT_SIDE : 1, mirrored = false } = {}) {
+  async function name(image, { spot = null, side = spot ? SPOT_SIDE : 1, mirrored = false, tap = false } = {}) {
     if (state !== "ready") {
-      // (a failure is said for a minute, then it's tried again)
-      if (state === "failed" && Date.now() - failedAt < RETRY_MS) throw new Error(`The plant namer couldn't get ready: ${error}`);
+      // (a failure is said for a minute, then it's tried again; at once when it's asked for by hand)
+      if (state === "failed" && !tap && Date.now() - failedAt < RETRY_MS) throw new Error(`The plant namer couldn't get ready: ${error}`);
       prepare(true);
-      return { busy: "Getting the plant namer ready: its model (30 MB) is downloaded once, then it's named here…" };
+      const mb = Math.round(((global.SentryModels && SentryModels.MODELS.plants.size) || 0) / 1e6);
+      return { busy: `Getting the plant namer ready: its model (${mb} MB) is downloaded once, then it's named here…` };
     }
     if (!image) return { error: "There's no picture to name." };
     const w = image.videoWidth || image.naturalWidth || image.width || 0, h = image.videoHeight || image.naturalHeight || image.height || 0;
@@ -211,7 +213,7 @@
       if (phone) document.documentElement.classList.add("plant-full");
       view = PlantNamerUI.open(wrap, {
         target: () => stage,
-        name: (spot) => name(frame(), { spot, mirrored: mirrored() }),
+        name: (spot, tap) => name(frame(), { spot, mirrored: mirrored(), tap }),
         live: true,
         buttons: phone && cameras ? [{ label: "Back camera", title: "Name things with the phone's back camera (the camera you had comes back when this closes)", onClick: (b) => backCamera(b).catch((err) => (note.textContent = errText(err))) }] : [],
         onClose: () => {
@@ -243,7 +245,7 @@
         photoBox.hidden = false;
         photoView = PlantNamerUI.open(photoBox, {
           target: () => photoImg,
-          name: (spot) => name(photoImg, { spot }),
+          name: (spot, tap) => name(photoImg, { spot, tap }),
           onClose: () => {
             photoBox.hidden = true;
             photoView = null;

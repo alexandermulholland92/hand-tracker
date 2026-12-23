@@ -17,6 +17,7 @@
  *   await SentryModels.bytes("finder" | "second" | "plants" | "plantNames")   // its bytes (a Uint8Array), downloaded once
  *   SentryModels.MODELS                             // { finder, second, plants, plantNames: { name, url, size, sha256 } }
  *   SentryModels.OLD                                // the ones before, deleted where they're kept
+ *   await SentryModels.patiently(get)               // get() again by itself over a gap in the connection (PATIENCE)
  */
 
 (function (global) {
@@ -37,6 +38,25 @@
   MODELS.plantNames = { name: "plants4-names.json", url: PLANT_BASE + "plants4-names.json", size: 1793135, sha256: "6fe0f84722d0a1988159cc966f989e69750c40af2be7d28b969da815797193cc", site: "plant-models/plants4-names.json" };
   const OLD = ["yolov8n_coco.onnx", "animals7.onnx", "nightlook5.onnx", "animals8.onnx", "nightlook6.onnx", "animals10.onnx", "plants1.onnx", "plants1-names.json", "plants2.onnx", "plants2-names.json", "plants3.onnx", "plants3-names.json"]; // (sentry-models-1's second look, run 7's: sentry-models-2, run 8's: sentry-models-3, run 10's object finder: sentry-models-4, plant run 1's: plant-models-1, plant run 2's: plant-models-2, plant run 3's: plant-models-3)
   const DB = "hand-tracker-models"; // (a phone's IndexedDB: each model, by its name)
+
+  // A download over a gap in the connection: tried again by itself every few seconds, for up to a minute after it
+  // first failed, unless it's for good (final, or the server's own no: its status). A phone that changes its Wi-Fi
+  // can't look up an address for some seconds: the user's gave up at the first try as it joined pi's own network
+  // ("Unable to resolve host "github.com"", 2026-12-23).
+  const PATIENCE = { ms: 60000, step: 1000 };
+  const forGood = (err) => !!err && (err.final === true || (err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429));
+  async function patiently(get) {
+    let since = 0;
+    for (let n = 1; ; n++) {
+      try {
+        return await get();
+      } catch (err) {
+        since = since || Date.now();
+        if (forGood(err) || Date.now() - since >= PATIENCE.ms) throw err;
+        await new Promise((r) => setTimeout(r, Math.min(n, 5) * PATIENCE.step));
+      }
+    }
+  }
 
   // The model whole: its size and SHA-256 as published.
   async function whole(bytes, model) {
@@ -86,12 +106,13 @@
   let tidied = false;
   const tidy = () => (tidied ? Promise.resolve() : stored((s) => OLD.forEach((n) => s.delete(n)), "readwrite").then(() => (tidied = true)));
 
-  // A model in pieces (its parts, beside where it is), each got by get(address), joined.
+  // A model in pieces (its parts, beside where it is), each got by get(address), joined. (A piece that fails is got
+  // again: the ones before it are kept.)
   async function joined(model, base, get) {
     const out = new Uint8Array(model.size);
     let n = 0;
     for (const part of model.parts) {
-      const b = await get(new URL(part, base).href);
+      const b = await patiently(() => get(new URL(part, base).href));
       if (n + b.length > out.length) throw new Error("its model didn't download whole (its parts are too long)");
       out.set(b, n);
       n += b.length;
@@ -104,10 +125,10 @@
     const at = new URL(model.site, global.location.href);
     const get = async (url) => {
       const res = await fetch(url);
-      if (!res.ok) throw new Error(`its download failed (${res.status})`);
+      if (!res.ok) throw Object.assign(new Error(`its download failed (${res.status})`), { status: res.status });
       return new Uint8Array(await res.arrayBuffer());
     };
-    return model.parts ? joined(model, at, get) : get(at.href);
+    return model.parts ? joined(model, at, get) : patiently(() => get(at.href));
   }
 
   const fetching = {}; // (one download of each at a time)
@@ -122,7 +143,7 @@
         tidy().catch(() => {});
         const here = await kept(model.name).catch(() => null);
         if (await whole(here, model)) return here;
-        const got = !app ? await fromSite(model) : model.parts ? await joined(model, model.url, (u) => mobile.fetchBytes(u)) : await mobile.fetchBytes(model.url);
+        const got = !app ? await fromSite(model) : model.parts ? await joined(model, model.url, (u) => mobile.fetchBytes(u)) : await patiently(() => mobile.fetchBytes(model.url));
         if (!(await whole(got, model))) throw new Error("its model didn't download whole (it didn't match its checksum)");
         await keep(model.name, got).catch(() => {}); // (used this time either way)
         return got;
@@ -131,7 +152,7 @@
     return fetching[which];
   }
 
-  const api = { bytes, MODELS, OLD };
+  const api = { bytes, MODELS, OLD, patiently, PATIENCE };
   if (typeof module === "object" && module.exports) module.exports = api;
   global.SentryModels = api;
 })(typeof window !== "undefined" ? window : globalThis);

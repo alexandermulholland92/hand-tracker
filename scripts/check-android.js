@@ -1031,7 +1031,10 @@ async function checkPlantNamerPhone(js) {
       const step = (s) => (window.__plantStep = s, console.log("PLANT-STEP " + s));
       step("start");
       const appFetch = mobile.fetchBytes;
+      let gap = 0, tries = 0; // (its lookups failing, as a phone's do while it changes its Wi-Fi)
       mobile.fetchBytes = async (url) => {
+        tries++;
+        if (gap-- > 0) throw new Error('Unable to resolve host "github.com": No address associated with hostname');
         step("fetch " + url.split("/").pop());
         const b = await appFetch(url);
         step("fetched " + b.length);
@@ -1052,6 +1055,22 @@ async function checkPlantNamerPhone(js) {
       const out = { offAtFirst: !PlantNamer.enabled() && $("plantCard").hidden };
       $("plantNamerToggle").click();
       out.on = PlantNamer.enabled() && !$("plantCard").hidden;
+      // (the user, 2026-12-23: Name it, just as the phone changed its Wi-Fi, said this error and stayed at it until
+      // Name the middle was tapped a minute later: a tap tries again at once, and it goes on by itself over the gap)
+      step("gap");
+      const patience = SentryModels.PATIENCE.ms;
+      SentryModels.PATIENCE.ms = 0;
+      gap = 1;
+      $("plantNameIt").click();
+      const result = () => ((document.querySelector("#wrap .pn-result") || {}).textContent || "").trim();
+      out.gapSaid = await until(() => /couldn't get ready/.test(result()) && result(), 9000);
+      out.gapHeld = tries === 1;
+      SentryModels.PATIENCE.ms = patience;
+      gap = 2;
+      document.querySelector("#wrap .pn-middle").click();
+      out.tapSaid = await until(() => /Getting the plant namer ready/.test(result()) && result(), 2000);
+      out.overGap = !!(await until(() => PlantNamer.state().state === "ready", 120000)) && tries >= 4;
+      document.querySelector("#wrap .pn-close").click();
       step("prepare");
       await PlantNamer.prepare(true);
       await until(() => PlantNamer.state().state !== "loading", 90000);
@@ -1084,8 +1103,8 @@ async function checkPlantNamerPhone(js) {
     out.step = await limit(js("window.__plantStep"), 5000, "the phone's page").catch(() => "(no answer)");
   }
   const a = out.answer || {};
-  check("The plant namer (a beta) on a phone: off at first; its model (in its parts) and names downloaded by the app's own request and kept; run from the APK's bundle, it names a photo it never trained on (Pacific poison oak); Name it fills the screen with Back camera in its bar, names the picture and closes back to the page",
-    !out.error && out.offAtFirst && out.on && out.state && out.state.state === "ready" && [MODELS.plantNames.name, ...MODELS.plants.parts].every((n) => (out.asked || []).includes(n)) &&
+  check("The plant namer (a beta) on a phone: off at first; a tap tries again at once after its lookups failed, and it goes on by itself once they work; its model (in its parts) and names downloaded by the app's own request and kept; run from the APK's bundle, it names a photo it never trained on (Pacific poison oak); Name it fills the screen with Back camera in its bar, names the picture and closes back to the page",
+    !out.error && out.offAtFirst && out.on && /couldn't get ready: Unable to resolve host/.test(out.gapSaid || "") && out.gapHeld && /its model \(55 MB\)/.test(out.tapSaid || "") && out.overGap && out.state && out.state.state === "ready" && [MODELS.plantNames.name, ...MODELS.plants.parts].every((n) => (out.asked || []).includes(n)) &&
       a.level === "species" && a.name === "Toxicodendron diversilobum" && out.full && out.fullScreen && (out.buttons || []).some((b) => /(Back|Front) camera/.test(b)) &&
       /%|Not sure/.test(out.said || "") && out.closed && out.off,
     JSON.stringify(out));

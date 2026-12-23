@@ -1920,7 +1920,7 @@
     if (t.plantView && t.plantView.isOpen()) return t.plantView.close();
     t.plantView = PlantNamerUI.open(t.el.querySelector(".multi-cam-pic"), {
       target: () => tilePicture(t),
-      name: (spot) => PlantNamer.name(tileFrame(t), { spot, mirrored: !!t.view.mirror }),
+      name: (spot, tap) => PlantNamer.name(tileFrame(t), { spot, mirrored: !!t.view.mirror, tap }),
       live: true,
       onClose: () => (t.plantView = null),
     });
