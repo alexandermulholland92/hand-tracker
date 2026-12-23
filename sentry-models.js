@@ -10,9 +10,9 @@
  *     run 11's, half each, 2026-12-22), its kinds in models/kinds.js.
  *   second: the second look (second-look.js): a model of another kind (SSDLite, MobileNetV3) that
  *     finds people and animals in a black-and-white close-up (nightlook8, run 10's, 2026-11-21).
- * And the plant namer's (a beta, plant-namer.js), the same way, from the plant-models-3 release, or on the
+ * And the plant namer's (a beta, plant-namer.js), the same way, from the plant-models-4 release, or on the
  * website from its own copy beside the page (site):
- *   plants: the model (plants3, YOLO11s-cls), plantNames: its names (JSON).
+ *   plants: the model (plants4, YOLO11s-cls), plantNames: its names (JSON).
  *
  *   await SentryModels.bytes("finder" | "second" | "plants" | "plantNames")   // its bytes (a Uint8Array), downloaded once
  *   SentryModels.MODELS                             // { finder, second, plants, plantNames: { name, url, size, sha256 } }
@@ -25,17 +25,17 @@
     finder: { name: "animals10-11.onnx", url: RELEASES + "sentry-models-5/animals10-11.onnx", size: 13338269, sha256: "5e39f3eaab681d9633464f741b60a2c59bb91ba105d2802bf6f1d84d3682f136" },
     second: { name: "nightlook8.onnx", url: RELEASES + "sentry-models-4/nightlook8.onnx", size: 8982877, sha256: "684c1fd20f33c5e542c85e93130b956f4e2d9a0d893d3130fc00218365b3e566" },
   };
-  // The plant namer's (a beta: plant-namer.js), from the plant-models-3 release: plant run 3 (YOLO11s-cls trained for
-  // this app on iNaturalist's open photos of 10,250 western-US plants and fungi, taught by run 2's, 2026-12-13) and its names (each
+  // The plant namer's (a beta: plant-namer.js), from the plant-models-4 release: plant run 4 (YOLO11s-cls trained for
+  // this app on iNaturalist's open photos of 25,682 plants and fungi of North America, on from run 3's, 2026-12-23; its last layer in 8 bits) and its names (each
   // kind's, its genus's and family's, how much Bay Area sightings count, and when it answers with each).
-  const PLANT_BASE = "https://github.com/alexandermulholland92/hand-tracker/releases/download/plant-models-3/";
+  const PLANT_BASE = "https://github.com/alexandermulholland92/hand-tracker/releases/download/plant-models-4/";
   // site: the website's own copy, beside its page (scripts/build-web.js --website puts it there). parts: the big one in
   // pieces of partBytes, beside it on the release and the website, which a phone and the website download (a phone's
   // app hands a download to the page as text: 30 MB at once crashed the page; the whole is checked once joined).
-  const PLANT_PARTS = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => "plants3.onnx.part" + i);
-  MODELS.plants = { name: "plants3.onnx", url: PLANT_BASE + "plants3.onnx", size: 74477427, sha256: "e9d2f6802ad042927531ae8e34c6fa2de7338f52503eebe015e3b180a15fba2f", site: "plant-models/plants3.onnx", parts: PLANT_PARTS, partBytes: 8388608 };
-  MODELS.plantNames = { name: "plants3-names.json", url: PLANT_BASE + "plants3-names.json", size: 757441, sha256: "cb03161c9ad8243801c2eeeaa05d506193f2ad71a28d8be70978bbe872d4eee3", site: "plant-models/plants3-names.json" };
-  const OLD = ["yolov8n_coco.onnx", "animals7.onnx", "nightlook5.onnx", "animals8.onnx", "nightlook6.onnx", "animals10.onnx", "plants1.onnx", "plants1-names.json", "plants2.onnx", "plants2-names.json"]; // (sentry-models-1's second look, run 7's: sentry-models-2, run 8's: sentry-models-3, run 10's object finder: sentry-models-4, plant run 1's: plant-models-1, plant run 2's: plant-models-2)
+  const PLANT_PARTS = [1, 2, 3, 4, 5, 6, 7].map((i) => "plants4.onnx.part" + i);
+  MODELS.plants = { name: "plants4.onnx", url: PLANT_BASE + "plants4.onnx", size: 55312631, sha256: "46b522eb4a4af733da9e2929bd09b67ce640bc19b7357aeafdfa110cd087806a", site: "plant-models/plants4.onnx", parts: PLANT_PARTS, partBytes: 8388608 };
+  MODELS.plantNames = { name: "plants4-names.json", url: PLANT_BASE + "plants4-names.json", size: 1793135, sha256: "6fe0f84722d0a1988159cc966f989e69750c40af2be7d28b969da815797193cc", site: "plant-models/plants4-names.json" };
+  const OLD = ["yolov8n_coco.onnx", "animals7.onnx", "nightlook5.onnx", "animals8.onnx", "nightlook6.onnx", "animals10.onnx", "plants1.onnx", "plants1-names.json", "plants2.onnx", "plants2-names.json", "plants3.onnx", "plants3-names.json"]; // (sentry-models-1's second look, run 7's: sentry-models-2, run 8's: sentry-models-3, run 10's object finder: sentry-models-4, plant run 1's: plant-models-1, plant run 2's: plant-models-2, plant run 3's: plant-models-3)
   const DB = "hand-tracker-models"; // (a phone's IndexedDB: each model, by its name)
 
   // The model whole: its size and SHA-256 as published.
