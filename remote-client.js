@@ -2644,7 +2644,7 @@
       $("hotspotText").textContent = `Hotspot mode: ${h.ssid} stays on until you switch it back`;
       if (!btn.dataset.armed) btn.textContent = "Back to Wi-Fi";
     } else {
-      $("hotspotText").textContent = h.on ? `Its hotspot ${h.ssid} is on (no saved network in range)` : `Its hotspot ${h.ssid} comes on when it isn't on a network`;
+      $("hotspotText").textContent = h.on ? `Its hotspot ${h.ssid} is on (${h.beside ? "beside the network its USB Wi-Fi adapter is on" : "no saved network in range"})` : `Its hotspot ${h.ssid} comes on when it isn't on a network`;
       if (!btn.dataset.armed) btn.textContent = "Hotspot mode";
     }
     btn.dataset.on = h.forced ? "1" : "";

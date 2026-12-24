@@ -27,7 +27,8 @@ if [ "${1:-}" = "--remove" ]; then
   exit 0
 fi
 
-cat > "$CHECK" <<'EOF'
+# (Written beside the one in use, and put in its place only when it's whole.)
+cat > "$CHECK.new" <<'EOF'
 #!/bin/bash
 # hand-tracker-wifi-autoconnect (pi/wifi-autoconnect.sh): the Wi-Fi network last used set to join by itself again.
 say() { logger -t hand-tracker-wifi-autoconnect "$*"; }
@@ -45,8 +46,10 @@ if [ "$(nmcli -g connection.autoconnect connection show "$best")" != "yes" ]; th
   nmcli connection modify "$best" connection.autoconnect yes
   say "Auto-connect was off for $name, the network this Pi was last on: switched back on"
 fi
-# (its Wi-Fi not on a network now: that one joined, rather than waiting for NetworkManager's next look)
-if nmcli -t -f TYPE,STATE device 2>/dev/null | grep -q '^wifi:disconnected$'; then
+# (its Wi-Fi not on a network now: that one joined, rather than waiting for NetworkManager's next look; not one
+# that's on already, on another Wi-Fi: a travel router's adapter, taken off its network for a moment otherwise)
+if nmcli -t -f TYPE,STATE device 2>/dev/null | grep -q '^wifi:disconnected$' &&
+   ! nmcli -t -f UUID connection show --active 2>/dev/null | grep -qxF "$best"; then
   if timeout 60 nmcli connection up "$best" >/dev/null 2>&1; then
     say "Joined $name"
   else
@@ -54,7 +57,13 @@ if nmcli -t -f TYPE,STATE device 2>/dev/null | grep -q '^wifi:disconnected$'; th
   fi
 fi
 EOF
-chmod 755 "$CHECK"
+if ! bash -n "$CHECK.new"; then
+  rm -f "$CHECK.new"
+  echo "This copy of wifi-autoconnect.sh is damaged: nothing is changed." >&2
+  exit 1
+fi
+chmod 755 "$CHECK.new"
+mv -f "$CHECK.new" "$CHECK"
 
 cat > "$UNIT" <<EOF
 [Unit]

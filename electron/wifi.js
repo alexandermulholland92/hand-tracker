@@ -6,7 +6,7 @@
  *   const wifi = createWifi();   // null where there's no NetworkManager
  *   wifi.available()             // nmcli answered
  *   wifi.status()                // { connecting: ssid | null, last: { ssid, ok, message, at } | null,
- *                                //   hotspot: { available, on, forced, ssid, keeper } }
+ *                                //   hotspot: { available, on, forced, ssid, keeper, beside } }
  *   await wifi.list()            // { device, current: { ssid, signal } | null, networks: [{ ssid, signal, secure, saved }],
  *                                //   saved: [ssid], hotspot }
  *   wifi.connect(ssid, password) // -> { ok, message } now; joining goes on in the background
@@ -232,7 +232,8 @@ function createWifi() {
     hot = { available: !!ssid, on: active.includes(HOTSPOT), ssid };
     return hotspot();
   }
-  const hotspot = () => ({ ...hot, forced: forced(), keeper: keeper() });
+  // (beside: a travel router's, on beside the network its adapter is on)
+  const hotspot = () => ({ ...hot, forced: forced(), keeper: keeper(), beside: hot.on && fs.existsSync(UPLINK) });
   if (process.platform === "linux") {
     const t = setInterval(() => ok && lookAtHotspot().catch(() => {}), 15000);
     if (t.unref) t.unref();

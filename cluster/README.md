@@ -191,9 +191,8 @@ for that Pi.
     15 seconds), the network is joined again (then after 10 minutes, half an hour, and hourly while
     that lasts). On a travel router (a USB Wi-Fi adapter as the way out: see **Wi-Fi** below) it looks
     after the adapter instead: a stuck adapter, "connected" with nothing getting through (its router,
-    the rest of its network and the internet all silent) or with its driver's USB timeouts, is taken
-    off its USB port and put back after two looks (at most every five minutes), and the Pi isn't
-    restarted for it.
+    the rest of its network and the internet all silent), is taken off its USB port and put back after
+    two looks (at most every five minutes), and the Pi isn't restarted for it.
   - **Tailscale recovery** (`pi/tailscale-watchdog.sh`): Tailscale started again when it stays
     offline although the Pi has a network (over IPv4 or IPv6), but not while nothing gets through to
     the internet at all (restarting it can't help then).
@@ -219,8 +218,9 @@ for that Pi.
   - **microSD fallback** (`pi/sd-fallback.sh`): the boot files kept on a microSD card in the Pi, which
     the bootloader uses when it can't read the NVMe drive.
   - **On** puts the fix in, and puts it in again when a newer build changes its script. **Off**
-    takes it away. Neither happens while Hand Tracker records or saves a take. A fix that didn't go
-    in is tried again an hour later, or at once with **Try the fixes again**.
+    takes it away. Neither happens while Hand Tracker records or saves a take, or while another
+    update is going on (it waits for that). A fix that didn't go in is tried again an hour later, or
+    at once with **Try the fixes again**.
   - **Test the Wi-Fi recovery** (where it's on): the Wi-Fi driver reloaded once, 20 seconds later
     (the Pi is off the Wi-Fi for about half a minute), and how it went.
   - The scripts come with the service's own update (into its `fixes/` folder, checked against
@@ -497,15 +497,20 @@ for that Pi.
     adapter is on the house's network and the Pi's own Wi-Fi is its own network beside it all the
     time, sharing the house's; both are shown, with how many devices are on its own. The adapter keeps
     the house's network on 5 GHz where it sees it there (2.4 GHz is left to Bluetooth), even when it's
-    saved again from the desktop's Wi-Fi menu. Wi-Fi recovery, network tuning, Transmission's speed caps
+    saved again from the desktop's Wi-Fi menu. When the router doesn't answer on 5 GHz, gives no address
+    there, or its devices don't find each other there any more, the adapter is on its 2.4 GHz within
+    about 20 seconds (a minute and a half for an address, a few minutes for the last), and 5 GHz is
+    tried again half an hour later (then an hour, two, and every four); its own network stays on all
+    the while. This part comes with the hotspot's own script, not with the service's updates: on a Pi set
+    up before, `sudo bash pi/hotspot-setup.sh --update`. Wi-Fi recovery, network tuning, Transmission's speed caps
     (`pi/download-cap.sh`) and Health look after the adapter. Elsewhere the device's Wi-Fi is one or the other: on a network, or
     its own network when it's on none it knows.
   - **Who's on its own network** turns Transmission's turtle on, on the Pi that keeps Transmission's files:
     see **Its turtle** above.
 
 - **Hand Tracker's apps** (`modules/installs.py`): which of the project's apps are on the device (Hand
-  Tracker, Hand Mouse, Remote Recording, Recording Converter, 3D Models, Cluster and Cluster Call),
-  and which version. On a Pi, **Install** puts one in: the latest build's `.deb` for its processor,
+  Tracker, Hand Mouse, Remote Recording, Recording Converter, 3D Models, Plant & Fungus Namer, Cluster
+  and Cluster Call), and which version. On a Pi, **Install** puts one in: the latest build's `.deb` for its processor,
   checked against GitHub's size and SHA-256 and put in by the root helper, one at a time, waiting
   while Hand Tracker records. A Windows PC can't put them in for you (its apps are single files, run
   where they're saved), so it lists the ones not seen on it, to get from hand-tracker.com's Download

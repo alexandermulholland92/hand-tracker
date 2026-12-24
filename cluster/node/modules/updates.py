@@ -60,6 +60,7 @@ OS_EVERY = 6 * 3600
 RETRY_AFTER = 3600  # a failed update, tried again after this (or at once from its button)
 MISSING = "not in GitHub's latest build yet"
 NOT_THERE = "Up to date (GitHub's latest build hasn't got it yet)"
+BUSY = "Waiting: another update is going on"  # (the root helper does one at a time: asked again at the next look, not an hour later)
 SOAK_S = 0  # (the others follow this long after the first Pi's check passed: 30 minutes until the user, 2026-12-17, "Also drop the 30-min wait")
 TRIAL_STALE_S = 3600  # (a first Pi that hasn't finished its check in this time: another may go first)
 NO_IDLE_S = 2 * 3600  # (no idle Pi to go first: a Pi not recording goes ahead once the build is this old)
@@ -209,6 +210,13 @@ def clear_failure(node, part):
         mem.save()
 
 
+def wait_turn(part, asked):
+    """The root helper is at another update: this one asked for again at the next look (a button's request kept)."""
+    _state[part] = BUSY
+    if asked is not None:
+        _want.setdefault(part, asked)
+
+
 def rig(node):
     m = node.modules.get("rig")
     return m.mod if m else None
@@ -257,11 +265,15 @@ def update_hand_tracker(node, asked=None):
         _state["handTracker"] = "Waiting: recording"
         return
     before = r.before_update(node)
+    waited = _state["handTracker"] == BUSY  # (said once)
     _state["handTracker"] = "Updating to %s…" % short(rel.get("commit"))
-    node.event("updates", "Updating Hand Tracker to %s…" % short(rel.get("commit")))
+    if not waited:
+        node.event("updates", "Updating Hand Tracker to %s…" % short(rel.get("commit")))
     updating_flag(node, True)  # (no recording started meanwhile: until it's restarted)
     try:
         answer = node.root("install-hand-tracker", timeout=1800)
+        if answer.get("busy"):
+            return wait_turn("handTracker", asked)
         if not answer.get("ok"):
             note_failure(node, "handTracker", target, answer.get("error") or "it didn't install")
             node.event("updates", "Hand Tracker didn't update: %s" % answer.get("error"), bad=True)
@@ -312,6 +324,8 @@ def update_cluster(node, asked=None):
         return
     _state["cluster"] = "Updating to %s…" % short(target)
     answer = node.root("update-cluster", timeout=900)
+    if answer.get("busy"):
+        return wait_turn("cluster", asked)
     if not answer.get("ok") and answer.get("missing"):
         # (a copy put in before a build had it: kept until one does, asked again with the next build)
         note_failure(node, "cluster", target, MISSING)
@@ -323,7 +337,7 @@ def update_cluster(node, asked=None):
         _state["cluster"] = "Didn't update: %s" % answer.get("error")
         return
     clear_failure(node, "cluster")
-    if answer.get("unchanged") or answer.get("commit") == node.version:
+    if answer.get("commit") == node.version:   # (not "unchanged" alone: there already, but this one still an older one)
         _state["cluster"] = "Up to date"
         return
     node.event("updates", "Cluster service updated to %s; restarting it." % short(answer.get("commit")))
@@ -338,7 +352,8 @@ def check_os(node):
     mem = node.memory("updates")
     answer = node.root("os-check", timeout=900)
     o = mem.setdefault("os", {})
-    o["checkedAt"] = time.time()
+    if not answer.get("busy"):  # (another update going on: looked again soon)
+        o["checkedAt"] = time.time()
     if answer.get("ok"):
         o["upgradable"] = int(answer.get("upgradable") or 0)
         o["packages"] = (answer.get("packages") or [])[:30]
@@ -368,9 +383,13 @@ def update_os(node, asked=None):
     if recording(node) and not (asked or {}).get("force"):
         _state["os"] = "%d update%s waiting: recording" % (n, "" if n == 1 else "s")
         return
+    waited = _state["os"] == BUSY  # (said once)
     _state["os"] = "Putting in %d update%s…" % (n, "" if n == 1 else "s")
-    node.event("updates", "Putting in Raspberry Pi OS updates (%d)…" % n)
+    if not waited:
+        node.event("updates", "Putting in Raspberry Pi OS updates (%d)…" % n)
     answer = node.root("os-upgrade", timeout=3600)
+    if answer.get("busy"):
+        return wait_turn("os", asked)
     if not answer.get("ok"):
         note_failure(node, "os", "any", answer.get("error") or "they didn't go in")
         node.event("updates", "Raspberry Pi OS updates didn't go in: %s" % answer.get("error"), bad=True)
@@ -410,6 +429,8 @@ def verify(node):
         return False
     _doing["what"] = "verify"
     answer = node.root("verify-cluster", timeout=900)
+    if answer.get("busy"):
+        return False  # (at the next look)
     if not answer.get("ok") and not answer.get("missing"):
         mem["verified"] = dict(v, failedStart=key, failedAt=time.time(), error=answer.get("error"))
         mem.save()

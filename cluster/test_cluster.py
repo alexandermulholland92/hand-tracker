@@ -14,6 +14,8 @@ size and SHA-256, and its own files (with the Pi fixes from pi/) against GitHub'
 Linux and Macs: it switches folders with a symbolic link).
 """
 
+import atexit
+import concurrent.futures
 import hashlib
 import http.server
 import importlib.machinery
@@ -21,6 +23,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -112,7 +115,7 @@ class FakeHT(Quiet):
 
 
 # ----- a stand-in GitHub -----
-GH = {"tamper": False, "requests": [], "main": NEW, "tag": NEW}
+GH = {"tamper": False, "requests": [], "main": NEW, "tag": NEW, "wrong": []}  # (wrong: what its next answers are instead)
 
 
 def node_files():
@@ -158,6 +161,16 @@ class FakeGitHub(Quiet):
     def do_GET(self):
         GH["requests"].append(self.path)
         base = "http://127.0.0.1:%d" % self.server.server_address[1]
+        if GH["wrong"]:
+            how = GH["wrong"].pop(0)
+            if how == "halfway":
+                self.send_response(200)
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b"some of it")
+                self.close_connection = True
+                return
+            return self.reply(how, {"message": "Not now"})
         if self.path == "/repos/%s/releases/tags/latest-build" % REPO:
             if self.headers.get("If-None-Match") == '"v1"':
                 return self.reply(304, b"")
@@ -837,6 +850,38 @@ def main():
         refused = True
     check("The root helper's wifi-band takes one word, a band it knows (a or bg), and refuses another",
           helper.JOBS["wifi-band"][1] == 1 and refused, helper.JOBS.get("wifi-band"))
+    asked, real, helper.run = [], helper.run, lambda cmd, timeout, *a, **k: asked.append(cmd) or steps.pop(0)
+    said = []
+    for last in (0, 4):  # (put back on its old band, or not there either)
+        steps = [(0, "a\n36\n", ""), (0, "", ""), (0, "Hand Tracker hotspot\n", ""), (4, "", "Error: it timed out"), (0, "", ""), (last, "", "Error: it timed out")]
+        try:
+            helper.wifi_band("bg")
+        except helper.Failed as e:
+            said.append(str(e))
+    helper.run = real
+    check("...one that doesn't start on its new band: back on the old one, or said that it isn't on there either",
+          said == ["it didn't start on 2.4 GHz (Error: it timed out): back on 5 GHz",
+                   "it didn't start on 2.4 GHz (Error: it timed out): nor on 5 GHz again just now (its keeper goes on trying)"], said)
+    helper.AGAIN = (0.01, 0.01)
+    tried = []
+    for wrong in ([], [503, "halfway"], [429, 502], [404], [503, 503, 503, 503], ["halfway"] * 4):
+        GH["wrong"], n = list(wrong), len(GH["requests"])
+        try:
+            got = json.loads(helper.fetch(gh + "/repos/%s/compare/%s...%s" % (REPO, OLD, NEW)))["ahead_by"]
+        except OSError as e:
+            got = getattr(e, "code", None) or str(e)
+        tried.append((got, len(GH["requests"]) - n))
+        GH["wrong"] = []
+    check("A file of an update that doesn't come, or stops halfway, is asked for again (three times in all); one that isn't there isn't",
+          tried == [(3, 1), (3, 3), (3, 3), (404, 1), (503, 3), ("it stopped halfway (IncompleteRead)", 3)], tried)
+    GH["wrong"] = [503]
+    check("...main's newest commit too", helper.main_head() == NEW, GH["requests"][-2:])
+    GH["wrong"], n = ["halfway"], len(GH["requests"])
+    try:
+        got = helper.main_head()
+    except helper.Failed as e:
+        got = str(e)
+    check("...and when that stops halfway", (got, len(GH["requests"]) - n) == (NEW, 2), (got, len(GH["requests"]) - n))
     before = helper.hotspot_names()
     os.makedirs(os.path.dirname(helper.at(helper.LEASES)), exist_ok=True)
     with open(helper.at(helper.LEASES), "w") as f:
@@ -1040,8 +1085,12 @@ def main():
     check_update_trial_units()
     check_ftp_share_units()
     check_wifi_units()
+    check_waiting_units()
     check_wifi_watchdog_units()
+    check_start_join_units()
     check_hotspot_keeper_units()
+    check_hotspot_installer()
+    check_hotspot_keeper_relayed()
     shutil.rmtree(tmp, ignore_errors=True)
     print("%d/%d checks passed." % (sum(results), len(results)))
     return 0 if all(results) else 1
@@ -1373,6 +1422,137 @@ def check_health_units():
                 os.environ[k] = v
 
 
+def check_waiting_units():
+    """Fixes and updates while the root helper is at another one: asked for again at the next look (it was noted as a
+    failure: not for an hour). And a fix whose putting in stopped halfway, with some of its files there: tried again, or
+    taken off as it's switched off, not taken as one put in by hand."""
+    def loaded(name):
+        spec = importlib.util.spec_from_file_location(name + "_unit", os.path.join(NODE, "modules", name + ".py"))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+    class Mem(dict):
+        def save(self):
+            pass
+
+    class Node:
+        simulate, version, name = True, OLD, "test"
+
+        def __init__(self, *answers):
+            self.answers, self.jobs, self.events, self.on, self.mem, self.modules = list(answers), [], [], True, Mem(), {}
+
+        def root(self, action, *words, timeout=0):
+            self.jobs.append(action)
+            return self.answers.pop(0)
+
+        def memory(self, name):
+            return self.mem
+
+        def setting(self, module, key):
+            return self.on
+
+        def change(self, body):
+            self.on = body["value"]
+
+        def event(self, module, text, bad=False):
+            self.events.append(text)
+
+        def restart_soon(self):
+            self.jobs.append("restart")
+    busy, done, failed = {"ok": False, "busy": True, "error": "Another update is going on; try again in a while."}, {"ok": True, "sha256": "new"}, {"ok": False, "error": "systemctl: no"}
+    F = loaded("fixes")
+    here = [False]
+    F.is_in, F.script_sha, F.recording = lambda node, marks: here[0], lambda node, name: "new", lambda node: False
+
+    def look(node, then=None):
+        F.one(node, node.mem, "wifiWatchdog", "wifi-watchdog", "Wi-Fi recovery", [], False)
+        here[0] = here[0] if then is None else then
+        return F._state["wifi-watchdog"]
+    node = Node(busy, busy, done)
+    got = [look(node), look(node), look(node, then=True), look(node)]
+    check("A fix waits while another update is going on, and goes in at the next look (not an hour later)",
+          got == [F.BUSY, F.BUSY, "On", "On"] and node.jobs == ["fix-install"] * 3 and node.events == ["Wi-Fi recovery put in."] and not node.mem.get("failed"),
+          (got, node.jobs, node.events, node.mem))
+    here[0] = False
+    node = Node(failed, done)
+    got = [look(node, then=True), look(node)]
+    node.mem["failed"]["wifi-watchdog"]["at"] -= F.RETRY_AFTER
+    got.append(look(node))
+    check("One whose putting in stopped halfway isn't taken as put in by hand: tried again", node.jobs == ["fix-install"] * 2 and
+          got == ["Didn't go in: systemctl: no", "Didn't go in: systemctl: no (tries again later)", "On"], (got, node.jobs))
+    here[0] = False
+    node = Node(failed, done)
+    got = [look(node, then=True)]
+    node.on = False
+    got += [look(node, then=False), look(node)]
+    check("...or taken off as it's switched off (its switch stays off)", node.jobs == ["fix-install", "fix-remove"] and got[1:] == ["Off", "Off"] and node.on is False,
+          (got, node.jobs, node.on))
+    here[0], node = True, Node()
+    node.on = False
+    check("...one put in by hand still is: its switch on, nothing run", look(node) == "On" and node.on is True and node.jobs == [], (node.on, node.jobs))
+    here[0], node = False, Node(busy)
+    F._asked.clear()
+    F.one(node, node.mem, "wifiWatchdog", "wifi-watchdog", "Wi-Fi recovery", [], True)
+    check("...\"Try the fixes again\" pressed while another update is going on: tried again once it's over", F._asked == {"retry": True}, F._asked)
+
+    U = loaded("updates")
+    node = Node(busy, busy, {"ok": True, "commit": NEW})
+    node.mem["main"] = NEW
+    U.service_target = lambda mem: NEW
+    got = []
+    for asked in (None, {"force": False}, None):
+        got.append((U.update_cluster(node, asked), U._state["cluster"], dict(U._want)))
+        U._want.clear()
+    check("The service's update waits while another is going on, a button's request kept; then it goes in",
+          got == [(None, U.BUSY, {}), (None, U.BUSY, {"cluster": {"force": False}}), (True, "Restarting with %s…" % NEW[:7], {})]
+          and node.jobs == ["update-cluster"] * 3 + ["restart"] and not node.mem.get("failed"), (got, node.jobs, node.mem.get("failed")))
+    got = []
+    for version in (OLD, NEW):
+        node = Node({"ok": True, "commit": NEW, "unchanged": True})
+        node.version = version
+        got.append((bool(U.update_cluster(node, {})), U._state["cluster"], node.jobs))
+    check("...its newest there already, but an older one still running (its restart never came): restarted with it",
+          got == [(True, "Restarting with %s…" % NEW[:7], ["update-cluster", "restart"]), (False, "Up to date", ["update-cluster"])], got)
+    node, U.start_key = Node(busy, {"ok": True, "repaired": []}), lambda node: "this start"
+    got = [(U.verify(node), (node.mem.get("verified") or {}).get("start")) for _ in range(2)]
+    check("...its files are looked through at the next look, when another update is going on", got == [(False, None), (False, "this start")], got)
+
+    class Rig:
+        def installed(self, node, fresh=False):
+            return {"commit": OLD}
+
+        def before_update(self, node):
+            return None
+
+        def restart_after(self, node, before):
+            return "It's off."
+    node, U.rig, U.WINDOWS, U.recording = Node(busy, busy, {"ok": True, "commit": NEW}), lambda node: Rig(), False, lambda node: False
+    node.mem["release"] = {"commit": NEW, "deb": {"updated": "2026-12-23T12:00:00Z"}}
+    got = []
+    for asked in (None, {"force": True}, None):
+        U.update_hand_tracker(node, asked)
+        got.append((U._state["handTracker"], dict(U._want)))
+        U._want.clear()
+    check("...Hand Tracker's update waits its turn too, said once, a button's request kept",
+          got == [(U.BUSY, {}), (U.BUSY, {"handTracker": {"force": True}}), ("Up to date", {})] and len(node.events) == 2 and not node.mem.get("failed"),
+          (got, node.events, node.mem.get("failed")))
+    node = Node(busy, busy, {"ok": True, "upgraded": 2})
+    node.mem["os"] = {"upgradable": 2, "checkedAt": 5}
+    U.WINDOWS, U.recording = False, lambda node: False
+    got = []
+    for _ in range(3):
+        U.update_os(node)
+        got.append(U._state["os"])
+    check("...the system's updates too, said once", got == [U.BUSY, U.BUSY, "Up to date"] and len(node.events) == 2 and not node.mem.get("failed"), (got, node.events))
+    node = Node(busy, {"ok": True, "upgradable": 0})
+    node.mem["os"] = {"checkedAt": 5}
+    U.check_os(node)
+    first = node.mem["os"]["checkedAt"]
+    U.check_os(node)
+    check("...and the look for them is made again soon", first == 5 and node.mem["os"]["checkedAt"] > 5, node.mem["os"])
+
+
 def check_wifi_units():
     """wifi.py on its own (the user, 2026-12-21, of pi as a travel router: its own network's band "a choice between both",
     "In the Cluster app"): what it shows, the switch starting as the hotspot has it, a change made there moving the hotspot
@@ -1410,7 +1590,9 @@ def check_wifi_units():
                 world["own"]["band"], world["own"]["channel"] = words[0], W.CHANNEL[words[0]]
             return self.answer
 
-    sim = os.path.join(tempfile.mkdtemp(prefix="ht-wifi-"), "wifi.json")
+    folder = tempfile.mkdtemp(prefix="ht-wifi-")
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    sim = os.path.join(folder, "wifi.json")
     world = {"travel": True, "own": {"ssid": "HandTracker-Pi", "band": "a", "channel": 36, "on": True, "devices": 2},
              "uplink": {"iface": "wlx001122334455", "ssid": "Home", "mhz": 5785, "dbm": -61, "adapter": True}}
 
@@ -1493,16 +1675,157 @@ def check_wifi_units():
           (H.default_iface(route), H.parse_wireless(wireless, H.default_iface(route))))
 
 
-# The hotspot keeper's checks (bash): run by check_hotspot_keeper_units with its folder, where fns.sh holds the keeper's
-# parts below (age, replug, stuck_handshakes, moved_off, travel) as pi/hotspot-setup.sh writes them; what they call
+def git_bash():
+    """bash, for the checks that run one of the scripts' own (on Windows, Git's); None where there is none."""
+    if os.name == "nt":
+        return next((b for b in (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files (x86)\Git\bin\bash.exe") if os.path.exists(b)), None)
+    return shutil.which("bash")
+
+
+def check_start_join_units():
+    """pi/wifi-autoconnect.sh's own program: the network last used joined at a start when the Wi-Fi isn't on one, but not
+    when it's on already, on another Wi-Fi (a travel router's adapter: joined again there, it was off it for a moment at
+    each start); and pi/tailscale-watchdog.sh's look: a message Tailscale's server passes on isn't Tailscale offline."""
+    pi = os.path.join(HERE, "..", "pi")
+    with open(os.path.join(pi, "tailscale-watchdog.sh"), encoding="utf-8") as f:
+        look = f.read().split("verdict=$(printf '%s' \"$json\" | python3 -c '\n", 1)[1].split("\n')\n", 1)[0]
+
+    def verdict(health, online=True):
+        d = {"BackendState": "Running", "Self": {"Online": online}, "Health": health}
+        return subprocess.run([sys.executable, "-c", look], input=json.dumps(d), capture_output=True, text=True, timeout=60).stdout.strip()
+    got = [verdict(None), verdict(["The coordination server is reporting a health issue: something of its own"]),
+           verdict(["Unable to connect to the Tailscale coordination server to synchronize the state of your tailnet."])[:4], verdict([], False)]
+    check("Tailscale recovery: a message Tailscale's server passes on isn't Tailscale offline; not reaching the server is",
+          got == ["ok", "ok", "bad ", "bad this Pi not online"], got)
+    bash = git_bash()
+    if not bash:
+        print("SKIP  the start-up join's checks (no bash)")
+        return
+    with open(os.path.join(pi, "wifi-autoconnect.sh"), encoding="utf-8") as f:
+        program = f.read().split("cat > \"$CHECK.new\" <<'EOF'\n", 1)[1].split("\nEOF\n", 1)[0]
+    stand_in = r"""
+exec 3>&1   # (the program throws away what nmcli says)
+sleep() { :; }; logger() { :; }; timeout() { shift; "$@"; }
+nmcli() {
+  case "$*" in
+    "-t -f UUID,TYPE,TIMESTAMP connection show") printf '%s\n' u-lan:802-3-ethernet:9 u-old:802-11-wireless:5 u-home:802-11-wireless:7 u-spot:802-11-wireless:8 ;;
+    "-g 802-11-wireless.mode connection show u-spot") echo ap ;;
+    "-g 802-11-wireless.mode connection show "*) echo infrastructure ;;
+    "-g connection.autoconnect connection show u-home") echo yes ;;
+    "-g connection.id connection show u-home") echo Home ;;
+    "-t -f TYPE,STATE device") printf '%s\n' "$STATES" ;;
+    "-t -f UUID connection show --active") echo "$ACTIVE" ;;
+    *) echo "DID $*" >&3 ;;
+  esac
+}
+"""
+
+    def start(states, active):
+        text = stand_in + "STATES=%s ACTIVE=%s\nset -- now\n" % (shlex.quote(states), active) + program + "\n"
+        p = subprocess.run([bash], input=text.encode("utf-8"), capture_output=True, timeout=60)   # (bytes: no \r\n on Windows)
+        return (p.stdout + p.stderr).decode("utf-8", "replace").splitlines()
+    idle = "wifi:disconnected\nethernet:unavailable"
+    check("Wi-Fi at each start: the network last used joined when the Wi-Fi isn't on one", start(idle, "u-lan") == ["DID connection up u-home"], start(idle, "u-lan"))
+    check("...not when it's on already on another Wi-Fi (a travel router's adapter), nor when the Wi-Fi is on one",
+          start("wifi:connected\n" + idle, "u-home") == start("wifi:connected", "u-old") == [], (start("wifi:connected\n" + idle, "u-home"), start("wifi:connected", "u-old")))
+
+
+# The hotspot keeper's checks (bash): each part run by check_hotspot_keeper_units on its own, after KEEPER_HEAD, with its
+# own folder, where fns.sh holds the keeper's parts below as pi/hotspot-setup.sh writes them; what they call
 # (journalctl, nmcli, the adapter's USB port, ...) stood in for here.
-KEEPER_CHECKS = r"""#!/bin/bash
+KEEPER_PARTS = ("state", "age", "how_long", "known", "usable_on", "on_band", "seen_on", "join_net", "settled", "join_known",
+                "last_join", "moved_off", "gave_up", "asked_again", "replug", "been_on", "since_replug", "stuck_handshakes",
+                "unanswered", "asking", "house", "keep_to", "sees", "five_off", "five_pause", "to_two", "to_either", "at_house",
+                "hold_two", "joining", "other_band", "apart", "keep_five", "travel")
+KEEPER_HEAD = r"""#!/bin/bash
 D=$1
 ok() { if [ "$1" = "$2" ]; then echo "PASS  $3"; else echo "FAIL  $3 (got: $1 / wanted: $2)"; fi; }
 source "$D/fns.sh"
 A_SINCE=$D/a-since; A_LOOKED=$D/a-looked; UPLINK=$D/uplink; REPLUGGED=$D/replugged; OUT=$D/out; IF=wlan0; CON="Hand Tracker hotspot"
-now=$(date +%s)
+FIVE=$D/five; FIVE_TRIED=$D/five-tried; FIVE_OFF=$D/five-off; ASKED=$D/asked; APART=$D/apart; APART_OFF=$D/apart-off
+ITS_TRIED=$D/its-tried; TOOK=$D/took-over
+printf -v now '%(%s)T' -1
 ago() { touch -d "@$(( now - $1 ))" "$2"; }
+log() { echo "LOG $*" >> "$OUT"; }
+sleep() { :; }
+"""
+# ... a stand-in router and the adapter on it: the bands that answer (answers: a for 5 GHz, bg for 2.4 GHz), what the
+# adapter sees (scan), its saved network there (band, dhcp), kept in files (join_net joins beside itself). A join on a
+# band that doesn't answer is one line in the kernel's log.
+KEEPER_ROUTER = r"""
+W=$D/world; KLOG=$D/klog; mkdir -p "$W"; printf 'Home\n' > "$FIVE"
+put() { local k; for k; do printf '%s' "${k#*=}" > "$W/${k%%=*}"; done; }
+get() { V=""; [ ! -e "$W/$1" ] || IFS= read -r -d '' V < "$W/$1"; }
+say() { get "$1"; printf '%s\n' "$V"; }
+up() {
+  local band; get band; band=$V
+  echo "UP ${band:-either}" >> "$OUT"
+  case "$band" in a) set -- a ;; bg) set -- bg ;; *) set -- a bg ;; esac
+  get no; [ -z "$V" ] || return 4
+  get lost; [ "$band ${V:-0}" = "bg 0" ] || [ "$band" != bg ] || { put lost=$(( V - 1 )); set -- lost; }
+  get answers
+  for band; do
+    case " $V " in *" $band "*)
+      if [ "$band" = a ]; then put freq=5180; else put freq=2437; fi
+      put state=100; echo "wlx0: associated" >> "$KLOG"; return 0 ;;
+    esac
+    echo "wlx0: authentication with aa:bb timed out" >> "$KLOG"
+  done
+  get fails; put "state=${V:-30}"; get slow
+  [ "$V" = no ] || command sleep "$V"   # (NetworkManager trying on for its 25 s; longer here where it's to be given up, however busy this computer is)
+  return 4
+}
+iw() { say ssid | sed 's/^/\tSSID: /'; say freq | sed 's/^/\tfreq: /; s/$/.0/'; }
+nmcli() {
+  case "$*" in
+    "-g GENERAL.STATE device show wlx0") get state; echo "$V (a state)" ;;
+    "-g GENERAL.CON-UUID device show wlx0") echo u-home ;;
+    "-g connection.id connection show uuid u-home") echo "Home 4" ;;
+    "-g ipv4.dhcp-timeout connection show uuid u-home") say dhcp ;;
+    "-g connection.timestamp connection show uuid u-home") say worked ;;
+    "-g 802-11-wireless.band connection show uuid u-home") say band ;;
+    "-t -f AUTOCONNECT-PRIORITY,TIMESTAMP,UUID,TYPE connection show")
+      printf '%s\n' "0:1790000000:u-old:802-11-wireless" "100:0:u-cafe:802-11-wireless" "0:1790000009:u-home:802-11-wireless" "0:0:u-lan:802-3-ethernet" ;;
+    "-e no -g 802-11-wireless.ssid connection show uuid u-home"|"-e no -g 802-11-wireless.ssid connection show uuid u-old") echo Home ;;
+    "-e no -g 802-11-wireless.ssid connection show uuid u-cafe") echo Cafe ;;
+    "-g 802-11-wireless.band connection show uuid u-cafe") echo a ;;
+    "-g 802-11-wireless.mode connection show uuid u-home") echo infrastructure ;;
+    "-g 802-11-wireless.mode connection show uuid u-spot") echo ap ;;
+    "-g connection.interface-name connection show u-home") get tied; echo "${V:-wlx0}" ;;
+    "-g connection.interface-name connection show u-old"|"-g connection.interface-name connection show u-cafe") echo wlan0 ;;   # (wlan0's own: never changed)
+    "connection modify uuid u-home ipv4.dhcp-timeout 180") put dhcp=180; echo "DHCP 180" >> "$OUT" ;;
+    "connection modify uuid u-home 802-11-wireless.band"*) get full; [ "$V" != yes ] || return 1; put "band=$6"; echo "BAND ${6:-either}" >> "$OUT" ;;
+    "-t -f UUID,DEVICE connection show --active") say active ;;
+    "device wifi rescan ifname wlx0") echo RESCAN >> "$OUT" ;;
+    "-t -e no -f SSID,FREQ device wifi list ifname wlx0 --rescan no") say scan ;;
+    "-t -e no -f SIGNAL,SSID,FREQ device wifi list ifname wlx0 --rescan no") get signal; say scan | sed "s/^/$V:/" ;;
+    "--wait 60 connection up uuid u-home ifname wlx0"|"--wait 45 connection up uuid u-home ifname wlx0") up ;;
+    *) echo "UNEXPECTED nmcli $*" >> "$OUT" ;;
+  esac
+}
+wpa_cli() {
+  case "$*" in
+    "-i wlx0 status") get wpa; [ "$V" = none ] || printf 'freq=2412\nid=0\nwpa_state=COMPLETED\n' ;;
+    "-i wlx0 set_network 0 freq_list 2412 2417 2422 2427 2432 2437 2442 2447 2452 2457 2462 2467 2472 2484") echo HELD >> "$OUT"; get wpa; echo "${V:-OK}" ;;
+    *) echo "UNEXPECTED wpa_cli $*" >> "$OUT" ;;
+  esac
+}
+journalctl() { case " $* " in *" -k "*) tac "$KLOG" ;; *) echo "wlx0: CTRL-EVENT-CONNECTED - Connection to aa:bb completed" ;; esac; }
+last_join() { say last; }; gave_up() { get gave; [ "$V" = yes ]; }   # (their own checks: "handshakes, moves, USB")
+relayed() { say relayed; }   # (the devices in the house Tailscale reaches by a relay: check_hotspot_keeper_relayed)
+found() { local w; get freq; w=found; [ "$V" = 5180 ] || w=found2; get $w; case " $V " in *" $2 "*) return 0 ;; esac; return 1; }
+world() { # as it was (on 5 GHz, everything answering), then what's different
+  rm -f "$FIVE_TRIED" "$FIVE_OFF" "$APART" "$APART_OFF" "$ITS_TRIED" "$ASKED".*; echo "wlx0: associated" > "$KLOG"
+  put ssid=Home freq=5180 band=a dhcp=180 "scan=Home:2437 MHz
+Home:5180 MHz
+Cafe:2412 MHz" "answers=a bg" slow=no fails= full= active= tied= next= state=100 signal=70 relayed= found= found2= last=u-home gave= lost= no= wpa= worked=$(( now - 60 )) "$@"
+}
+five() { : > "$OUT"; keep_five wlx0; }   # (in this shell: what it changes stays changed)
+did() { local l; DID=""; while IFS= read -r l; do case "$l" in LOG\ *) ;; *) DID="$DID$l," ;; esac; done < "$OUT"; }
+is() { local k; IS=""; for k; do get "$k"; IS="$IS $V"; done; }
+says() { grep -cF -- "$1" "$OUT"; }
+"""
+KEEPER_CHECKS = (("handshakes, moves, USB", r"""
 FAILED='wlx0: WPA: 4-Way Handshake failed - pre-shared key may be incorrect'
 # --- the handshakes turned away (stuck_handshakes)
 journalctl() { case " $* " in *" -b "*) printf '%s\n' "$JB" ;; *) printf '%s\n' "$JS" ;; esac; }
@@ -1512,6 +1835,42 @@ JS=$(printf '%s\n' "$FAILED" "wlx0: CTRL-EVENT-DISCONNECTED bssid=aa:bb reason=2
 ok "$(stuck_handshakes wlx0)" 2 "The hotspot keeper counts a travel router's adapter's handshakes the router turned away since it went off a network (not wlan0's)"
 JB="wlan0: CTRL-EVENT-CONNECTED - Connection to aa:bb completed"
 ok "$(stuck_handshakes wlx0)" 0 "...none when it hasn't been on a network since the Pi started (a changed password, say)"
+# --- ... counted from when it went off a network, or was last taken off USB and put back, if that was since (since_replug)
+JB="wlx0: CTRL-EVENT-CONNECTED - Connection to aa:bb completed"
+journalctl() { local a; for a; do case "$a" in @*) echo "${a#@}" > "$D/from" ;; esac; done; printf '%s\n' "$JB"; }
+from() { echo "$now" > "$D/from"; "$@" >/dev/null; echo $(( now - $(cat "$D/from") )); }
+rm -f "$REPLUGGED"; P="$(from stuck_handshakes wlx0) $(from unanswered wlx0)"
+ago 20 "$REPLUGGED"; ok "$P $(from stuck_handshakes wlx0) $(from unanswered wlx0)" "60 900 20 20" "...what went wrong before it was last taken off its USB port and put back not counted (nor joins with no answer from then)"
+# --- its joins without an answer (unanswered), by the kernel's words
+journalctl() { printf '%s\n' "$JK" | tac; }
+K1="wlx0: authenticate with aa:bb (local address=cc:dd)
+wlx0: send auth to aa:bb (try 3/3)
+wlx0: authentication with aa:bb timed out"
+K2="wlx0: authenticate with aa:bb (local address=cc:dd)
+wlx0: authenticated
+wlx0: associate with aa:bb (try 3/3)
+wlx0: association with aa:bb timed out"
+K3="wlx0: authenticate with aa:bb (local address=cc:dd)
+wlx0: authenticated
+wlx0: associate with aa:bb (try 3/3)
+wlx0: RX AssocResp from aa:bb (capab=0x411 status=30 aid=26)
+wlx0: aa:bb rejected association temporarily; comeback duration 292 TU (299 ms)
+wlx0: association with aa:bb timed out"
+JK=$(printf '%s\n' "$K1" "wlx0: associated" "$K1" "wlan0: authentication with aa:bb timed out" "$K2")
+ok "$(unanswered wlx0)" 2 "...its joins without an answer counted since it was last on an access point (not wlan0's)"
+JK=$K3; P=$(unanswered wlx0); JK=$(printf '%s\n' "$K1" "$K3"); P="$P $(unanswered wlx0)"; JK=$(printf '%s\n' "$K3" "$K2")
+ok "$P $(unanswered wlx0)" "0 1 1" "...not one the router asked to come back in a moment, holding its join from before: that's an answer"
+# --- how long it has been asking for its address (asking), by NetworkManager's log
+read -r up _ < /proc/uptime
+line() { printf '[%12s.123456] pi NetworkManager[812]: <info>  [1703.1] device (%s): state change: %s\n' "$(( ${up%.*} - $1 ))" "$2" "$3"; }
+journalctl() { printf '%s\n' "$JL"; }
+JL=$(line 5 wlan0 "disconnected -> prepare (reason 'none')"; line 95 wlx0 "config -> ip-config (reason 'none')"; line 96 wlx0 "prepare -> config (reason 'none')")
+n=$(asking wlx0); ok "$(( n >= 95 && n < 215 ))" 1 "...how long it has been asking for its address, by NetworkManager's log"
+JL=$(line 3 wlx0 "ip-config -> failed (reason 'ip-config-unavailable')"; line 95 wlx0 "config -> ip-config (reason 'none')"); P=$(asking wlx0); JL=
+ok "$P $(asking wlx0)" "0 0" "...not once that's over, or before it does"
+# --- a time kept in a file (how_long)
+rm -f "$D/t"; P="$(how_long "$D/t")"; : > "$D/t"; P="$P $(how_long "$D/t")"; echo $(( now - 70 )) > "$D/t"
+ok "$P $(how_long "$D/t")" "0 0 70" "...a time not written down yet, or an empty file: from now"
 # --- moved off by the router (moved_off): only that Wi-Fi's own failed move
 J40=""; JR=""
 journalctl() { case " $* " in *" -r "*) printf '%s\n' "$JR" ;; *) printf '%s\n' "$J40" ;; esac; }
@@ -1524,12 +1883,19 @@ J40=$(printf '%s\n' "wlx0: WPA: IE in 3/4 msg does not match with IE in Beacon/P
 ok "$(moved_off wlx0)" b92f9414-625b-45ca-a176-6cd400ad68bb "...its own failed move: the network it was on, to join again at once"
 J40=$(printf '%s\n' "wlan0: WPA: IE in 3/4 msg does not match with IE in Beacon/ProbeResp (src=aa:bb)" "<info>  [1.0] device (wlan0): state change: config -> need-auth (reason 'supplicant-disconnect', managed-type: 'full')")
 moved_off >/dev/null; ok "$?" 2 "...wlan0's own, NetworkManager not given up on it yet: waited for"
+# --- NetworkManager giving up for want of a password at once (gave_up)
+J40=$(printf '%s\n' "<info>  [0.6] device (wlx0): state change: config -> need-auth (reason 'supplicant-disconnect', managed-type: 'full')" "$GAVE_UP" "<info>  [1.1] device (wlx0): state change: failed -> disconnected (reason 'none', managed-type: 'full')" "<info>  [1.2] device (wlan0): state change: prepare -> config (reason 'none', managed-type: 'full')")
+gave_up wlx0; ok "$?" 0 "...NetworkManager giving up on a network at once for want of its password: seen"
+J40="$J40"$'\n'"<info>  [2.0] device (wlx0): state change: disconnected -> prepare (reason 'none', managed-type: 'full')"
+gave_up wlx0; ok "$?" 1 "...not once it's joining one again"
+gave_up wlan0; ok "$?" 1 "...nor for another Wi-Fi"
+# --- the saved networks (known)
+nmcli() { printf '%s\n' "u1:802-11-wireless:Home" "u2:802-11-wireless:Home" "u3:802-11-wireless:Hand Tracker hotspot" "u4:802-3-ethernet:Wired" "u5:802-11-wireless:A: b"; }
+ok "$(known | tr '\n' ' ')" "u1 u2 u5 " "...the networks it knows by their uuids: two of one name are two, the hotspot's own left out"
 unset -f journalctl nmcli
 # --- taken off its USB port and put back (replug)
 mkdir -p "$D/usb/2-1.4/2-1.4-1.0"; echo 1 > "$D/usb/2-1.4/authorized"
 readlink() { echo "$D/usb/2-1.4/2-1.4-1.0"; }
-log() { echo "LOG $*" >> "$OUT"; }
-sleep() { :; }
 rm -f "$REPLUGGED" "$OUT"
 replug wlx0 0 300 "had its handshake with the router turned away again and again"; ok "$?" 0 "...an adapter taken off its USB port and put back when it hasn't been lately"
 ok "$(cat "$D/usb/2-1.4/authorized")" 1 "...its port on again after"
@@ -1538,48 +1904,142 @@ replug wlx0 0 300 "x"; ok "$?" 1 "...not again within five minutes"
 ago 360 "$REPLUGGED"; replug wlx0 0 300 "x"; ok "$?" 0 "...again after five"
 ago 360 "$REPLUGGED"; replug wlx0 12; ok "$?" 1 "...the one after ten minutes off still at most every half hour"
 rm -f "$REPLUGGED" "$OUT"; replug wlx0 12; ok "$(grep -c "has been off a network for 12 minutes: taken off its USB port and put back" "$OUT")" 1 "...and said as before"
+state() { echo "$ST"; }; P=""; rm -f "$REPLUGGED"
+for ST in 70 80 90 100; do replug wlx0 0 300 "x"; P="$P$? "; done
+ok "$P$([ -e "$REPLUGGED" ] || echo left)" "1 1 1 1 left" "...not while it's getting its address, or once it's on a network after all"
+"""), ("5 GHz", KEEPER_ROUTER + r"""
 # --- the house's network kept to 5 GHz on the adapter (keep_five), even saved again from the desktop's menu
-FIVE=$D/five; FIVE_TRIED=$D/five-tried; FIVE_OFF=$D/five-off
+world band= dhcp=0
+five; did; ok "$DID" "DHCP 180,BAND a," "The hotspot keeper keeps the house's network to 5 GHz on the adapter while it's there, saved again from the desktop's menu (three minutes for its address too; no new join)"
+five; did; ok "$DID" "" "...and leaves it be once it is"
+put freq=2437 band=; five; did; is freq; ok "$DID$IS" "RESCAN,BAND a,UP a, 5180" "...on 2.4 GHz, the adapter seeing it on 5 GHz: kept to 5 GHz and joined again there"
+ok "$(says 'LOG the adapter is on Home 4 on 2.4 GHz: joining it again on 5 GHz')" 1 "...said"
+put freq=2437 band=; five; did; ok "$DID" "" "...looked for at most every ten minutes"
+ago 700 "$FIVE_TRIED"; put "scan=Home:2437 MHz"; five; did; ok "$DID" "RESCAN," "...not when the adapter doesn't see it on 5 GHz"
+world ssid=Cafe freq=2412 band=; five; did; ok "$DID" "" "...another network than the house's left as it is"
+world band= tied=wlan0; five; did; ok "$DID" "" "...nor one that's wlan0's own by now, the adapter still on it (a travel router set up again)"
+world freq=2437 band= full=yes; five; did; ok "$DID" "RESCAN," "...not joined again for nothing where that can't be saved (no room left, say)"
+# --- 5 GHz not answering (pi, 2026-12-23): 2.4 GHz meanwhile
+world freq=2437 band=bg answers=bg slow=60; T0=$SECONDS; five; T1=$(( SECONDS - T0 )); did; is freq
+ok "$DID$IS" "RESCAN,BAND a,UP a,BAND bg,UP bg, 2437" "...no answer on 5 GHz: back on 2.4 GHz, and kept there"
+ok "$(( T1 < 50 ))" 1 "...at the first join without an answer, not after NetworkManager's 25 s"
+ok "$(says "LOG the adapter couldn't join Home 4 on 5 GHz: joining Home 4 on 2.4 GHz (5 GHz tried again in 30 minutes)")" 1 "...said, with when 5 GHz is tried again"
+put slow=no; rm -f "$FIVE_TRIED"; ago 1700 "$FIVE_OFF"; five; did; ok "$DID" "" "...5 GHz let be for half an hour"
+world freq=2437 band=bg answers=; five; did
+ok "$DID" "RESCAN,BAND a,UP a,BAND bg,UP bg,UP bg,BAND either,UP either," "...on neither band: on either from then on, whichever comes back"
+"""), ("5 GHz let be", KEEPER_ROUTER + r"""
+world freq=2437 band=bg answers=bg; echo 1 > "$FIVE_OFF"; P=""
+for t in 1800 3600 7200 14400; do
+  ago $(( t - 60 )) "$FIVE_OFF"; five; did; P="$P$DID"
+  ago $(( t + 60 )) "$FIVE_OFF"; rm -f "$FIVE_TRIED"; five; P="$P$(sed -n 's/.*tried again in \([0-9]*\) minutes.*/\1/p' "$OUT") "
+done
+ok "$P" "60 120 240 240 " "...after each failed try let be for longer: an hour, two, and four each time from then on"
+rm -f "$FIVE_TRIED"; ago 14500 "$FIVE_OFF"; put "answers=a bg"; five; did; is freq band; ok "$DID$IS" "RESCAN,BAND a,UP a, 5180 a" "...answering again: on 5 GHz again, and kept there"
+ago 17900 "$FIVE_OFF"; five; read -r n < "$FIVE_OFF"; ok "$n" 5 "...the failures remembered for an hour more"
+ago 18100 "$FIVE_OFF"; five; ok "$([ -e "$FIVE_OFF" ] || echo gone)" gone "...then forgotten: half an hour the next time"
+# --- joined on 2.4 GHz at once, off the network (to_two), and where the band it's kept to isn't there (other_band)
+two() { : > "$OUT"; to_two wlx0 Home "why"; R=$?; did; }
+other() { : > "$OUT"; other_band wlx0; R=$?; did; }
+world band=a answers=bg state=30; two; is freq band; ok "$R $DID$IS" "0 BAND bg,UP bg, 2437 bg" "...off the network, no answer on 5 GHz: joined on 2.4 GHz, and kept there (only the adapter's own saved network, not wlan0's)"
+two; ok "$R $DID" "1 " "...kept to 2.4 GHz already: nothing to do"
+world band=a answers=bg lost=1 state=30; two; is freq band; ok "$R $DID$IS" "0 BAND bg,UP bg,UP bg, 2437 bg" "...no answer to its first join on 2.4 GHz: once more (one can get lost on the way)"
+sleep() { [ "$1" != 1 ] || command sleep 0.3; }
+world band=a answers=bg lost=1 slow=60 state=30; echo "wlx0: authentication with aa:bb timed out" >> "$KLOG"; t=$SECONDS; two; t=$(( SECONDS - t )); is freq band
+ok "$R $DID$IS $(( t < 50 ))" "0 BAND bg,UP bg,UP bg, 2437 bg 1" "...at once, NetworkManager's 25 s not waited for, and by that join's own answer, not those before it"
+sleep() { :; }
+world band=a answers= state=30; two; is band; ok "$R $DID$IS" "1 BAND bg,UP bg,UP bg,BAND either, " "...no answer on 2.4 GHz to either: on either band from then on"
+world band=a no=yes state=30; two; ok "$R $DID" "1 BAND bg,UP bg,BAND either," "...not taken for another reason: not once more"
+# --- on it on 2.4 GHz, left on either band: held there (hold_two)
+hold() { : > "$OUT"; hold_two wlx0; did; }
+world freq=2437 band=; hold; is freq band; ok "$DID$IS" "HELD,BAND bg, 2437 bg" "...on 2.4 GHz with its network on either band: kept to 2.4 GHz, wpa_supplicant told without letting go of it (it went back to a silent 5 GHz by itself: pi off for 28 s of every 72)"
+hold; ok "$DID" "" "...once"
+world freq=2437 band= wpa=FAIL; hold; is freq band; P="$DID$IS"; world freq=2437 band= wpa=none; hold; ok "$P $DID" "HELD,BAND bg,UP bg, 2437 bg BAND bg,UP bg," "...joined again on 2.4 GHz where wpa_supplicant can't be told"
+world freq=2437 band= full=yes; hold; ok "$DID" "HELD," "...a disk that's full: wpa_supplicant told, and not joined again at every look"
+world band=; hold; P=$DID; world freq=2437 band= ssid=Cafe; hold; ok "$P$DID" "" "...not on 5 GHz, nor on another network than the house's"
+world band=a answers=bg state=30 "scan=Home:2437 MHz"; other; ok "$R $DID" "0 BAND bg,UP bg," "...no 5 GHz to be seen, 2.4 GHz there: joined on that"
+world band=bg answers=a state=30 "scan=Home:5180 MHz"; other; is freq band; ok "$R $DID$IS" "0 BAND either,UP either, 5180 " "...kept to 2.4 GHz, and that gone, 5 GHz there: joined on that"
+world band=a state=30 "scan=Cafe:2412 MHz"; other; ok "$R $DID" "1 " "...not away from the house, with neither seen"
+world band=a answers=bg state=30 "scan=Cafe:2412 MHz
+Home:2437 MHz"; printf 'Cafe\nHome\n' > "$FIVE"; other; ok "$R $DID" "0 BAND bg,UP bg," "...of two networks kept to 5 GHz, each tried"
 printf 'Home\n' > "$FIVE"
-SSID=Home FREQ=5180 BAND="" DHCP=0 FIVE_FAILS=0
-SCAN=$(printf '%s\n' "Home:2437 MHz" "Home:5180 MHz" "Cafe:2412 MHz")
-iw() { printf '\tSSID: %s\n\tfreq: %s.0\n' "$SSID" "$FREQ"; }
+# --- which network the adapter was joining, kept to that band (joining); joined on either again (to_either)
+world band=a; ok "$(joining wlx0 a) $(joining wlx0 bg)" "Home " "...a join without an answer: the house's network, when that's what it was joining, kept to 5 GHz"
+world band=bg; ok "$(joining wlx0 a) $(joining wlx0 bg)" " Home" "...or to 2.4 GHz for now"
+world last=u-cafe; ok "$(joining wlx0 a)" "" "...not another network, kept to 5 GHz"
+either() { : > "$OUT"; to_either wlx0 Home "why"; R=$?; did; }
+world band=bg answers=a state=30; either; is freq band; ok "$R $DID$IS" "0 BAND either,UP either, 5180 " "...no answer on 2.4 GHz, kept to that for now: joined on either band"
+either; ok "$R $DID" "1 " "...on either already: nothing to do"
+"""), ("apart", KEEPER_ROUTER + r"""
+# --- a device in the house that isn't found on 5 GHz any more, reached by a relay (apart)
+looks() { local n=$1 s; while [ "$n" -gt 0 ]; do five; n=$(( n - 1 )); [ ! -e "$APART" ] || { read -r s < "$APART"; echo $(( s - 85 )) > "$APART"; }; done; }   # (85 s apart)
+world "relayed=192.168.7.20" found2=192.168.7.20
+looks 3; did; ok "$DID" "" "The hotspot keeper leaves 5 GHz as it is when a device in the house isn't found there, reached by a relay, for less than four minutes"
+put found=192.168.7.20; five; put found=; looks 3; did; ok "$DID" "" "...nor when it was found at one of its looks"
+five; did; is freq; read -r n < "$FIVE_OFF"; ok "$DID$IS $n" "RESCAN,BAND bg,UP bg, 2437 1" "...after four minutes of it: on 2.4 GHz, where it's found again"
+ok "$(says "LOG a device in the house doesn't find the adapter (wlx0) on 5 GHz any more, and goes round by a relay: joining Home 4 on 2.4 GHz")" 1 "...said"
+world "relayed=192.168.7.20" signal=30; looks 4; did; is freq; ok "$DID$IS" "RESCAN, 5180" "...not where 2.4 GHz is too weak"
+world "relayed=192.168.7.20"; looks 4; is freq; ok "$(says "LOG it isn't found on 2.4 GHz either")$IS" "1 2437" "...not found there either: said"
+five; did; is freq; ok "$DID$IS" "RESCAN,BAND a,UP a, 5180" "...so back on 5 GHz at the next look"
+looks 4; did; ok "$DID" "" "...and let be, for half a day"
+ago 43300 "$APART_OFF"; looks 4; is freq; ok "$IS" " 2437" "...then looked at again"
+world "relayed=192.168.7.20"; echo $(( now - 5000 )) > "$APART"; ago 200 "$APART"; five; did; ok "$DID" "" "...looks too far apart don't count as one after the other"
+"""), ("password, look", KEEPER_ROUTER + r"""
+# --- a password asked for again (asked_again)
+sleep() { [ "$1" = 3 ] || return 0; get after; [ -z "$V" ] || put "state=$V"; }
+again() { : > "$OUT"; asked_again wlx0; R=$?; did; }
+world state=60 after=50; again; ok "$R $DID" "1 " "The hotspot keeper lets a join ask for its password for a moment, as each does"
+world state=60 after=; again; is state; ok "$R $DID$IS" "0 UP a, 100" "...NetworkManager waiting for one that has worked today: joined again at once (it gives up after two minutes otherwise)"
+world state=60 worked=0; again; ok "$R $DID" "1 " "...not a new network's"
+world state=60 worked=$(( now - 90000 )); again; ok "$R $DID" "1 " "...nor one that hasn't worked for a day"
+world state=60 answers=; P=""; for _ in 1 2 3 4; do put state=60; again; P="$P$R $DID"; done
+ok "$P" "4 UP a,4 UP a,4 UP a,1 " "...three times at most (changed after all, say: its question left open)"
+world state=30 gave=yes; again; is state; ok "$R $DID$IS" "0 UP a, 100" "...given up on at once, not asked: joined again at once too"
+world state=30; again; ok "$R $DID" "1 " "...off a network for another reason: not this"
+world state=60 last=u-spot; again; ok "$R $DID" "1 " "...nor the hotspot's own"
+sleep() { :; }
+# --- one of the networks it knows joined (join_known): by their uuids
+joined() { : > "$OUT"; join_known wlx0; R=$?; did; }
+known() { printf '%s\n' u-old u-cafe u-home; }
+router=$(declare -f nmcli); eval "router_${router#*nmcli}"   # (as above, and what join_known asks of a uuid alone)
 nmcli() {
   case "$*" in
-    "-g GENERAL.CON-UUID device show wlx0") echo u-home ;;
-    "-g connection.id connection show uuid u-home") echo "Home 4" ;;
-    "-g ipv4.dhcp-timeout connection show uuid u-home") echo "$DHCP" ;;
-    "-g 802-11-wireless.band connection show uuid u-home") echo "$BAND" ;;
-    "connection modify uuid u-home ipv4.dhcp-timeout 180") DHCP=180; echo "DHCP 180" >> "$OUT" ;;
-    "connection modify uuid u-home 802-11-wireless.band"*) BAND=$6; echo "BAND $6" >> "$OUT" ;;
-    "device wifi rescan ifname wlx0") echo RESCAN >> "$OUT" ;;
-    "-t -e no -f SSID,FREQ device wifi list ifname wlx0 --rescan no") printf '%s\n' "$SCAN" ;;
-    "--wait 60 connection up uuid u-home ifname wlx0") echo "UP $BAND" >> "$OUT"; [ "$BAND" != a ] || [ "$FIVE_FAILS" = 0 ] ;;
-    *) echo "UNEXPECTED nmcli $*" >> "$OUT" ;;
+    "-e no -g 802-11-wireless.ssid connection show u-home"|"-e no -g 802-11-wireless.ssid connection show u-old") echo Home ;;
+    "-e no -g 802-11-wireless.ssid connection show u-cafe") echo Cafe ;;
+    "-g 802-11-wireless.band connection show u-home") say band ;;
+    "-g 802-11-wireless.band connection show u-"*|"-g match.interface-name connection show u-cafe"|"-g connection.interface-name connection show u-cafe") ;;
+    "-g connection.id connection show u-home") echo "Home 4" ;;
+    *) router_ "$@" ;;
   esac
 }
-five() { rm -f "$OUT"; touch "$OUT"; keep_five wlx0; }   # (in this shell: what it changes stays changed)
-did() { grep -v '^LOG' "$OUT" | tr '\n' ','; }
-five; ok "$(did)" "DHCP 180,BAND a," "The hotspot keeper keeps the house's network to 5 GHz on the adapter while it's there, saved again from the desktop's menu (three minutes for its address too; no new join)"
-five; ok "$(did)" "" "...and leaves it be once it is"
-FREQ=2437 BAND=""; five; ok "$(did)" "RESCAN,BAND a,UP a," "...on 2.4 GHz, the adapter seeing it on 5 GHz: kept to 5 GHz and joined again there"
-ok "$(grep -c '^LOG the adapter is on Home 4 on 2.4 GHz: joining it again on 5 GHz$' "$OUT")" 1 "...said"
-BAND=""; five; ok "$(did)" "" "...looked for at most every ten minutes"
-ago 700 "$FIVE_TRIED"; SCAN="Home:2437 MHz"; five; ok "$(did)" "RESCAN," "...not when the adapter doesn't see it on 5 GHz"
-ago 700 "$FIVE_TRIED"; SCAN="Home:5180 MHz"; FIVE_FAILS=1; five
-ok "$(did)$(grep -c "couldn't join Home 4 on 5 GHz: on either band again" "$OUT")" "RESCAN,BAND a,UP a,BAND ,UP ,1" "...one it can't join on 5 GHz: on either band again (joined again so), said"
-FREQ=5180 BAND=""; five; ok "$(did)" "" "...and 5 GHz let be for an hour"
-rm -f "$FIVE_OFF" "$FIVE_TRIED"; SSID=Cafe FREQ=2412; five; ok "$(did)" "" "...another network than the house's left as it is"
-unset -f nmcli iw
+world state=30 "scan=Home:5180 MHz"; joined; ok "$R $DID" "0 RESCAN,UP a," "...the one in range joined on the adapter, not wlan0's of the same name"
+world state=30 "scan=Home:2437 MHz"; joined; ok "$R $DID" "1 RESCAN," "...none of them on the band it's kept to: none joined"
+sleep() { [ "$1" = 1 ] || return 0; get next; [ -z "$V" ] || put "state=$V"; }
+world state=50 next=70 "scan=Home:5180 MHz"; joined; ok "$R $DID" "0 RESCAN," "...NetworkManager joining one meanwhile: left to finish"
+world state=50 next=60 "scan=Home:5180 MHz"; joined; ok "$R $DID" "0 RESCAN,UP a," "...once it asks for its password instead: joined here"
+world state=50 next=60 answers= fails=60 "scan=Home:5180 MHz"; joined; ok "$R $DID" "1 RESCAN,UP a," "...and not taken for joining when it asks again (the hotspot stayed off for minutes)"
+sleep() { [ "$1" != 1 ] || command sleep 0.3; }
+world state=30 answers= fails=60 slow=60 "scan=Home:5180 MHz"; t=$SECONDS; joined; t=$(( SECONDS - t )); ok "$R $DID $(( t < 50 ))" "1 RESCAN,UP a, 1" "...given up as soon as NetworkManager waits for someone to type the password, not a minute later"
+world state=30 answers= fails=50 slow=20 "scan=Home:5180 MHz"; t=$SECONDS; joined; t=$(( SECONDS - t )); ok "$R $DID $(( t > 17 ))" "0 RESCAN,UP a, 1" "...one still at it waited for"
+sleep() { :; }
+world state=30 answers= fails=70 "scan=Home:5180 MHz"; joined; ok "$R $DID" "0 RESCAN,UP a," "...one slow to give an address: left to finish too"
+world state=30 answers= fails=60 "scan=Home:5180 MHz"; joined; ok "$R $DID" "1 RESCAN,UP a," "...one waiting for someone to type its password: not (the hotspot never came on)"
+world state=30 active=u-home:wlan0 "scan=Home:5180 MHz"; P=""
+for t in 60 1700 1900; do joined; P="$P$R $DID "; put state=30; ago "$t" "$ITS_TRIED"; done; joined
+ok "$P$R $DID" "0 RESCAN,UP a, 1 RESCAN, 1 RESCAN, 0 RESCAN,UP a," "...one saved for either Wi-Fi that wlan0 is on: taken off it for the adapter at most every half hour"
+unset -f iw nmcli journalctl
 # --- the keeper's look at a travel router (travel)
 state() { echo "$ST"; }
-moved_off() { return 1; }
-stuck_handshakes() { echo "$STUCK"; }
+moved_off() { return 1; }; asked_again() { return "$ASKS"; }; been_on() { return 0; }
+stuck_handshakes() { echo "$STUCK"; }; unanswered() { echo "$SILENT"; }; asking() { echo "$ASKING"; }
+to_two() { echo "TWO $3" >> "$OUT"; return "$TWO"; }; to_either() { echo "EITHER $3" >> "$OUT"; return "$TWO"; }
+other_band() { echo OTHER >> "$OUT"; return 1; }
+joining() { [ "$HOUSE" = "$2" ] && echo Home; }; sees() { [ "$SEES" = "$3" ]; }
+SILENT=0 ASKING=0 ASKS=1 TWO=1 HOUSE=a SEES= HOT=0 WLAN0=1
 replug() { echo "REPLUG $3 $4" >> "$OUT"; return "${RC:-0}"; }
 join_known() { echo "JOIN $*" >> "$OUT"; return 1; }
-active() { return 0; }; hotspot_mode() { return 1; }; hotspot_on() { echo HOTSPOT_ON >> "$OUT"; }; reload_if_stuck() { :; }
+active() { return "$HOT"; }; on_network() { return "$WLAN0"; }; hotspot_mode() { return 1; }; hotspot_on() { echo HOTSPOT_ON >> "$OUT"; }; reload_if_stuck() { :; }
 nmcli() { echo "NMCLI $*" >> "$OUT"; }
-keep_five() { echo "FIVE $1" >> "$OUT"; }
+keep_five() { echo "FIVE $1" >> "$OUT"; }; hold_two() { echo "$ST" >> "$D/held"; }
 run() { rm -f "$OUT"; touch "$OUT"; travel wlx0; echo $?; }
 echo $(( now - 40 )) > "$A_SINCE"; touch "$UPLINK" "$A_LOOKED"
 ST=30 STUCK=2 RC=0; r=$(run); ok "$r $(grep -c '^REPLUG 300 had its handshake' "$OUT")" "0 1" "...two turned away while it's the way out: taken off its USB port and put back, nothing more"
@@ -1588,7 +2048,103 @@ touch "$UPLINK"; ST=30 STUCK=1; r=$(run); ok "$r $(grep -c '^REPLUG' "$OUT")" "0
 ST=30 STUCK=3 RC=1; r=$(run); ok "$r $(grep -c '^REPLUG' "$OUT")" "0 1" "...put back too lately: on as before (its three minutes)"
 ST=50 STUCK=0 RC=0; r=$(run); ok "$r $(grep -c '^REPLUG' "$OUT")" "0 0" "...NetworkManager joining it: left to it"
 ST=100; r=$(run); ok "$r $(grep -c '^FIVE wlx0$' "$OUT")" "0 1" "...on a network: the way out, its house's network kept to 5 GHz (keep_five)"
-"""
+echo $(( now - 5 )) > "$A_SINCE"
+ST=50 SILENT=1 TWO=0; r=$(run); ok "$r $(cat "$OUT")" "0 TWO the router doesn't answer the adapter (wlx0) on 5 GHz" "...a join with no answer at all: on 2.4 GHz at once, NetworkManager's own tries on 5 GHz not waited for, wlan0 and the hotspot left as they are"
+ST=60 ASKS=0; r=$(run); ok "$r $(cat "$OUT")" "0 TWO the router doesn't answer the adapter (wlx0) on 5 GHz" "...that first, when NetworkManager asks for its password after it"
+ST=50 ASKS=1 HOUSE=; r=$(run); ok "$r $(cat "$OUT")" "0 " "...another network than the house's (away from it, say): not that"
+HOUSE=bg SEES=a; r=$(run); ok "$r $(cat "$OUT")" "0 EITHER the router doesn't answer the adapter (wlx0) on 2.4 GHz" "...kept to 2.4 GHz for now, and no answer there: on either band, where it's seen on 5 GHz"
+SEES=; r=$(run); ok "$r $(cat "$OUT")" "0 " "...not where it isn't"
+echo $(( now - 170 )) > "$A_SINCE"
+ST=70 SILENT=0 ASKING=60 HOUSE=a; r=$(run); ok "$r $(cat "$OUT")" "0 " "...waiting for its address: left to it, however long it was off its network before that"
+ASKING=95; r=$(run); ok "$r $(cat "$OUT")" "0 TWO the adapter (wlx0) gets no address on 5 GHz" "...none after a minute and a half: on 2.4 GHz"
+HOUSE=bg SEES=a; r=$(run); ok "$r $(cat "$OUT")" "0 EITHER the adapter (wlx0) gets no address on 2.4 GHz" "...none there either: on either band"
+echo $(( now - 5 )) > "$A_SINCE"; HOUSE=a SEES= ASKING=0
+ST=30 SILENT=3 TWO=1; r=$(run); ok "$r $(grep -c '^REPLUG' "$OUT")" "0 0" "...no answer on 2.4 GHz either: its next tries first"
+SILENT=4; r=$(run); ok "$r $(grep -c '^REPLUG 300 got no answer to its last 4 joins' "$OUT")" "0 1" "...four with no answer: taken off its USB port and put back"
+SILENT=0; echo $(( now - 45 )) > "$A_SINCE"; ago 70 "$A_LOOKED"; r=$(run); ok "$r $(tr '\n' ',' < "$OUT")" "0 JOIN wlx0,OTHER," "...none of the networks it knows joined after half a minute: the house's on its other band, if it's seen there"
+echo $(( now - 200 )) > "$A_SINCE"; r=$(run); ok "$r $(grep -cE '^(NMCLI connection down|HOTSPOT_ON)' "$OUT") $([ -e "$UPLINK" ] || echo gone)" "0 2 gone" "...off for three minutes: wlan0 the way out, as before"
+# --- wlan0 the way out in its place: until the adapter has been on a network for a minute
+ST=100 HOT=1 WLAN0=0; rm -f "$D/held"; r=$(run); ok "$r $(cat "$OUT" "$D/held") $([ -e "$UPLINK" ] || echo not yet)" "1 100 not yet" "...the adapter on a network again, wlan0 on one too: a minute on its own first (one that drops off again at once had the Pi offline three minutes more), held on its band meanwhile"
+ST=30; r=$(run); ok "$r $([ -e "$TOOK" ] && [ ! -s "$TOOK" ] && echo afresh)" "1 afresh" "...off it again meanwhile: its minute starts over"
+echo $(( now - 65 )) > "$TOOK"
+ST=100; r=$(run); ok "$r $(grep -c '^HOTSPOT_ON' "$OUT") $([ -s "$UPLINK" ] && echo out) $([ -e "$TOOK" ] || echo gone)" "0 1 out gone" "...after that minute: the way out again, the hotspot beside it"
+: > "$TOOK"; WLAN0=1; r=$(run); ok "$r $(grep -c '^HOTSPOT_ON' "$OUT")" "0 1" "...at once when wlan0 is on none"
+keep_five() { ST=30; }; WLAN0=0; r=$(run); ok "$r $(grep -c '^HOTSPOT_ON' "$OUT")" "1 0" "...off its network by then (its try at 5 GHz, and the way back, failed): wlan0 left on its own"
+keep_five() { :; }; STUCK=0 SILENT=0 ASKING=0 HOUSE=; rm -f "$D/held"; for ST in 30 50 60 70 100; do r=$(run); done
+ok "$(tr '\n' ' ' < "$D/held")" "70 100 " "...held on its band as soon as it's on an access point, its address come or not"
+"""),
+                 ("a look", r"""
+# --- wlan0's own look, with what it finds stood in for: its state (S), its link (LINK), the hotspot (HOT, PHONES), a known
+# network in range (SEEN) and taking it (TAKES), its password asked for and given again (AGAIN)
+TRAVEL=$D/travel; SINCE=$D/since; LOOKED=$D/looked; IN_RANGE=0
+adapter() { return 1; }; travel() { echo TRAVEL >> "$OUT"; }; known() { echo u-home; }; moved_off() { return 1; }
+hotspot_mode() { [ -n "$MODE" ]; }; on_network() { [ -n "$LINK" ]; }; active() { [ -n "$HOT" ]; }
+hotspot_on() { echo "HOTSPOT $1" >> "$OUT"; }; iw() { [ -z "$PHONES" ] || echo "Station aa:bb"; }
+asked_again() { echo ASKED >> "$OUT"; [ -n "$AGAIN" ]; }
+join_known() { echo JOIN >> "$OUT"; IN_RANGE=${SEEN:-0}; [ -n "$TAKES" ]; }
+nmcli() { case "$*" in "-g GENERAL.STATE device show wlan0") echo "$S (a state)" ;; "connection down Hand Tracker hotspot") echo DOWN >> "$OUT" ;; *) echo "UNEXPECTED nmcli $*" >> "$OUT" ;; esac; }
+look() { # how long without a network (none: with one until now), how often its password was asked for, what's different, then how it's run
+  local off=$1 asked=$2; shift 2
+  local S=30 LINK="" HOT="" PHONES="" SEEN="" TAKES="" AGAIN="" MODE="" how=check
+  while [ $# -gt 0 ]; do case "$1" in *=*) local "$1" ;; *) how=$1 ;; esac; shift; done
+  rm -f "$SINCE" "$ASKED.wlan0" "$LOOKED"; : > "$OUT"; ago 200 "$LOOKED"
+  [ "$off" = none ] || echo $(( now - off )) > "$SINCE"
+  [ "$asked" = 0 ] || echo "$asked" > "$ASKED.wlan0"
+  ( set -- "$how"; source "$D/main.sh" )
+  R=$(tr '\n' ',' < "$OUT"); L=none; [ ! -s "$SINCE" ] || L=$(( now - $(cat "$SINCE") )); [ ! -e "$ASKED.wlan0" ] || L="$L asked"
+}
+look 90 2 S=100 LINK=yes; ok "$R $L" " none" "The hotspot keeper's look: wlan0 on a network: nothing done, and it counts from nothing again"
+look none 0 S=60; ok "$R $L" "ASKED, 0" "...its password asked for: given again, and its time without a network counts from there"
+look none 0 S=60 AGAIN=yes; ok "$R $L" "ASKED, none" "...on it again so: counts from nothing"
+look 100 3 S=60; ok "$R $L" "ASKED, 100 asked" "...asked for more often than that: whoever types it at the desktop let be"
+look 10 0; ok "$R" "ASKED," "...without a network for less than half a minute: waits"
+look 40 0 SEEN=1 TAKES=yes; ok "$R $L" "ASKED,JOIN, none" "...a known one in range joined after that"
+look 40 0; ok "$R" "ASKED,JOIN,HOTSPOT no network," "...none in range: the hotspot"
+look 160 0 SEEN=1; ok "$R" "ASKED,JOIN,LOG a network it knows is in range but didn't take it: trying again," "...one in range that doesn't take it: tried again for three minutes"
+look 185 0 SEEN=1; ok "$R" "ASKED,JOIN,HOTSPOT no network," "...then the hotspot"
+look 160 3 SEEN=1; ok "$R" "ASKED,JOIN,HOTSPOT the network it knows here wants another password," "...its password asked for three times, and waited for: the hotspot then (a desktop's next two minutes went by first)"
+look 60 3 SEEN=1; ok "$R" "ASKED,JOIN,LOG a network it knows is in range but didn't take it: trying again," "...not before that"
+look none 0 SEEN=1 now; ok "$R" "ASKED,JOIN,HOTSPOT no network," "...the hotspot asked for now: at once"
+look 40 0 S=50 SEEN=1; ok "$R" "" "...NetworkManager joining one: left to it"
+look none 0 S=100 HOT=yes PHONES=yes; ok "$R" "" "...the hotspot on with a phone on it: stays"
+look none 0 S=100 HOT=yes; ok "$R" "DOWN,JOIN,HOTSPOT no known network in range," "...nobody on it: a known network looked for, and on again when there's none"
+look none 1 S=100 HOT=yes SEEN=1; ok "$R $L" "DOWN,JOIN,LOG a network it knows is in range but didn't take it: trying again, 0 asked" "...one there that doesn't take it: tried for three minutes from then"
+look none 3 S=100 HOT=yes SEEN=1; ok "$R" "DOWN,JOIN,HOTSPOT the network it knows here wants another password," "...one that wants another password: on again at once"
+look none 0 S=100 HOT=yes MODE=yes; ok "$R" "" "...in hotspot mode it stays on"
+look 40 0 MODE=yes SEEN=1; ok "$R" "HOTSPOT hotspot mode," "...and comes on, whatever's in range"
+"""))
+
+
+def keeper_script():
+    """The hotspot keeper as pi/hotspot-setup.sh writes it."""
+    with open(os.path.join(HERE, "..", "pi", "hotspot-setup.sh"), encoding="utf-8") as f:
+        return f.read().replace("\r\n", "\n").split("<<'SCRIPT'\n", 1)[1].split("\nSCRIPT\n", 1)[0] + "\n"
+
+
+def check_hotspot_keeper_relayed():
+    """The hotspot keeper's RELAYED (its Python): of the user's devices, the ones in this house and in use that Tailscale
+    reaches only by a relay, told by the addresses Tailscale knows them at (pi, 2026-12-23 16:25: the router's 5 GHz not
+    passing on what its devices look for each other with)."""
+    code = keeper_script().split("RELAYED='\n", 1)[1].split("\n'\n", 1)[0]
+    house, other = "1.2.3.4:41641", "5.6.7.8:41641"   # (made up; addresses kept for examples aren't "global")
+    peers = {   # what Tailscale says of each, and its addresses
+        "relayed": (dict(Online=True, Active=True, CurAddr=""), [house, "192.168.7.20:41641", "10.42.0.1:41641", "[fe80::1]:41641"]),
+        "direct": (dict(Online=True, Active=True, CurAddr="192.168.7.21:41641"), [house, "192.168.7.21:41641"]),
+        "elsewhere": (dict(Online=True, Active=True, CurAddr=""), [other, "192.168.7.22:41641"]),
+        "idle": (dict(Online=True, Active=False, CurAddr=""), [house, "192.168.7.23:41641"]),
+        "off": (dict(Online=False, Active=False, CurAddr=""), [house, "192.168.7.24:41641"]),
+        "new": (dict(Online=True, Active=True, CurAddr=""), None)}
+
+    def ask(addrs, here="192.168.7.50/24", peers=peers):
+        status = {"Self": {"Addrs": addrs}, "Peer": {"nodekey:" + k: dict(p, PublicKey="nodekey:" + k) for k, (p, _) in peers.items()} or None}
+        netmap = {"Peers": [{"Key": "nodekey:" + k, "Endpoints": e} for k, (_, e) in peers.items()] or None}
+        p = subprocess.run([sys.executable, "-c", code, here], input=json.dumps(status, indent=2) + "\n" + json.dumps(netmap) + "\n",
+                           capture_output=True, text=True, timeout=60)
+        return p.stdout.split(), p.stderr[-300:]
+    own = [house, "192.168.7.50:41641", "[2001:db8::5]:41641"]
+    check("The hotspot keeper finds the devices in the house that Tailscale reaches only by a relay", ask(own) == (["192.168.7.20"], ""), ask(own))
+    check("...none on another network, where it doesn't know its own address outside, or with no devices",
+          ask(own, "192.168.8.50/24") == ask(None) == ask(own, peers={}) == ([], ""), (ask(own, "192.168.8.50/24"), ask(None), ask(own, peers={})))
 
 
 def check_hotspot_keeper_units():
@@ -1596,40 +2152,104 @@ def check_hotspot_keeper_units():
     (pi's RTL8822BU, 2026-12-21 17:34: after missed beacons, every handshake turned away for 12 minutes, until it was taken
     off its USB port and put back at ten minutes, and on the network 10 s later): taken off it and put back after two
     turned away, at most every five minutes, only when it has been on a network since the Pi started; the one at ten
-    minutes off as before; and only a Wi-Fi's own failed band move taken for its (moved_off). Where bash is (on Windows,
-    Git's), with GNU's stat and touch (not a Mac's)."""
+    minutes off as before; and only a Wi-Fi's own failed band move taken for its (moved_off). And as the router's 5 GHz
+    stops answering (2026-12-23 16:46) or passing on what its devices look for each other with (16:25): on 2.4 GHz
+    meanwhile, 5 GHz tried again after longer and longer. Where bash is (on Windows, Git's), with GNU's stat and touch
+    (not a Mac's)."""
     if sys.platform == "darwin":
         print("SKIP  the hotspot keeper's checks (GNU stat and touch)")
         return
-    if os.name == "nt":
-        bash = next((b for b in (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files (x86)\Git\bin\bash.exe")
-                     if os.path.exists(b)), None)
-    else:
-        bash = shutil.which("bash")
+    bash = git_bash()
     if not bash:
         print("SKIP  the hotspot keeper's checks (no bash)")
         return
-    with open(os.path.join(HERE, "..", "pi", "hotspot-setup.sh"), encoding="utf-8") as f:
-        script = f.read().replace("\r\n", "\n")
-    lines = script.split("<<'SCRIPT'\n", 1)[1].split("\nSCRIPT\n", 1)[0].split("\n")
+    script = keeper_script()
+    lines = script.split("\n")
     parts = []
-    for name in ("age", "replug", "stuck_handshakes", "moved_off", "keep_five", "travel"):
+    for name in KEEPER_PARTS:
         start = next(i for i, l in enumerate(lines) if l.startswith(name + "() {"))
-        end = start if lines[start].rstrip().endswith("}") else next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
+        end = start if re.search(r"}\s*(#.*)?$", lines[start]) else next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
         parts.extend(lines[start:end + 1])
+    main = 'A=""\n' + script.split('\nA=""\n', 1)[1]   # (what it does at each look, after its parts)
     tmp = tempfile.mkdtemp(prefix="ht-keeper-")
+
+    def part(n):
+        folder = os.path.join(tmp, str(n))
+        os.mkdir(folder)
+        for name, text in (("fns.sh", "\n".join(parts) + "\n"), ("t.sh", KEEPER_HEAD + KEEPER_CHECKS[n][1]), ("keeper.sh", script),
+                           ("main.sh", main)):
+            with open(os.path.join(folder, name), "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        d = folder.replace("\\", "/")
+        # (a minute or so on Windows, where each program bash starts takes its time; ten times that on a PC being scanned)
+        return subprocess.run([bash, d + "/t.sh", d], capture_output=True, text=True, timeout=900)
     try:
-        with open(os.path.join(tmp, "fns.sh"), "w", encoding="utf-8", newline="\n") as f:
-            f.write("\n".join(parts) + "\n")
+        with concurrent.futures.ThreadPoolExecutor(len(KEEPER_CHECKS)) as pool:
+            ran = list(pool.map(part, range(len(KEEPER_CHECKS))))
+        whole = subprocess.run([bash, "-n", tmp.replace("\\", "/") + "/0/keeper.sh"], capture_output=True, text=True, timeout=60)
+        check("The hotspot keeper reads right as a whole (bash -n)", whole.returncode == 0, whole.stderr[-400:])
+        for (name, text), p in zip(KEEPER_CHECKS, ran):
+            said = [l for l in p.stdout.splitlines() if l.startswith(("PASS  ", "FAIL  "))]
+            check("The hotspot keeper's checks ran (bash: %s)" % name, p.returncode == 0 and not p.stderr and
+                  len(said) == len(re.findall(r"(?:^|; )ok ", text, re.M)), (len(said), (p.stderr or p.stdout)[-400:]))
+            for l in said:
+                name, _, detail = l[6:].partition(" (got: ")
+                check(name, l.startswith("PASS"), detail[:-1])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_hotspot_installer():
+    """pi/hotspot-setup.sh itself: the saved networks its keeper changes too (kept to 5 GHz, or to 2.4 GHz for now) changed
+    with the keeper's looks held back (a rehearsal, 2026-12-23: `--travel` on a Pi that was a travel router already, and the
+    look started as the hotspot went off kept a network to 5 GHz that had just become wlan0's own); and the house's network
+    on either band again once nothing looks after it. The latter where bash is (on Windows, Git's)."""
+    with open(os.path.join(HERE, "..", "pi", "hotspot-setup.sh"), encoding="utf-8") as f:
+        before, rest = f.read().replace("\r\n", "\n").split("<<'SCRIPT'\n", 1)
+    start, _, rest = rest.split("\nSCRIPT\n", 1)[1].partition("\nhold_keeper\n")
+    held, _, end = rest.partition("\nlet_keeper\n")
+    changes = [len(re.findall(r"nmcli (?:--wait \d+ )?connection (?:modify|add|delete|clone|up|down)\b", t)) for t in (start, held, end)]
+    looks = [("hand-tracker-hotspot.timer" in t, '"$BIN" now' in t) for t in (start, held, end)]
+    check("Setting up the hotspot changes the saved networks with its keeper held back, which looks again only after that",
+          changes[0] == changes[2] == 0 < changes[1] and looks == [(False, False), (False, False), (True, True)], (changes, looks))
+    gone = before.split('= "--remove" ]; then\n', 1)[1].split("\nfi\n", 1)[0]
+    at = [gone.find(w) for w in ("systemctl disable --now", "hold_keeper", "free_five", "nmcli connection delete")]
+    check("...and so does taking it away", -1 not in at and at == sorted(at), at)
+    bash = git_bash()
+    if not bash:
+        print("SKIP  the house's network freed as the hotspot's keeper goes (no bash)")
+        return
+    t = "free_five() {\n" + before.split("\nfree_five() {\n", 1)[1].split("\n}\n", 1)[0] + "\n}\n" + r"""
+FIVE=$1/five; printf 'Home\n' > "$FIVE"
+T='u-two||wlx*|bg|Home
+u-either|||a|Home
+u-low|||bg|Home
+u-five||wlx*|a|Home
+u-own|wlan0||a|Home
+u-cafe||wlx*|bg|Cafe
+u-free||||Home'
+field() { printf '%s\n' "$T" | awk -F'|' -v u="$1" -v n="$2" '$1 == u { print $n }'; }
+nmcli() {
+  local u=${!#}
+  case "$*" in
+    "-t -f UUID,TYPE connection show") printf '%s\n' "$T" | sed 's/|.*/:802-11-wireless/'; echo u-lan:802-3-ethernet ;;
+    "-g connection.interface-name,match.interface-name connection show "*) field "$u" 2; field "$u" 3 ;;
+    "-g 802-11-wireless.band connection show "*) field "$u" 4 ;;
+    "-e no -g 802-11-wireless.ssid connection show "*) field "$u" 5 ;;
+    "connection modify "*" 802-11-wireless.band ") echo "FREED $3" ;;
+    *) echo "UNEXPECTED nmcli $*" ;;
+  esac
+}
+free_five; : > "$FIVE"; echo "with none written down:"; free_five
+"""
+    tmp = tempfile.mkdtemp(prefix="ht-installer-")
+    try:
         with open(os.path.join(tmp, "t.sh"), "w", encoding="utf-8", newline="\n") as f:
-            f.write(KEEPER_CHECKS)
+            f.write(t)
         d = tmp.replace("\\", "/")
-        p = subprocess.run([bash, d + "/t.sh", d], capture_output=True, text=True, timeout=120)
-        said = [l for l in p.stdout.splitlines() if l.startswith(("PASS  ", "FAIL  "))]
-        check("The hotspot keeper's checks ran (bash)", p.returncode == 0 and len(said) == 27, (p.stderr or p.stdout)[-400:])
-        for l in said:
-            name, _, detail = l[6:].partition(" (got: ")
-            check(name, l.startswith("PASS"), detail[:-1])
+        p = subprocess.run([bash, d + "/t.sh", d], capture_output=True, text=True, timeout=300)
+        check("...the house's network is on either band again, where the keeper kept it to one on the adapter (no other network, and not wlan0's own)",
+              p.stdout.splitlines() == ["FREED u-two", "FREED u-either", "FREED u-low", "with none written down:"] and not p.stderr, (p.stdout, p.stderr[-300:]))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1724,6 +2344,7 @@ def check_hotspot_turtle(W, Node, sim):
         window = (look(pi, KATE), tr.on)
         look(pi, later=99), look(pi, KATE)
         tr.on, tr.seconds = False, 0   # (Transmission started again, without it)
+        time.sleep(0.05)   # (later than the look before it: Windows' clock moves in steps of 16 ms)
         again = (look(pi, KATE), tr.on)
         check("...turned off by hand while they're there: left off till they've all left, then on for the next; one Transmission lost as it started again is put back",
               hand == ("manual", "manual", "manual", "manual", False, None, "ours", True) and window == ("manual", False) and again == ("ours", True), (hand, window, again))
@@ -1795,7 +2416,7 @@ def check_wifi_watchdog_units():
     tmp = tempfile.mkdtemp(prefix="ht-wd-")
     with open(os.path.join(HERE, "..", "pi", "wifi-watchdog.sh"), encoding="utf-8") as f:
         script = f.read()
-    code = script.split("cat > \"$CHECK\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    code = script.split("cat > \"$CHECK.new\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
     with open(os.path.join(tmp, "wd.py"), "w", encoding="utf-8") as f:
         f.write(code + "\n")
     stubs = os.path.join(tmp, "stubs")
@@ -1811,13 +2432,13 @@ def check_wifi_watchdog_units():
         with open(path, "w") as f:
             json.dump(w, f)
 
-    def look(n=1, **change):
+    def look(n=1, every=60, **change):
         errors = []
         for _ in range(n):
             with open(path) as f:
                 w = json.load(f)
             w.update(change)
-            w["now"] = w.get("now", 1.8e9) + 60
+            w["now"] = w.get("now", 1.8e9) + every
             world(w)
             env = dict(os.environ, WIFI_WATCHDOG_FAKE=path, WIFI_WATCHDOG_RUN=os.path.join(tmp, "run"),
                        WIFI_WATCHDOG_KEEP=os.path.join(tmp, "keep"), PYTHONPATH=stubs)
@@ -1904,7 +2525,129 @@ def check_wifi_watchdog_units():
     frozen_world(uplink="wlan0", usb=None, driver="brcmfmac")
     w = look(3)
     check("...and wlan0 in the same state isn't taken for an adapter (no replug)", "replug" not in w.get("did", []), w.get("did"))
+    # On a network it receives nothing on, its driver in trouble, though the router answers: the same limits
+    fresh()
+    trouble = dict(kernel=["rtw88_8822bu 4-1:1.0: failed to get tx report from firmware"])
+    world(dict(usb, network="Home", gateway=["192.168.1.254", True], neighbour=None, rx=1))
+    look(1, **trouble)
+    for _ in range(3):
+        w = look(1, **trouble)
+    check("...one that receives nothing, its driver in trouble: put back once, the keeper's stamp set for that too",
+          w.get("did") == ["replug"] and w.get("replugged") in (w["now"], w["now"] - 60) and not w["errors"],
+          (w.get("did"), w.get("replugged", 0) - w["now"], w["errors"]))
+    fresh()
+    world(dict(usb, network="Home", gateway=["192.168.1.254", True], neighbour=None, rx=1, replugged=1.8e9 + 60))
+    looks = []
+    for _ in range(7):
+        looks.append(len(look(1, **trouble).get("did") or []))
+    check("...not within five minutes of the keeper taking it off USB", looks == [0, 0, 0, 0, 0, 1, 1], looks)
+
+    # On a network whose router answers but passes nothing on: joined again after a minute, ten minutes later, ...
+    # though that itself has the Wi-Fi off it a moment (pi, 2026-12-23 04:46 and 04:48: again after two minutes).
+    out = dict(network="Home", uuid="u-home", gateway=["192.168.1.254", True], inet4=False, tailscale=False)
+
+    def joined(w):
+        return [x for x in w.get("did", []) if x.startswith("rejoin ")]
+    fresh()
+    world(out)
+    n = [len(joined(look(1))), len(joined(look(1)))]
+    look(1, network=None, why="connecting (configuring)")
+    n.append(len(joined(look(5, network="Home"))))
+    n.append(len(joined(look(6))))
+    check("Wi-Fi recovery: nothing through a router that answers: the network joined again after a minute, then after ten, "
+          "not sooner for being off it as it's joined", n == [0, 1, 1, 2], n)
+    w = look(1, gateway=["192.168.1.254", True, False], inet4=True)
+    said = [x for x in w.get("said", []) if "gets through Home's router again" in x]
+    n = [len(joined(look(1, gateway=["192.168.1.254", True], inet4=False))), len(joined(look(1)))]
+    check("...over once things get through, of a router that answers no pings too: the next time after a minute again",
+          len(said) == 1 and n == [2, 3], (said, n))
+    for every in (60, 15):  # (a full look, and a quick one)
+        fresh()
+        world(out)
+        look(6)
+        n = [len(joined(look(1, every, network=None, why="disconnected"))), len(joined(look(1, network="Home"))), len(joined(look(1)))]
+        check("...off it by itself some minutes after (its router restarting, say): the next time after a minute again too (%s look)"
+              % ("full" if every == 60 else "quick"), n == [1, 1, 2], n)
+    fresh()
+    world(out)
+    look(2)
+    w = look(2, network="Cafe", uuid="u-cafe")
+    check("...another network's own count", joined(w) == ["rejoin u-home", "rejoin u-cafe"], joined(w))
+    fresh()
+    world(dict(out, rejoined=None))
+    w = look(3)
+    check("...not joined again after all (the keeper at it meanwhile): looked at again at the next look, not ten minutes later",
+          len(joined(w)) == 2 and sum("wasn't joined again after all" in x for x in w.get("said", [])) == 2, (joined(w), w.get("said", [])[-1:]))
+    w = look(5)
+    check("...the keeper at it five times in a row (stuck): not waited for any longer, and ten minutes till the next",
+          joined(w)[2:] == ["rejoin u-home"] * 3 + ["rejoin u-home anyway"], joined(w))
+    fresh()
+    world(out)
+    look(2)
+    w = look(12, rejoined=None)
+    check("...the same later on, once it has been joined again: at each look from when it's due", len(joined(w)) == 1 + 3 and not w["errors"],
+          (joined(w), w["errors"]))
+    n = len(joined(look(1, rejoined=True)))
+    check("...and once it could be, half an hour till the next", (n, len(joined(look(28))), len(joined(look(3)))) == (5, 5, 6), n)
+
+    # What it asks of the Pi itself
+    proc = os.path.join(tmp, "proc")
+    for pid, comm, cmdline in (("10", b"\x81\x8d\xff", b"x\0"), ("11", b"bash", b"bash\0"), ("12", b"unattended-upgr", b"/usr/bin/python3\0/usr/share/unattended-upgrades/unattended-upgrade-shutdown\0--wait-for-signal\0")):
+        os.makedirs(os.path.join(proc, pid))
+        for name, data in (("comm", comm + b"\n"), ("cmdline", cmdline)):
+            with open(os.path.join(proc, pid, name), "wb") as f:
+                f.write(data)
+    with open(os.path.join(tmp, "probe.py"), "w", encoding="utf-8") as f:
+        f.write(WATCHDOG_PROBE)
+    p = subprocess.run([sys.executable, os.path.join(tmp, "probe.py"), proc], capture_output=True, text=True, timeout=60,
+                       env=dict(os.environ, PYTHONPATH=stubs + os.pathsep + tmp))
+    try:
+        got = json.loads(p.stdout)
+    except ValueError:
+        got = {}
+    check("Wi-Fi recovery: packages being installed told from unattended-upgrades' helper that always runs (and a program with an odd name)",
+          got.get("installing") == ["", "unattended-upgr"], got.get("installing") or p.stderr[-400:])
+    check("...a message Tailscale's server passes on isn't Tailscale offline; not reaching the server is",
+          got.get("tailscale") == [True, True, False, False, None], got.get("tailscale"))
+    check("...a network joined again holding the keeper's lock: not without it, nor once it's on another or things get through",
+          got.get("rejoin") == [[True, 1], [None, 0], [None, 0], [None, 0], [True, 1], [True, 1], [None, 0]], got.get("rejoin"))
     shutil.rmtree(tmp, ignore_errors=True)
+
+
+# (run beside the watchdog's own Python, wd.py, with what it asks the Pi stood in for)
+WATCHDOG_PROBE = r"""
+import io, json, os, sys
+import wd
+proc, out = sys.argv[1], {}
+out["installing"] = [wd.installing(proc)]
+os.makedirs(os.path.join(proc, "13"))
+for name, data in (("comm", b"unattended-upgr\n"), ("cmdline", b"/usr/bin/python3\0/usr/bin/unattended-upgrade\0")):
+    with open(os.path.join(proc, "13", name), "wb") as f:
+        f.write(data)
+out["installing"].append(wd.installing(proc))
+def says(health, state="Running", online=True):
+    wd.run = lambda cmd, timeout: json.dumps({"BackendState": state, "Self": {"Online": online}, "Health": health})
+    return wd.Pi().tailscale_online()
+out["tailscale"] = [says(None), says(["The coordination server is reporting a health issue: logged out elsewhere"]),
+                    says(["Unable to connect to the Tailscale coordination server to synchronize the state of your tailnet."]),
+                    says([], online=False), says([], state="Stopped")]
+def rejoin(held, uuid="u-home", through=False, anyway=False):
+    done, left = [], [held]
+    def flock(*a):
+        left[0] -= 1
+        if left[0] >= 0:
+            raise BlockingIOError()
+    wd.fcntl.flock = flock
+    wd.open = lambda *a: io.StringIO()
+    wd.time.sleep = lambda s: None
+    wd.run = lambda cmd, timeout: done.append(cmd) or ""
+    pi = wd.Pi()
+    pi.con_uuid, pi.internet = lambda: uuid, lambda six: through
+    return [pi.rejoin("u-home", anyway), len(done)]
+out["rejoin"] = [rejoin(0), rejoin(1000), rejoin(3, uuid="u-cafe"), rejoin(3, through=True), rejoin(3),
+                 rejoin(1000, anyway=True), rejoin(1000, through=True, anyway=True)]
+print(json.dumps(out))
+"""
 
 
 if __name__ == "__main__":

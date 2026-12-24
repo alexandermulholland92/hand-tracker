@@ -52,6 +52,7 @@ HT_CLUSTER_ROOT_DIR (a folder standing in for /) point it elsewhere; as root, no
 
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -60,6 +61,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 try:
@@ -172,10 +174,36 @@ def apt(args, timeout, env=None, prefix=()):
     return code, out, err
 
 
+AGAIN = (3, 10)  # (seconds before a request is tried again: three times in all)
+
+
+def answered(req, timeout, most=None):
+    """What a request is answered (at most so many bytes). Tried again when it doesn't get through, or stops halfway: one
+    of the hundred files of an update that didn't come (the Wi-Fi off for a moment) had the whole of it wait an hour. Not
+    when the answer is no (404, say; but 429, too many at once, is asked again)."""
+    for wait in AGAIN + (None,):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as res:
+                if most is None:
+                    return res.read()
+                data = res.read(most)
+                if res.length and len(data) < most:  # (read(most) doesn't say so itself)
+                    raise http.client.IncompleteRead(data)
+                return data
+        except urllib.error.HTTPError as e:
+            if wait is None or (e.code < 500 and e.code != 429):
+                raise
+        except OSError:
+            if wait is None:
+                raise
+        except http.client.HTTPException as e:  # (it stopped halfway)
+            if wait is None:
+                raise OSError("it stopped halfway (%s)" % type(e).__name__)
+        time.sleep(wait)
+
+
 def fetch(url, timeout=60):
-    req = urllib.request.Request(url, headers={"User-Agent": "ht-cluster", "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=timeout) as res:
-        return res.read()
+    return answered(urllib.request.Request(url, headers={"User-Agent": "ht-cluster", "Accept": "application/vnd.github+json"}), timeout)
 
 
 def release():
@@ -196,8 +224,7 @@ def main_head():
     make cluster refresh updates faster?" -> "Also drop the 30-min wait"), not a build of the apps."""
     req = urllib.request.Request(GIT + "/%s.git/info/refs?service=git-upload-pack" % REPO, headers={"User-Agent": "git/2 (ht-cluster)"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as res:
-            data = res.read(4 << 20)
+        data = answered(req, 60, 4 << 20)
     except OSError as e:
         raise Failed("Couldn't read main's newest commit from GitHub: %s" % e)
     m = re.search(rb"([0-9a-f]{40}) refs/heads/main(?![\w/.-])", data)
@@ -1100,9 +1127,12 @@ def wifi_band(band):
         return {"band": band, "channel": int(channel), "on": True}
     why = last_lines(err or out, 1)
     run(["nmcli", "connection", "modify", con, "802-11-wireless.band", old_band, "802-11-wireless.channel", old_ch], 30)
-    run(["nmcli", "--wait", "30", "connection", "up", con], 60)
-    raise Failed("it didn't start on %s (%s): back on %s" % ("5 GHz" if band == "a" else "2.4 GHz", why,
-                                                             "5 GHz" if old_band == "a" else "2.4 GHz"))
+    code, _, _ = run(["nmcli", "--wait", "30", "connection", "up", con], 60)
+    new, old = ("5 GHz", "2.4 GHz") if band == "a" else ("2.4 GHz", "5 GHz")
+    if old_band == band:
+        old = new
+    raise Failed("it didn't start on %s (%s): %s" % (new, why, "back on %s" % old if code == 0 else
+                                                     "nor on %s again just now (its keeper goes on trying)" % old))
 
 
 LEASES = "/var/lib/NetworkManager/dnsmasq-wlan0.leases"
@@ -1170,7 +1200,7 @@ def main():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            print(json.dumps({"ok": False, "error": "Another update is going on; try again in a while."}))
+            print(json.dumps({"ok": False, "busy": True, "error": "Another update is going on; try again in a while."}))
             return 1
     started = time.time()
     try:

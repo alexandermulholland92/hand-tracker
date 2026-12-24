@@ -36,7 +36,8 @@ if [ "${1:-}" = "--remove" ]; then
   exit 0
 fi
 
-cat > "$CHECK" <<'EOF'
+# (Written beside the one in use, and put in its place only when it's whole.)
+cat > "$CHECK.new" <<'EOF'
 #!/bin/bash
 # hand-tracker-tailscale-watchdog: one look (pi/tailscale-watchdog.sh). Restarts tailscaled after 3
 # offline looks in a row while there's a default route (IPv4 or IPv6) and the internet answers through
@@ -88,7 +89,8 @@ except Exception:
 state = d.get("BackendState")
 if state == "Stopped":
     print("off"); sys.exit()           # (tailscale down: on purpose)
-health = " ".join(d.get("Health") or []).lower()
+# (what its server passes on, "The coordination server is reporting a health issue: ...", came through it)
+health = " ".join(h for h in (str(h).lower() for h in d.get("Health") or []) if "coordination server is reporting" not in h)
 if state != "Running":
     print("bad state " + str(state))
 elif not (d.get("Self") or {}).get("Online"):
@@ -127,7 +129,13 @@ echo "$now" > "$STATE/restarted"
 echo 0 > "$STATE/bad"
 systemctl restart tailscaled
 EOF
-chmod 755 "$CHECK"
+if ! bash -n "$CHECK.new"; then
+  rm -f "$CHECK.new"
+  echo "This copy of tailscale-watchdog.sh is damaged: nothing is changed." >&2
+  exit 1
+fi
+chmod 755 "$CHECK.new"
+mv -f "$CHECK.new" "$CHECK"
 
 cat > "$UNIT.service" <<EOF
 [Unit]

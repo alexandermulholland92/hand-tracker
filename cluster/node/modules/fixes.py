@@ -81,6 +81,7 @@ WIFI = FIXES[0][4]
 BY_HAND = "by hand"  # (put in before this module, with no script of this service's to compare with yet)
 RETRY_AFTER = 3600
 NOT_HERE = "Not in this device's version of the service yet"
+BUSY = "Waiting: another update is going on"
 TEST_SAYS = ("Back on", "Not back", "Reloading the Wi-Fi driver didn't")
 RESTART = {"usb-current"}  # (fixes taking effect at the Pi's next restart: a warning until then, when they say so)
 
@@ -182,8 +183,9 @@ def one(node, mem, key, name, short, marks, retry):
     here = is_in(node, marks)
     cur = script_sha(node, name)
     on = bool(node.setting("fixes", key))
-    if here and name not in rec:
-        # On the Pi already (put in by hand): taken as it is, not run again until a newer script comes.
+    if here and name not in rec and not (mem.get("failed") or {}).get(name):
+        # On the Pi already (put in by hand): taken as it is, not run again until a newer script comes. (Not one whose
+        # own putting in stopped halfway, with some of its files there: tried again, or taken off when it's switched off.)
         rec[name] = cur or BY_HAND
         mem.save()
         if not on:
@@ -220,6 +222,11 @@ def one(node, mem, key, name, short, marks, retry):
         return
     _state[name] = doing
     answer = node.root(job, name, timeout=900)
+    if answer.get("busy"):  # (asked again at the next look, not an hour later as after a failure)
+        _state[name] = BUSY
+        if retry:  # ("Try the fixes again": kept for then)
+            _asked["retry"] = True
+        return
     if not answer.get("ok"):
         error = device_words(answer.get("error") or ("it didn't go in" if on else "it didn't come off"))
         note_failure(mem, name, target, error, missing=bool(answer.get("missing")))

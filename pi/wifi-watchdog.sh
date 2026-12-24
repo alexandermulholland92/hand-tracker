@@ -50,10 +50,11 @@
 #
 # A travel router (pi/hotspot-setup.sh --travel: a USB Wi-Fi adapter the way out, wlan0 the hotspot beside
 # it): while the hotspot's keeper has the adapter as the way out, all of the above looks after the adapter
-# instead of wlan0, but for two things: the adapter off a network is the keeper's to see to (it falls back
-# to wlan0 after 3 minutes, and takes the adapter off its USB port and puts it back after 10), and in place
-# of its driver being reloaded, the adapter is taken off its USB port and put back (on a network whose
-# router and everything else on it stay silent). The Pi isn't restarted for it.
+# instead of wlan0, but for two things: the adapter off a network is the keeper's to see to (it joins it
+# again, on the router's 2.4 GHz where its 5 GHz doesn't answer; falls back to wlan0 after 3 minutes; and
+# takes an adapter that's stuck off its USB port and puts it back), and in place of its driver being
+# reloaded, the adapter is taken off its USB port and put back (on a network whose router and everything
+# else on it stay silent), at most every 5 minutes. The Pi isn't restarted for it.
 # Everything it does goes to the journal:
 #     journalctl -t hand-tracker-wifi-watchdog
 #     hand-tracker-wifi-watchdog status        (what it has seen)
@@ -94,7 +95,8 @@ if ! grep -q '^brcmfmac ' /proc/modules; then
   exit 1
 fi
 
-cat > "$CHECK" <<'PY'
+# (Written beside the one in use, and put in its place only when it's whole.)
+cat > "$CHECK.new" <<'PY'
 #!/usr/bin/python3
 # hand-tracker-wifi-watchdog (from pi/wifi-watchdog.sh): one look at the Wi-Fi, every 15 s (its timer): all of
 # it once a minute (look), in between only whether anything gets through the router (quick).
@@ -183,6 +185,27 @@ def clip_open(proc="/proc"):
                 continue
             if CLIP.search(target):
                 return os.path.basename(target)
+    return ""
+
+
+def installing(proc="/proc"):
+    """The program installing packages now (its name), or "". (unattended-upgrades' helper that only waits for a
+    shutdown always runs where that's installed, and its name's first 15 letters, all that's kept there, are the
+    same as the one installing: told apart by its command line.)"""
+    for pid in os.listdir(proc):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc, pid, "comm"), errors="replace") as f:   # (a program can give itself any name)
+                name = f.read().strip()
+            if name == "unattended-upgr":
+                with open(os.path.join(proc, pid, "cmdline"), "rb") as f:
+                    if b"unattended-upgrade-shutdown" in f.read():
+                        continue
+        except OSError:
+            continue
+        if name in ("dpkg", "apt", "apt-get", "unattended-upgr"):
+            return name
     return ""
 
 
@@ -306,7 +329,9 @@ class Pi:
         state = d.get("BackendState") if isinstance(d, dict) else None
         if state in (None, "Stopped", "NoState", "NeedsLogin", "NeedsMachineAuth"):
             return None
-        health = " ".join(str(h) for h in (d.get("Health") or [])).lower()
+        # (what its server passes on, "The coordination server is reporting a health issue: ...", came through it)
+        health = " ".join(h for h in (str(h).lower() for h in (d.get("Health") or []))
+                          if "coordination server is reporting" not in h)
         return (state == "Running" and bool((d.get("Self") or {}).get("Online")) and
                 not any(w in health for w in ("coordination server", "logged out", "home derp", "not connected")))
 
@@ -343,20 +368,29 @@ class Pi:
         except (OSError, subprocess.SubprocessError):
             return False
 
-    def rejoin(self, uuid):
+    def rejoin(self, uuid, anyway=False):
         """wlan0 joins that saved network again (holding the hotspot's keeper's lock, as it does when it joins
-        one). Whether it's on it then."""
+        one). Whether it's on it then; None when it wasn't joined again after all: the keeper was at it for a minute
+        (anyway: joined all the same then), or had it on another network, or things got through again, meanwhile."""
         try:
             lock = open("/run/hand-tracker-hotspot.lock", "a")
         except OSError:
             lock = None
         try:
-            for _ in range(60 if lock else 0):
+            waited = 0
+            while lock:
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     break
                 except BlockingIOError:
+                    if waited >= 60:
+                        if anyway:
+                            break
+                        return None
+                    waited += 1
                     time.sleep(1)
+            if waited and (self.con_uuid() != uuid or self.internet(False)):
+                return None
             return run(["nmcli", "--wait", "45", "connection", "up", uuid, "ifname", IF], 60) is not None
         finally:
             if lock:
@@ -421,15 +455,9 @@ class Pi:
 
     def busy(self):
         """Why a restart should wait just now ("" when it needn't)."""
-        for pid in os.listdir("/proc"):
-            if pid.isdigit():
-                try:
-                    with open("/proc/%s/comm" % pid) as f:
-                        name = f.read().strip()
-                except OSError:
-                    continue
-                if name in ("dpkg", "apt", "apt-get", "unattended-upgr"):
-                    return "packages are being installed (%s)" % name
+        name = installing()
+        if name:
+            return "packages are being installed (%s)" % name
         # A clip being recorded (Sentry mode's, the baby monitor's, a take's): a restart would cut it short
         clip = clip_open()
         if clip:
@@ -593,10 +621,10 @@ class Fake(Pi):
             self._keep()
         return True
 
-    def rejoin(self, uuid):
-        self.w.setdefault("did", []).append("rejoin " + uuid)
+    def rejoin(self, uuid, anyway=False):
+        self.w.setdefault("did", []).append("rejoin " + uuid + (" anyway" if anyway else ""))
         self._keep()
-        return True
+        return True if anyway else self.w.get("rejoined", True)
 
     def joins(self, cursor):
         events, self.w["joins"] = self.w.get("joins", []), []   # (each seen once)
@@ -693,7 +721,14 @@ def blocked(pi):
     return pi.busy()
 
 
+def replugged_lately(pi):
+    """Whether a travel router's adapter was off its USB port less than REPLUG_GAP ago (by the hotspot's keeper too)."""
+    return bool(USB) and pi.now() - pi.replugged() < REPLUG_GAP
+
+
 def reload(pi, s):
+    if USB:
+        pi.mark_replugged()   # (first: the keeper doesn't take it off USB as well meanwhile)
     ok, how = pi.reload()
     _, s["cursor"] = pi.kernel(s.get("cursor"))   # (the reload's own lines aren't trouble)
     s.update(reloaded=pi.now(), sinceReload=0, afterTrouble=0, reloads=s.get("reloads", 0) + 1)
@@ -728,7 +763,7 @@ def restart_or_wait(pi, s):
         pi.say("The Wi-Fi chip is still in trouble, but the Pi isn't restarted now: %s. Meanwhile its driver is reloaded again every half hour.%s"
                % (why, "" if "another way out" in why or "restarted for this" in why or "USB Wi-Fi adapter" in why
                      else " The Pi is restarted once that's over."))
-    if s["sinceReload"] >= AFTER + AGAIN:
+    if s["sinceReload"] >= AFTER + AGAIN and not replugged_lately(pi):
         pi.say("Reloading the Wi-Fi driver again (the Pi isn't restarted: %s)." % why)
         reload(pi, s)
 
@@ -888,6 +923,29 @@ def v6_off_network(pi, s):
         return
 
 
+def net_again(pi, s, name):
+    """Whether the internet gets through (over IPv4, or Tailscale reaching its servers): what no_way_out counts is
+    over then, said when the network was joined again for it."""
+    if not (pi.internet(False) or pi.tailscale_online() is True):
+        return False
+    n = s.pop("noNet", None)
+    if n and n.get("rejoins") and n.get("name", name) == name:
+        pi.say("The internet gets through %s's router again, %s after it stopped (the network joined again %d time%s)."
+               % (name, minutes(max(1, int((pi.now() - n["since"]) // 60))), n["rejoins"],
+                  "" if n["rejoins"] == 1 else "s"))
+    return True
+
+
+def forget_no_net(pi, s, off=False):
+    """The minute no_way_out counts let go of (off a network, say, or its router silent). But not once the network has
+    been joined again for it: that has the Wi-Fi off it for a moment, and the next time waits its turn (NO_NET_GAP)
+    until the internet gets through again (pi, 2026-12-23 04:46 and 04:48: joined again after two minutes, not ten),
+    or the Wi-Fi goes off the network by itself, more than three minutes after (its router restarting, say)."""
+    n = s.get("noNet") or {}
+    if not n.get("rejoins") or (off and pi.now() - n["at"] > 180):
+        s.pop("noNet", None)
+
+
 def no_way_out(pi, s, name, gw):
     """wlan0 on a network whose router answers its pings, but nothing gets through to the internet over IPv4
     and Tailscale (where it's here and on) doesn't reach its servers: the network joined again once that has
@@ -896,16 +954,11 @@ def no_way_out(pi, s, name, gw):
     network again brought it all back within seconds). Not while Hand Tracker records or saves a take or
     packages are being installed (it waits for those). When that doesn't help, joined again after
     NO_NET_GAP (10 minutes, half an hour, then hourly)."""
-    n = s.get("noNet")
-    if pi.internet(False) or pi.tailscale_online() is True:
-        if n and n.get("rejoins"):
-            pi.say("The internet gets through %s's router again, %s after it stopped (the network joined again %d time%s)."
-                   % (name, minutes(max(1, int((pi.now() - n["since"]) // 60))), n["rejoins"],
-                      "" if n["rejoins"] == 1 else "s"))
-        s.pop("noNet", None)
+    if net_again(pi, s, name):
         return
-    if not n:
-        n = s["noNet"] = {"since": pi.now(), "looks": 0, "rejoins": 0}
+    n = s.get("noNet")
+    if not n or n.get("name", name) != name:   # (another network than the one counted: its own minute)
+        n = s["noNet"] = {"since": pi.now(), "looks": 0, "rejoins": 0, "name": name}
     n["looks"] += 1
     if pi.now() - n["since"] < NO_NET - 3:
         return   # (3 s to spare: the timer's looks come a little early or late)
@@ -922,12 +975,20 @@ def no_way_out(pi, s, name, gw):
     uuid = pi.con_uuid()
     if not uuid:
         return
+    last = n.get("at")
     n["rejoins"] += 1
     n["at"] = pi.now()
     pi.say("On %s, its router (%s) answers, but nothing has got through it to the internet for %s (Tailscale "
            "offline too): joining %s again%s." % (name, gw, how_long(pi.now() - n["since"]), name,
                                                   "" if n["rejoins"] == 1 else " (time %d)" % n["rejoins"]))
-    if not pi.rejoin(uuid):
+    done = pi.rejoin(uuid, n.get("held", 0) >= 5)   # (the keeper at it five times in a row: stuck, not waited for)
+    n["held"] = n.get("held", 0) + 1 if done is None else 0
+    if done is None:
+        n["rejoins"] -= 1   # (looked at afresh next time)
+        n["at"] = last
+        pi.say("%s wasn't joined again after all: the hotspot's keeper was joining a network, or things got through "
+               "again, meanwhile." % name)
+    elif not done:
         pi.say("Joining %s again didn't work (NetworkManager refused, or took over a minute)." % name)
 
 
@@ -964,7 +1025,6 @@ def adapter_frozen(pi, s, name, gw, pinged, trouble):
               " (its driver: \"%s\")" % s["frozenLine"] if s.get("frozenLine") else ""))
     for k in FROZEN_KEYS:
         s.pop(k, None)
-    pi.mark_replugged()   # (first: the keeper doesn't take it off USB as well meanwhile)
     reload(pi, s)
     return "replugged"
 
@@ -977,7 +1037,8 @@ def quick(pi, s):
         return   # (the internet answers: nothing more to look at)
     name, _ = pi.network()
     if not name or name.startswith("the hotspot") or fallback_on():
-        s.pop("noNet", None)   # (off a network, on the hotspot, or the IPv6 fallback on: the full looks' cases)
+        # (off a network, on the hotspot, or the IPv6 fallback on: the full looks' cases)
+        forget_no_net(pi, s, not name or name.startswith("the hotspot"))
         return
     if s.get("routerOnly"):
         return   # (its router has stopped by itself: the full looks watch for it to answer again)
@@ -1010,13 +1071,13 @@ def look(pi, s):
         gw, answers, pinged = pi.gateway()
         stuck = adapter_frozen(pi, s, name, gw, pinged, trouble) if USB else ""
         if stuck:
-            s.pop("noNet", None)
+            forget_no_net(pi, s)
             why = ("nothing got through the adapter: taken off its USB port and put back" if stuck == "replugged" else
                    "nothing gets through the adapter, nor does anything else on its network answer")
         elif v6_on_network(pi, s, name, gw, pinged):
-            s.pop("noNet", None)   # (through over IPv6 while its router's IPv4 is out: nothing to reload)
+            forget_no_net(pi, s)   # (through over IPv6 while its router's IPv4 is out: nothing to reload)
         elif answers is False:
-            s.pop("noNet", None)
+            forget_no_net(pi, s)
             other = pi.neighbour(gw)
             if other:
                 # (wlan0 reaches its network: the router has stopped by itself, and reloading wlan0 wouldn't help)
@@ -1034,9 +1095,11 @@ def look(pi, s):
             if gw and pinged and not fallback_on():
                 no_way_out(pi, s, name, gw)   # (its router answers: does anything get through it?)
             else:
-                s.pop("noNet", None)
+                forget_no_net(pi, s)
+                if s.get("noNet"):
+                    net_again(pi, s, name)   # (one that answers no pings)
     else:
-        s.pop("noNet", None)
+        forget_no_net(pi, s, True)
         for k in FROZEN_KEYS:
             s.pop(k, None)
         if not name:
@@ -1059,7 +1122,9 @@ def look(pi, s):
     if s.get("reloaded") is None:
         s["troubled"] = (s.get("troubled", []) + [len(trouble)])[-BAD:]
         s["silent"] = (s.get("silent", []) + [1 if silent else 0])[-BAD:]
-        if s["bad"] >= BAD and sum(1 for n in s["troubled"] if n) >= TROUBLED and not (USB and not name):
+        if replugged_lately(pi):
+            pass   # (given its five minutes first)
+        elif s["bad"] >= BAD and sum(1 for n in s["troubled"] if n) >= TROUBLED and not (USB and not name):
             # (a travel router's adapter off a network: the hotspot's keeper's to see to, not this)
             pi.say("Off the network for %s (%s), the Wi-Fi chip in trouble (%d of its driver's lines, the last \"%s\"): reloading its driver."
                    % (minutes(s["bad"]), why or "nothing received", sum(s["troubled"]), s.get("lastTrouble")))
@@ -1086,6 +1151,8 @@ def reload_now(pi, s):
     if pi.exists():
         s["seen"] = True
     pi.say("Reloading the Wi-Fi driver now, as asked (a test).")
+    if USB:
+        pi.mark_replugged()
     ok, how = pi.reload()
     _, s["cursor"] = pi.kernel(s.get("cursor"))
     if not ok:
@@ -1175,7 +1242,13 @@ def main():
 if __name__ == "__main__":
     sys.exit(main())
 PY
-chmod 755 "$CHECK"
+if ! python3 -I -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")' "$CHECK.new"; then
+  rm -f "$CHECK.new"
+  echo "This copy of wifi-watchdog.sh is damaged: nothing is changed." >&2
+  exit 1
+fi
+chmod 755 "$CHECK.new"
+mv -f "$CHECK.new" "$CHECK"
 
 cat > "$UNIT.service" <<EOF
 [Unit]
