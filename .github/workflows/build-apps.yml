@@ -140,20 +140,26 @@ jobs:
       # cameras and the Kinect need (build/linux/*-oak.sh, *-kinect.sh), the OAK helper where Python
       # can read it and the Kinect's helper (its own check passing where it's installed), Remote
       # Recording and 3D Models with their own OAK and Kinect rules, Hand Mouse with its own virtual
-      # mouse rule, Recording Converter and Plant & Fungus Namer with none; removing those five leaves Hand Tracker's.
+      # mouse rule and no other, and all but Hand Mouse with their own rule for VITURE's glasses (*-viture.sh; Recording
+      # Converter, Plant & Fungus Namer, Cluster and Cluster Call no other); removing those five leaves Hand Tracker's.
       - name: Install and remove the packages
         run: |
+          set -x # (the log's last line: the check that didn't pass)
           sudo apt-get update -q
           sudo apt-get install -y -q ./dist/hand-tracker_*_amd64.deb ./dist/hand-mouse_*_amd64.deb ./dist/remote-recording_*_amd64.deb ./dist/recording-converter_*_amd64.deb ./dist/3d-models_*_amd64.deb ./dist/plant-fungus-namer_*_amd64.deb ./dist/hand-tracker-cluster_*_amd64.deb ./dist/cluster-call_*_amd64.deb
           test -L /usr/bin/cluster-call
           test -d "/opt/Cluster Call/resources"
-          test -z "$(ls /lib/udev/rules.d | grep cluster-call)"
+          test "$(ls /lib/udev/rules.d | grep cluster-call)" = 80-cluster-call-viture.rules
+          grep -q 'idVendor}=="35ca"' /lib/udev/rules.d/80-cluster-call-viture.rules
           sudo apt-get remove -y -q cluster-call
           test ! -e "/opt/Cluster Call/resources"
+          test ! -e /lib/udev/rules.d/80-cluster-call-viture.rules
           test -L /usr/bin/hand-tracker-cluster
-          test -z "$(ls /lib/udev/rules.d | grep hand-tracker-cluster)"
+          test "$(ls /lib/udev/rules.d | grep hand-tracker-cluster)" = 80-hand-tracker-cluster-viture.rules
           sudo apt-get remove -y -q hand-tracker-cluster
           test ! -e "/opt/Cluster/resources"
+          test ! -e /lib/udev/rules.d/80-hand-tracker-cluster-viture.rules
+          grep -q 'idVendor}=="35ca"' /lib/udev/rules.d/80-hand-tracker-viture.rules
           grep -q 'idVendor}=="03e7"' /lib/udev/rules.d/80-hand-tracker-oak.rules
           test -L /usr/bin/hand-tracker
           test -f "/opt/Hand Tracker/resources/app.asar.unpacked/oak/oak_bridge.py"
@@ -163,25 +169,28 @@ jobs:
           "/opt/Hand Tracker/resources/app.asar.unpacked/kinect/bin/linux-x64/kinect360-helper" --selftest | grep -a -q '"ok":true'
           grep -q 'idVendor}=="03e7"' /lib/udev/rules.d/80-remote-recording-oak.rules
           grep -q 'idProduct}=="02c4"' /lib/udev/rules.d/80-remote-recording-kinect.rules
+          grep -q 'idVendor}=="35ca"' /lib/udev/rules.d/80-remote-recording-viture.rules
           test -x "/opt/Remote Recording/resources/app.asar.unpacked/kinect/bin/linux-x64/kinect2-helper"
           test -L /usr/bin/remote-recording
           test -f "/opt/Remote Recording/resources/app.asar.unpacked/oak/oak_bridge.py"
           grep -q uinput /lib/udev/rules.d/70-hand-mouse-uinput.rules
+          test "$(ls /lib/udev/rules.d | grep hand-mouse)" = 70-hand-mouse-uinput.rules
           test -L /usr/bin/hand-mouse
           test -d "/opt/Hand Mouse/resources"
           test -L /usr/bin/recording-converter
           test -d "/opt/Recording Converter/resources"
-          test -z "$(ls /lib/udev/rules.d | grep recording-converter)"
+          test "$(ls /lib/udev/rules.d | grep recording-converter)" = 80-recording-converter-viture.rules
           test -L /usr/bin/3d-models
           test -d "/opt/3D Models/resources"
           grep -q 'idVendor}=="03e7"' /lib/udev/rules.d/80-3d-models-oak.rules
           grep -q 'idProduct}=="02c4"' /lib/udev/rules.d/80-3d-models-kinect.rules
+          grep -q 'idVendor}=="35ca"' /lib/udev/rules.d/80-3d-models-viture.rules
           test -x "/opt/3D Models/resources/app.asar.unpacked/kinect/bin/linux-x64/kinect2-helper"
           test -L /usr/bin/plant-fungus-namer
           test -x "$(readlink -f /usr/bin/plant-fungus-namer)"
           test -d "/opt/Plant & Fungus Namer/resources"
           grep -q '^Exec="/opt/Plant & Fungus Namer/plant-fungus-namer"' /usr/share/applications/plant-fungus-namer.desktop
-          test -z "$(ls /lib/udev/rules.d | grep plant-fungus-namer)"
+          test "$(ls /lib/udev/rules.d | grep plant-fungus-namer)" = 80-plant-fungus-namer-viture.rules
           sudo apt-get remove -y -q hand-mouse remote-recording recording-converter 3d-models plant-fungus-namer
           test ! -e "/opt/Recording Converter/resources"
           test ! -e "/opt/Plant & Fungus Namer/resources"
@@ -191,10 +200,13 @@ jobs:
           test ! -e /lib/udev/rules.d/80-remote-recording-oak.rules
           test ! -e /lib/udev/rules.d/80-remote-recording-kinect.rules
           test ! -e /lib/udev/rules.d/70-hand-mouse-uinput.rules
+          test -z "$(ls /lib/udev/rules.d | grep viture | grep -v '^80-hand-tracker-viture.rules$')"
           test -e /lib/udev/rules.d/80-hand-tracker-oak.rules
+          test -e /lib/udev/rules.d/80-hand-tracker-viture.rules
           sudo apt-get remove -y -q hand-tracker
           test ! -e /lib/udev/rules.d/80-hand-tracker-oak.rules
           test ! -e /lib/udev/rules.d/80-hand-tracker-kinect.rules
+          test ! -e /lib/udev/rules.d/80-hand-tracker-viture.rules
           echo "Installed and removed cleanly, side by side, each with its own rules"
 
       - uses: actions/upload-artifact@v4
