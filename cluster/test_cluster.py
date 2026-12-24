@@ -1862,12 +1862,13 @@ ok "$(unanswered wlx0)" 2 "...its joins without an answer counted since it was l
 JK=$K3; P=$(unanswered wlx0); JK=$(printf '%s\n' "$K1" "$K3"); P="$P $(unanswered wlx0)"; JK=$(printf '%s\n' "$K3" "$K2")
 ok "$P $(unanswered wlx0)" "0 1 1" "...not one the router asked to come back in a moment, holding its join from before: that's an answer"
 # --- how long it has been asking for its address (asking), by NetworkManager's log
-read -r up _ < /proc/uptime
-line() { printf '[%12s.123456] pi NetworkManager[812]: <info>  [1703.1] device (%s): state change: %s\n' "$(( ${up%.*} - $1 ))" "$2" "$3"; }
+# (a computer only just started, as GitHub's can be, hasn't been on for 95 seconds: half the time it has, then)
+read -r up _ < /proc/uptime; up=${up%.*}; onfor=$(( up > 100 ? 95 : up / 2 ))
+line() { printf '[%12s.123456] pi NetworkManager[812]: <info>  [1703.1] device (%s): state change: %s\n' "$(( up - $1 ))" "$2" "$3"; }
 journalctl() { printf '%s\n' "$JL"; }
-JL=$(line 5 wlan0 "disconnected -> prepare (reason 'none')"; line 95 wlx0 "config -> ip-config (reason 'none')"; line 96 wlx0 "prepare -> config (reason 'none')")
-n=$(asking wlx0); ok "$(( n >= 95 && n < 215 ))" 1 "...how long it has been asking for its address, by NetworkManager's log"
-JL=$(line 3 wlx0 "ip-config -> failed (reason 'ip-config-unavailable')"; line 95 wlx0 "config -> ip-config (reason 'none')"); P=$(asking wlx0); JL=
+JL=$(line 5 wlan0 "disconnected -> prepare (reason 'none')"; line "$onfor" wlx0 "config -> ip-config (reason 'none')"; line $(( onfor + 1 )) wlx0 "prepare -> config (reason 'none')")
+n=$(asking wlx0); ok "$(( n >= onfor && n < onfor + 120 ))" 1 "...how long it has been asking for its address, by NetworkManager's log"
+JL=$(line 3 wlx0 "ip-config -> failed (reason 'ip-config-unavailable')"; line "$onfor" wlx0 "config -> ip-config (reason 'none')"); P=$(asking wlx0); JL=
 ok "$P $(asking wlx0)" "0 0" "...not once that's over, or before it does"
 # --- a time kept in a file (how_long)
 rm -f "$D/t"; P="$(how_long "$D/t")"; : > "$D/t"; P="$P $(how_long "$D/t")"; echo $(( now - 70 )) > "$D/t"
