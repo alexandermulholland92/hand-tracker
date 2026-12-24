@@ -787,10 +787,11 @@ public class RigServerPlugin extends Plugin {
             send(out, 200, "text/html; charset=utf-8", asset("remote-client.html"), CSP);
             return;
         }
-        if ("GET".equals(r.method) && ("/remote-client.js".equals(r.path) || "/screen-modes.js".equals(r.path) || "/view-zoom.js".equals(r.path) || "/appearance.js".equals(r.path) || "/plant-namer-ui.js".equals(r.path))) {
+        if ("GET".equals(r.method) && ("/remote-client.js".equals(r.path) || "/screen-modes.js".equals(r.path) || "/view-zoom.js".equals(r.path) || "/appearance.js".equals(r.path) || "/plant-namer-ui.js".equals(r.path)
+                || "/glasses.js".equals(r.path) || "/glasses-view.js".equals(r.path))) {
             // (screen-modes.js: full screen and picture-in-picture for a camera; view-zoom.js: a picture zoomed on that
             // screen; appearance.js: the page's look;
-            // plant-namer-ui.js: the plant namer's look, a beta)
+            // plant-namer-ui.js: the plant namer's look, a beta; glasses.js, glasses-view.js: XR glasses)
             send(out, 200, "text/javascript; charset=utf-8", asset(r.path.substring(1)), null);
             return;
         }

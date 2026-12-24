@@ -40,6 +40,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(RemotePlugin.class);
         // (every app: full screen and picture-in-picture for its main view, a call or a camera: screen-modes.js)
         registerPlugin(ScreenPlugin.class);
+        // (every app too: XR glasses plugged into the phone, their head tracking and their own screen: glasses.js, glasses-view.js)
+        registerPlugin(GlassesPlugin.class);
         // Cluster Call's calls (src/calls: by name): in Cluster Call, and in Cluster (its Call tab) and Hand Tracker (its
         // Cluster Call page, at the top of its own: the user, 2026-11-29); which of them takes the phone's calls: CallHost.java.
         if (call || cluster || full) {

@@ -24,8 +24,9 @@
  *   const remote = new RemoteRecordServer({ keyStore, page: (name) => text, host, ask, onWantPreviews, wifi, hotspot });
  *     wifi: { available(), status() -> { connecting, last }, list() -> { current, networks },
  *             connect(ssid, password) -> { ok, message } } or null; hotspot() -> its address or null
- *     (page("html") / page("js") / page("screen") / page("theme") / page("look") / page("namer"): remote-client.html /
- *     remote-client.js / screen-modes.js / view-zoom.js / theme.css / appearance.js / plant-namer-ui.js)
+ *     (page("html") / page("js") / page("screen") / page("theme") / page("look") / page("namer") / page("glasses") /
+ *     page("glasses-view"): remote-client.html / remote-client.js / screen-modes.js / view-zoom.js / theme.css /
+ *     appearance.js / plant-namer-ui.js / glasses.js / glasses-view.js)
  *   await remote.start();   // -> status { on, port, addresses: [{ address, kind }], urls: [{ kind, url, keyed }], viewer }
  *   remote.on("status", (s) => …); remote.newKey(); remote.stop();
  *   remote.setState(state); // what the page shows, from the main window (about twice a second)
@@ -1486,6 +1487,9 @@ class RemoteRecordServer extends EventEmitter {
     if (req.method === "GET" && url.pathname === "/appearance.js") return this.send(res, 200, this.page("look"), "text/javascript; charset=utf-8");
     // (the plant namer's look, a beta: plant-namer-ui.js; the naming is done here, plantName below)
     if (req.method === "GET" && url.pathname === "/plant-namer-ui.js") return this.send(res, 200, this.page("namer"), "text/javascript; charset=utf-8");
+    // (a camera in XR glasses: glasses.js, glasses-view.js; 2026-12-24)
+    if (req.method === "GET" && url.pathname === "/glasses.js") return this.send(res, 200, this.page("glasses"), "text/javascript; charset=utf-8");
+    if (req.method === "GET" && url.pathname === "/glasses-view.js") return this.send(res, 200, this.page("glasses-view"), "text/javascript; charset=utf-8");
     if (!url.pathname.startsWith("/api/")) return this.send(res, 404, { error: "Not found" });
     // ---------- Home Assistant (the user, 2026-11-26: "make the video be able to be linked to home assistant") ----------
     // An alert's photo or clip by the signed link sent to Home Assistant's webhook with it (haLink): that file only.

@@ -362,7 +362,7 @@
       if (all.some((d) => d.kind === "videoinput")) break;
       await sleep(400);
     }
-    let webcams = all.filter((d) => d.kind === "videoinput").map((d, i) => [d.deviceId, d.label || `Camera ${i + 1}`]);
+    let webcams = all.filter((d) => d.kind === "videoinput").map((d, i) => [d.deviceId, (window.Glasses && Glasses.cameraName(d.label)) || d.label || `Camera ${i + 1}`]);
     let mics = all.filter((d) => d.kind === "audioinput" && d.deviceId !== "communications").map((d, i) => [d.deviceId, d.label || `Microphone ${i + 1}`]);
     if (!changed && !webcams.length) webcams = lastWebcams;
     if (!changed && !mics.length) mics = lastMics;
@@ -524,7 +524,7 @@
       } catch (e) {
         if (turn !== previewTurn) return;
         $("previewOff").hidden = false;
-        $("previewOff").textContent = `No picture: ${e.message}`;
+        $("previewOff").textContent = e.name === "NotFoundError" ? "No camera on this device: a call has your voice only" : `No picture: ${e.message}`;
       }
     })();
     return previewOpening;
@@ -1208,6 +1208,7 @@
     call = null;
     stopTone();
     $("callingWhat").textContent = "Calling";
+    if (window.GlassesView) GlassesView.close();
     if (screen) {
       screen.auto(false);
       // (a call that ends while small over other apps: that window goes; full screen ends with it)
@@ -1378,6 +1379,18 @@
   async function startPip() {
     const r = await screen.pip({ source: $("remote"), aspect: remoteAspect(), actions: callActions(), onAction: callAction });
     if (!r || !r.ok) $("callNote").textContent = `Picture in picture didn't start: ${(r && r.error) || "no answer"}`;
+  }
+
+  // In XR glasses (glasses-view.js): their picture, with the call's own buttons; over when the call is (end()).
+  if (window.GlassesView) {
+    GlassesView.button($("glassesBtn"), () => ({
+      title: "The call", picture: () => $("remote"),
+      extra: [
+        { label: () => (muted ? "Unmute" : "Mute"), key: "m", run: () => setMuted(!muted) },
+        { label: () => (cameraOff ? "Camera on" : "Camera off"), run: () => setCameraOff(!cameraOff) },
+        { label: () => "Hang up", run: hangup },
+      ],
+    }));
   }
 
   // Another camera for the call (or none): its picture sent in place of the last one's.

@@ -142,7 +142,9 @@
     const id = params.get("device"), label = params.get("label");
     let list = await navigator.mediaDevices.enumerateDevices();
     if (!label || list.some((d) => d.deviceId === id)) return id;
-    const byLabel = () => list.find((d) => d.kind === "videoinput" && d.label === label);
+    // (XR glasses' camera is listed by a name of its own: glasses.js)
+    const nameOf = (d) => (global.Glasses && global.Glasses.cameraName(d.label)) || d.label;
+    const byLabel = () => list.find((d) => d.kind === "videoinput" && nameOf(d) === label);
     if (!byLabel()) {
       const facing = /back|rear|environment/i.test(label) ? "environment" : /front|user/i.test(label) ? "user" : null;
       const probe = await navigator.mediaDevices.getUserMedia({ video: facing ? { facingMode: { exact: facing } } : true, audio: false });

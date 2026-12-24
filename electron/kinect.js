@@ -74,6 +74,8 @@ function probeOpenGL() {
 // against the Kinect runtime's library (as electron/bt-hid.js builds its helper). k360: the
 // Kinect for Xbox 360's (Kinect360Helper.cs, against the runtime 1.8's library), in a folder of
 // its own (its Microsoft.Kinect.dll, when it's the SDK's copy beside it, isn't the other's).
+// Asked for again while it's being built: the one being built, not a second build in its way.
+const building = new Map();
 function buildWindowsHelper(folder, k360 = false) {
   const dll = k360 ? kinect18Dll() : kinectDll();
   if (!dll) return Promise.reject(Object.assign(new Error(k360 ? `The Kinect for Xbox 360 needs Microsoft's Kinect for Windows Runtime 1.8 on this PC: ${RUNTIME18_URL}` : `The Kinect needs Microsoft's Kinect for Windows Runtime 2.0 on this PC: ${RUNTIME_URL}`), { runtime: true }));
@@ -82,6 +84,7 @@ function buildWindowsHelper(folder, k360 = false) {
   const hash = crypto.createHash("sha256").update(fs.readFileSync(k360 ? WINDOWS_SOURCE_360 : WINDOWS_SOURCE)).digest("hex").slice(0, 12);
   const exe = path.join(folder, `${prefix}-${hash}.exe`);
   if (fs.existsSync(exe)) return Promise.resolve(exe);
+  if (building.has(exe)) return building.get(exe);
   const win = process.env.SystemRoot || "C:\\Windows";
   const fw = ["Framework64", "Framework"].map((d) => path.join(win, "Microsoft.NET", d, "v4.0.30319")).find((d) => fs.existsSync(path.join(d, "csc.exe")));
   if (!fw) return Promise.reject(new Error("This Windows is missing .NET Framework 4, which the Kinect's helper needs."));
@@ -92,13 +95,19 @@ function buildWindowsHelper(folder, k360 = false) {
   if (!/[\\/]assembly[\\/]GAC_/i.test(dll)) fs.copyFileSync(dll, path.join(folder, "Microsoft.Kinect.dll"));
   const source = k360 ? WINDOWS_SOURCE_360 : WINDOWS_SOURCE;
   const tmp = `${exe}.tmp.exe`;
-  return new Promise((resolve, reject) => {
+  const built = new Promise((resolve, reject) => {
     execFile(path.join(fw, "csc.exe"), ["-nologo", "-optimize", "-platform:x64", "-unsafe", `-out:${tmp}`, ...refs, source], { windowsHide: true, timeout: 120000 }, (err, stdout) => {
       if (err) return reject(new Error(`The Kinect's helper didn't build: ${String(stdout || err.message).trim().split(/\r?\n/).find((l) => /error/i.test(l)) || err.message}`));
-      fs.renameSync(tmp, exe);
+      try {
+        fs.renameSync(tmp, exe);
+      } catch (e) {
+        return reject(new Error(`The Kinect's helper couldn't be put in place: ${e.message}`));
+      }
       resolve(exe);
     });
-  });
+  }).finally(() => building.delete(exe));
+  building.set(exe, built);
+  return built;
 }
 
 class KinectCamera {

@@ -46,6 +46,8 @@
   @media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } }
 
   #viewWrap { position: relative; width: 100%; height: min(68vh, 720px); min-height: 280px; border-radius: var(--radius-m); overflow: hidden; background: #14161b; }
+  /* (a low, wide window, as on VITURE's Pro Neckband or a phone on its side: the model and its buttons fit in it) */
+  @media (max-height: 520px) and (min-width: 520px) { #viewWrap { height: calc(100vh - 118px); min-height: 200px; } }
   #view { position: absolute; inset: 0; }
   #viewEmpty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px;
                font-size: 13px; line-height: 1.5; color: #b6bbc6; pointer-events: none; }
@@ -201,6 +203,7 @@
       <select id="handsCamera" hidden title="The camera that sees your hands"></select>
       <button id="exportBtn" aria-pressed="false" title="Save the model as files: GLB, glTF, OBJ, PLY, STL or USDZ, as many as you like at once" disabled>Save as…</button>
       <button id="arBtn" hidden disabled title="See the model standing in your room through the camera, at its real size">See in AR</button>
+      <button id="glassesBtn" hidden disabled title="For XR glasses such as VITURE's, plugged into this device: the model over the whole of their screen, staying where it is as you turn your head, in real 3D in the glasses' 3D mode, or stand inside a scanned room">Glasses</button>
     </div>
     <div id="exportPanel" hidden>
       <div class="section-label" style="margin-top:12px">Save the model as</div>
@@ -239,6 +242,8 @@
 <script src="node_modules/three/examples/js/exporters/USDZExporter.js"></script>
 <script src="mobile-bridge.js"></script>
 <script src="export-ui.js"></script>
+<script src="glasses.js"></script>
+<script src="glasses-view.js"></script>
 <script src="model-library.js"></script>
 <script src="model-import.js"></script>
 <script src="soft-3d.js"></script>

@@ -41,6 +41,7 @@ const imuIn = new ImuIn(); // (motion sensors other than the OAK cameras': on wh
 let imuWanted = false; // (remote recording's Separate motion sensors: the window says, as it starts and when changed)
 const { checkPassword: checkBluetoothPassword } = require("./bluetooth-link");
 const { createWifi } = require("./wifi");
+const glasses = require("./glasses"); // (VITURE's XR glasses: their USB, and their screen)
 
 const APP_ROOT = path.join(__dirname, "..");
 const SCHEME = "app";
@@ -98,8 +99,9 @@ const PAGES = new Map([
 ]);
 // Keys that work even while the app is minimized: the hand mouse and the floating keyboard on/off.
 const SHORTCUTS = { mouse: "CommandOrControl+Alt+M", keyboard: "CommandOrControl+Alt+K" };
-// (bluetooth: remote recording over Bluetooth, remote-client.js, from the app's own pages only.)
-const ALLOWED_PERMISSIONS = new Set(["media", "fullscreen", "clipboard-sanitized-write", "bluetooth"]);
+// (bluetooth: remote recording over Bluetooth, remote-client.js, from the app's own pages only; hid: XR glasses, whose
+// vendor's devices alone electron/glasses.js lets them read.)
+const ALLOWED_PERMISSIONS = new Set(["media", "fullscreen", "clipboard-sanitized-write", "bluetooth", "hid"]);
 // Motion capture exports, and remote recording's and Sentry mode's videos and photos.
 // (wav: the baby monitor's sound clips, baby-monitor.js)
 const SAVE_EXTENSIONS = new Set(["json", "csv", "bvh", "glb", "c3d", "trc", "npz", "mcap", "webm", "mp4", "jpg", "wav", "mkv",
@@ -1786,7 +1788,7 @@ function registerRemoteIpc() {
   rigBluetooth = new RigBluetooth({ dataDir: app.getPath("userData"), name: os.hostname(), relay: (r) => remoteRecord.relay(r) });
   remoteRecord = new RemoteRecordServer({
     keyStore,
-    page: (name) => fs.readFileSync(path.join(APP_ROOT, name === "js" ? "remote-client.js" : name === "bt" ? "bt-link-client.js" : name === "screen" ? "screen-modes.js" : name === "zoom" ? "view-zoom.js" : name === "theme" ? "theme.css" : name === "look" ? "appearance.js" : name === "namer" ? "plant-namer-ui.js" : "remote-client.html"), "utf8"),
+    page: (name) => fs.readFileSync(path.join(APP_ROOT, name === "js" ? "remote-client.js" : name === "bt" ? "bt-link-client.js" : name === "screen" ? "screen-modes.js" : name === "zoom" ? "view-zoom.js" : name === "theme" ? "theme.css" : name === "look" ? "appearance.js" : name === "namer" ? "plant-namer-ui.js" : name === "glasses" ? "glasses.js" : name === "glasses-view" ? "glasses-view.js" : "remote-client.html"), "utf8"),
     ask,
     onWantPreviews: (on) => {
       toWindow("remote:want-previews", on);
@@ -3141,6 +3143,7 @@ app.whenReady().then(() => {
   serveAppFiles();
   restrictPermissions();
   bluetoothPicker();
+  glasses.register({ ses: session.defaultSession, isAppUrl });
   registerIpc();
   clips.recover().catch(() => {}); // (a clip left by a crash)
   // (clips saved but not yet made into their .mkv and labelled copy, the app closed meanwhile: made now)

@@ -11,6 +11,7 @@
  *   view.setGrid(true/false)
  *   view.object                               // the model shown (a three.js object), or null
  *   view.picture(size)                        // a PNG data URL of what's shown, size x size
+ *   view.borrow(draw)                         // draw() in place of drawing it, its size left alone (glasses-view.js); null: given back
  *   view.dispose()
  *   ModelView.picture(object, size)           // a picture of any three.js object (the library's pictures)
  *   ModelView.load(glb)                       -> its three.js scene (GLTFLoader)
@@ -154,8 +155,10 @@
     let object = null;
     let radius = 1;
     let alive = true;
+    let borrowed = null; // (seen through XR glasses: drawn, and its size set, by glasses-view.js meanwhile)
 
     function resize() {
+      if (borrowed) return;
       const w = container.clientWidth || 300;
       const h = container.clientHeight || 300;
       renderer.setSize(w, h);
@@ -171,9 +174,15 @@
       requestAnimationFrame(loop);
       if (document.hidden) return;
       controls.update();
-      renderer.render(scene, camera);
+      if (borrowed) borrowed();
+      else renderer.render(scene, camera);
     }
     loop();
+
+    function borrow(draw) {
+      borrowed = draw || null;
+      if (!borrowed) resize();
+    }
 
     function placeGrid(box) {
       if (grid) {
@@ -295,7 +304,7 @@
     }
 
     return {
-      show, frame, hands, setGrid, dispose, picture: snapshot,
+      show, frame, hands, setGrid, dispose, borrow, picture: snapshot,
       get object() { return object; },
       get radius() { return radius; },
       scene, camera, renderer, controls, holder,

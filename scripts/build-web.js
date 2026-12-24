@@ -44,6 +44,7 @@ const APP_FILES = [
   "small-picture.js", // (picture in picture: 2026-12-23)
   "cluster-call.html", "cluster-call-page.js", "cluster-call-outside.js", // (Cluster Call: its own app on phones, 2026-11-27; outside Tailscale, 2026-11-29)
   "screen-modes.js", // (full screen and picture-in-picture, a call's and a camera's: 2026-11-27)
+  "glasses.js", "glasses-view.js", // (XR glasses, VITURE's: 2026-12-24)
   "theme.css", "appearance.js", // (the look every page has, Appearance in its settings: 2026-11-28)
   "sentry.js", "camera-video.js", "sentry-models.js", "models/kinds.js", "object-finder.js", "object-finder-worker.js", "second-look.js", "second-look-worker.js", "web-pc.js", "hid-core.js",
   "plant-namer.js", "plant-namer-worker.js", "plant-places.js", "plant-namer-ui.js", // (the plant namer, a beta: 2026-11-29; its model's downloaded, or the website's own copy)
@@ -66,6 +67,7 @@ const HAND_MOUSE_FILES = [
   "favicon.png", "apple-touch-icon.png", "hand-mouse.js", "hand-tracker.js", "hands-cpu-worker.js", "tflite-onnx.js", "custom-gestures.js", "gestures.js", "phone-link-protocol.js", "hid-core.js", "mobile-bridge.js",
   "pc-control.js", "phone-link-ui.js", "phone-control.html", "phone-control.js", "web-pc.js", "qr-code.js",
   "theme.css", "appearance.js", // (the look: 2026-11-28)
+  "glasses.js", // (XR glasses' camera, by its name: 2026-12-24)
 ];
 // Cluster on a phone (the Android app's "cluster" flavor, the iPhone's ios-variant.js cluster): its
 // page as index.html and the few files it loads, no libraries.
@@ -77,14 +79,14 @@ const PLAY = process.argv.includes("--play");
 const PLAY_LEFT_OUT = ["remote-core.js", "ops-sessions.js", "rig-live.js"];
 const CLUSTER_FILES = ["favicon.png", "apple-touch-icon.png", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "theme.css", "appearance.js",
   // (its Call tab: all of Cluster Call, in a frame; 2026-11-29)
-  "cluster-call.html", "cluster-call-page.js", "cluster-call-outside.js", "screen-modes.js",
+  "cluster-call.html", "cluster-call-page.js", "cluster-call-outside.js", "screen-modes.js", "glasses.js", "glasses-view.js",
   // (a camera rig's device settings, Remote Recording's page, in the rig's card; 2026-12-12)
   "remote-client.html", "remote-client.js", "bt-link-client.js", "view-zoom.js", "plant-namer-ui.js"];
 // Plant & Fungus Namer on a phone (the Android app's "plants" flavor, the iPhone's ios-variant.js plants): its first page
 // as index.html, its page and the few files it loads, and ONNX Runtime's WebAssembly build for its model.
 const PLANTS = process.argv.includes("--plants");
 const PLANTS_FILES = ["favicon.png", "apple-touch-icon.png", "plant-fungus-namer.js", "plant-namer.html", "plant-namer-page.js", "plant-namer.js", "plant-namer-worker.js", "plant-places.js", "plant-namer-ui.js",
-  "sentry-models.js", "mobile-bridge.js", "screen-modes.js", "theme.css", "appearance.js"];
+  "sentry-models.js", "mobile-bridge.js", "screen-modes.js", "glasses.js", "glasses-view.js", "theme.css", "appearance.js"];
 const PLANTS_LIBRARIES = (list) => list.filter((rel) => rel.startsWith("node_modules/onnxruntime-web/dist/"));
 // (with ONNX Runtime's WebAssembly build: the hands found on the processor where there's no WebGL, hands-cpu-worker.js)
 const HAND_MOUSE_LIBRARIES = (list) => list.filter((rel) => rel.startsWith("node_modules/@mediapipe/hands/") || rel === "node_modules/@mediapipe/drawing_utils/drawing_utils.js" ||

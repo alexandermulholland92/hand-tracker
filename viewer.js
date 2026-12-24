@@ -239,7 +239,8 @@
       <div class="section-label">In 3D</div>
       <div id="take3d" class="take3d"></div>
       <div class="player"><label>3D model <select id="take3dModel"><option value="">None</option></select></label>
-        <a href="models.html" target="_blank" rel="noopener">3D Models ↗</a></div>
+        <a href="models.html" target="_blank" rel="noopener">3D Models ↗</a>
+        <button id="take3dGlasses" hidden title="For XR glasses such as VITURE's, plugged into this device: the take's hands over the whole of their screen, staying where it is as you turn your head, in real 3D in the glasses' 3D mode">Glasses</button></div>
       <div id="take3dNote" class="canvas-caption"></div>
     </div>` : "");
 
@@ -747,6 +748,12 @@
       scene.draw(ctx, canvas.width, canvas.height, t);
       if (view3d) view3d.draw(t);
     });
+    if (view3d && window.GlassesView) {
+      GlassesView.button($("take3dGlasses"), () => ({
+        title: "The take in 3D", scene: () => Hand3D.stage(),
+        extra: [{ label: () => $("playBtn").textContent, key: "p", run: () => $("playBtn").click() }],
+      }));
+    }
   }
 
   function setupHandTable(data) {
@@ -1127,6 +1134,7 @@
         <div class="section-label">Video</div>
         <video id="videoPreview" class="preview" controls playsinline></video>
         <div id="videoMeta" class="video-meta"><b>${esc(file.name)}</b> · ${size}</div>
+        <button id="videoGlasses" hidden title="For XR glasses such as VITURE's, plugged into this device: the video over the whole of their screen, staying where it is as you turn your head; a 3D video (two pictures side by side) with one for each eye">Glasses</button>
         <div id="videoStatus" class="note"></div>
       </div>
       ${annotatable(video.path) ? AnnotateUI.card() : ""}
@@ -1143,6 +1151,16 @@
         <div id="exportNote" class="note"></div>
       </div>`;
     const preview = $("videoPreview"), status = $("videoStatus"), meta = $("videoMeta");
+    if (window.GlassesView) {
+      GlassesView.button($("videoGlasses"), () => preview.videoWidth && {
+        title: file.name, picture: () => preview,
+        extra: [
+          { label: () => (preview.paused ? "▶ Play" : "❚❚ Pause"), key: "p", run: () => (preview.paused ? preview.play().catch(() => {}) : preview.pause()) },
+          { label: () => "−10 s", title: "Back 10 seconds", key: ",", run: () => (preview.currentTime = Math.max(0, preview.currentTime - 10)) },
+          { label: () => "+10 s", title: "On 10 seconds", key: ".", run: () => (preview.currentTime = Math.min(preview.duration || 0, preview.currentTime + 10)) },
+        ],
+      });
+    }
     $("exportName").value = baseNameOf(file.name);
     if (annotatable(video.path)) AnnotateUI.attach({ path: video.path, video: preview });
 

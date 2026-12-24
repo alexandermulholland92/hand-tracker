@@ -54,7 +54,7 @@ if [ -n "$FROM" ]; then
   cp -r "$FROM"/. "$V.part"/
   # (the Cluster page, which the service serves itself: from the copy's top folder, when it's in one)
   for f in cluster.html cluster.js video-formats.js sentry-models.js models/kinds.js favicon.png apple-touch-icon.png theme.css appearance.js \
-           remote-client.html remote-client.js bt-link-client.js screen-modes.js view-zoom.js plant-namer-ui.js; do
+           remote-client.html remote-client.js bt-link-client.js screen-modes.js view-zoom.js plant-namer-ui.js glasses.js glasses-view.js; do
     if [ -f "$FROM/../../$f" ]; then install -D -m 644 "$FROM/../../$f" "$V.part/web/$f"; fi
   done
   find "$V.part" -name __pycache__ -prune -exec rm -rf {} +

@@ -3236,14 +3236,7 @@
   let full = null; // { i, stop }
   function openFull(i) {
     if (full || !Number.isInteger(i)) return;
-    const loop = { i, stop: false };
-    full = loop;
-    const c = ((state && state.cameras) || [])[i] || {};
-    $("fullName").textContent = c.role || c.name || `Camera ${i + 1}`;
-    $("fullRate").textContent = "";
-    $("fullImg").removeAttribute("src");
-    $("fullImg").hidden = false;
-    $("fullVideo").hidden = true;
+    showFull(i);
     $("full").hidden = false;
     if (state) renderSentry(state);
     try {
@@ -3254,7 +3247,35 @@
     if (window.ScreenModes && ScreenModes.canFull()) ScreenModes.setFull(true).catch(() => {});
     else if (root.requestFullscreen) root.requestFullscreen().catch(() => {});
     showPipButton();
+  }
+  // Camera i there, in place of another one shown (stopped).
+  function showFull(i) {
+    if (full) full.stop = true;
+    const loop = (full = { i, stop: false });
+    const c = ((state && state.cameras) || [])[i] || {};
+    $("fullName").textContent = c.role || c.name || `Camera ${i + 1}`;
+    $("fullRate").textContent = "";
+    $("fullImg").removeAttribute("src");
+    $("fullImg").hidden = false;
+    $("fullVideo").hidden = true;
     runFull(loop);
+  }
+  // ---------- one camera in XR glasses (glasses-view.js) ----------
+  if (window.GlassesView) {
+    const many = () => ((state && state.cameras) || []).length;
+    GlassesView.button($("fullGlasses"), () => full && {
+      title: $("fullName").textContent, picture: visibleFull,
+      extra: [{
+        label: () => "Next camera", key: "n", show: () => many() > 1,
+        run: () => {
+          if (!full) return;
+          showFull((full.i + 1) % many());
+          if (state) renderSentry(state);
+          GlassesView.say($("fullName").textContent);
+        },
+      }],
+    });
+    $("fullGlasses").addEventListener("click", (e) => e.stopPropagation()); // (a tap on the picture goes back to every camera)
   }
   // ---------- one camera over other apps: picture-in-picture (screen-modes.js) ----------
   // (the user, 2026-11-27: "make a fullscreen mode as well as picture in picture to use over other apps")

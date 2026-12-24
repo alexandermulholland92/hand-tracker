@@ -38,6 +38,8 @@ async function until(fn, ms = 15000) {
 }
 
 app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), `call-tab-${HELPER ? argOf("kind") : "full"}-`)));
+// (no real Kinect or PlayStation camera is looked for, even one plugged into the computer this runs on)
+Object.assign(process.env, { HAND_TRACKER_KINECT_NONE: "1", HAND_TRACKER_PS4CAM_NONE: "1" });
 app.commandLine.appendSwitch("use-fake-device-for-media-stream");
 app.commandLine.appendSwitch("use-fake-ui-for-media-stream");
 const fakeCamera = require("./fake-camera.js").fakeCameraFile();
@@ -141,7 +143,7 @@ if (HELPER) {
       await until(() => main && !main.webContents.isLoading(), 30000);
       const H = (c) => main.webContents.executeJavaScript(c, true);
       const links = await until(() => H(`(() => { const a = document.getElementById("clusterCallLink"), b = document.getElementById("clusterLink"), r = document.querySelector('a[href="viewer.html"]');
-        return a && b && r ? { callLink: a.hidden ? null : a.textContent.trim(), clusterLink: b.hidden ? null : b.textContent.trim(), beside: r.nextElementSibling === a || (r.nextElementSibling && r.nextElementSibling.nextElementSibling === a) } : null; })()`));
+        return a && b && r ? { callLink: a.hidden ? null : a.textContent.trim(), clusterLink: b.hidden ? null : b.textContent.trim(), beside: (() => { let e = r.nextElementSibling; while (e && e !== a && e.matches("a.header-link")) e = e.nextElementSibling; return e === a; })() } : null; })()`)); // (only other apps' links between them)
       check("Hand Tracker's page has Cluster Call ↗ and Cluster ↗ at the top, beside Recording Converter ↗",
         links && links.callLink === "Cluster Call ↗" && links.clusterLink === "Cluster ↗" && links.beside, links);
 

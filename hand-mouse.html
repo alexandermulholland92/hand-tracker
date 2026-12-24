@@ -40,6 +40,8 @@
   :root[data-look="bright"] .choice { border-radius: var(--radius-l); border-left: 0; background-image: linear-gradient(135deg, rgba(124, 58, 237, 0.08), rgba(219, 39, 119, 0.06)); }
 
   #stageWrap { position: relative; width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: var(--radius-l); overflow: hidden; box-shadow: var(--shadow); }
+  /* (a low, wide window, as on VITURE's Pro Neckband or a phone on its side: the whole picture fits in it) */
+  @media (max-height: 520px) and (min-width: 520px) { #stageWrap { width: min(100%, calc((100vh - 20px) * 4 / 3)); margin: 0 auto; } }
   #stage { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
   #video { display: none; }
   #stageMessage {
@@ -261,6 +263,7 @@
 
 <script src="node_modules/@mediapipe/hands/hands.js"></script>
 <script src="node_modules/@mediapipe/drawing_utils/drawing_utils.js"></script>
+<script src="glasses.js"></script>
 <script src="hand-tracker.js"></script>
 <script src="custom-gestures.js"></script>
 <script src="gestures.js"></script>

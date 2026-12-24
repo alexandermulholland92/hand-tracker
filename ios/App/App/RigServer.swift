@@ -926,8 +926,8 @@ public class RigServerPlugin: CAPPlugin, CAPBridgedPlugin {
             guard let page = asset("remote-client.html") else { return Self.error(404, "Not found") }
             return Response(code: 200, type: "text/html; charset=utf-8", body: page, csp: Self.csp)
         }
-        // (plant-namer-ui.js: the plant namer's look, a beta)
-        if r.method == "GET" && (r.path == "/remote-client.js" || r.path == "/bt-link-client.js" || r.path == "/screen-modes.js" || r.path == "/view-zoom.js" || r.path == "/appearance.js" || r.path == "/plant-namer-ui.js") {
+        // (plant-namer-ui.js: the plant namer's look, a beta; glasses.js, glasses-view.js: XR glasses)
+        if r.method == "GET" && ["/remote-client.js", "/bt-link-client.js", "/screen-modes.js", "/view-zoom.js", "/appearance.js", "/plant-namer-ui.js", "/glasses.js", "/glasses-view.js"].contains(r.path) {
             guard let js = asset(String(r.path.dropFirst())) else { return Self.error(404, "Not found") }
             return Response(code: 200, type: "text/javascript; charset=utf-8", body: js)
         }

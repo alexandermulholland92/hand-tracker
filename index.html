@@ -88,6 +88,7 @@
     font-size: 13.5px; line-height: 1.5; color: var(--stage-msg); background: var(--stage-msg-bg);
   }
   #stageMessage.error { color: var(--danger-text); }
+  .stage-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
   /* (REC and PAUSED sit over the camera's picture: light on dark, in every look) */
   #recBadge, .rec-clock {
     padding: 4px 11px; border-radius: var(--radius-pill);
@@ -432,6 +433,12 @@
     select { max-width: calc(100vw - 120px); }
   }
   @media (hover: none) { kbd { display: none; } } /* no keyboard shortcuts on touch screens */
+  /* A low, wide window (VITURE's Pro Neckband, 540 high at most, a phone on its side): the whole picture fits in it */
+  @media (max-height: 560px) and (min-width: 520px) {
+    body { padding: 10px 14px; }
+    header { gap: 6px 10px; margin-bottom: 10px; }
+    #wrap { width: min(100%, calc((100vh - 20px) * var(--shape, 1.7778))); margin: 0 auto; }
+  }
 </style>
 </head>
 <body>
@@ -594,6 +601,7 @@
       <button id="mirrorToggle" class="active" aria-pressed="true" title="Mirror the view like a selfie camera. On by default for front cameras and webcams, off for rear cameras and video files; your choice is remembered for each camera. Times in the camera picture (a clock) are always kept the right way round; the Readable text button does the same for all text.">Mirror: ON</button>
       <button id="thereminToggle" aria-pressed="false" title="Play a theremin with your hands: where they are sets the note and the volume (Play with: how). Its sound plays here and goes into recordings started while it's on. It starts off each time; your choices are remembered.">Theremin: OFF</button>
       <button id="smallPictureToggle" aria-pressed="false" title="Keep the picture in sight while you change its settings: once it's scrolled out of sight it's shown small, over the page. It shows whatever you're changing: the main picture, or a camera whose ⚙ you open under Cameras. Drag it anywhere; pull a corner or an edge (or pinch) for bigger or smaller; ✕ turns it off.">Picture in picture: OFF</button>
+      <button id="glassesView" hidden title="For XR glasses such as VITURE's, plugged into this device: the picture, with the hands drawn on it, over the whole of their screen, staying where it is as you turn your head">Glasses</button>
       <span id="smallPictureNote" class="status" hidden>Scroll down and the picture follows, small: drag it anywhere, pull a corner or pinch to resize it.</span>
       </span>
     </div>
@@ -1063,6 +1071,7 @@
     <label>View
       <select id="spin3d"><option value="off">Still (drag to turn)</option><option value="rotate">Rotate</option><option value="swing">Swing back and forth</option></select>
     </label>
+    <button id="glasses3d" hidden title="For XR glasses such as VITURE's, plugged into this device: the hands over the whole of their screen, staying where it is as you turn your head, in real 3D in the glasses' 3D mode">Glasses</button>
     <!-- A 3D model with the hands (model-place.js, 2026-12-01): lined up with the real scene once for each camera. -->
     <label title="A 3D model from 3D Models (a scan of an object or a room), shown with your hands where it really is. Line it up once for each camera.">Model
       <select id="model3d"><option value="">None</option></select>
@@ -1179,6 +1188,8 @@
 <script src="download-menu.js"></script>
 <script src="view-zoom.js"></script>
 <script src="small-picture.js"></script>
+<script src="glasses.js"></script>
+<script src="glasses-view.js"></script>
 <script src="model-library.js"></script>
 <script src="model-view.js"></script>
 <script src="model-depth.js"></script>

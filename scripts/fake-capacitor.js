@@ -745,6 +745,63 @@
     fullScreen: async ({ on }) => (calls.push(["screen.fullScreen", !!on]), { on: !!on }),
     addListener: async () => ({ remove: async () => {} }),
   };
+  // XR glasses plugged into the phone (GlassesPlugin.java, every app's): the stand-in ones of fake-glasses.js, where a check
+  // has them in the page (window.FakeGlasses), what they send as the plugin has it (base64, a few at a time); their
+  // screen, where window.__glassesScreen says there is one. glasses.neckband: as on VITURE's Pro Neckband.
+  const Glasses = (() => {
+    const ev = events(), base64 = (b) => btoa(String.fromCharCode(...b));
+    let list = [], sentAt = 0, on = [];
+    const report = (e) => {
+      const now = performance.now();
+      list.push([base64(new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength)), now]);
+      if (now - sentAt < 11) return;
+      sentAt = now;
+      ev.emit("report", { list: list.splice(0).map(([d, at]) => ({ d, ago: Math.round(now - at) })) });
+    };
+    const theirs = () => (window.FakeGlasses ? window.FakeGlasses.devices : []);
+    const shut = () => {
+      for (const d of on.splice(0)) d.removeEventListener("inputreport", report);
+      list = [];
+    };
+    const self = {
+      emit: ev.emit, addListener: ev.addListener, neckband: false,
+      open: async () => {
+        calls.push(["glasses.open"]);
+        if (self.neckband) return { neckband: true, found: false };
+        if (!theirs().length) return { found: false, ok: false };
+        shut();
+        on = [...theirs()];
+        for (const d of on) {
+          await d.open();
+          d.addEventListener("inputreport", report);
+        }
+        return { found: true, ok: true, productId: on[0].productId };
+      },
+      send: async ({ data }) => {
+        for (const d of on) await d.sendReport(0, fromBase64(data));
+        return { ok: on.length > 0 };
+      },
+      close: async () => (calls.push(["glasses.close"]), shut(), {}),
+      screen: async () => ({ found: !!window.__glassesScreen && !self.neckband }),
+      show: async (o) => (calls.push(["glasses.show", !!o.on, o.title || ""]), { ok: !o.on || !!window.__glassesScreen }),
+      pad: async ({ buttons }) => (calls.push(["glasses.pad", buttons]), {}),
+    };
+    if (navigator.hid) {
+      navigator.hid.addEventListener("disconnect", (e) => on.includes(e.device) && (shut(), ev.emit("gone", {})));
+      navigator.hid.addEventListener("connect", () => ev.emit("here", {}));
+    }
+    return self;
+  })();
+  // ?nocamera=1: a device with no camera for apps (VITURE's Pro Neckband keeps its own for its hand cursor): none listed,
+  // and asking for one answers as Android does.
+  if (/[?&]nocamera=1\b/.test(location.search) && navigator.mediaDevices) {
+    const media = navigator.mediaDevices, get = media.getUserMedia.bind(media), list = media.enumerateDevices.bind(media);
+    media.getUserMedia = async (want) => {
+      if (want && want.video) throw new DOMException("Requested device not found", "NotFoundError");
+      return get(want);
+    };
+    media.enumerateDevices = async () => (await list()).filter((d) => d.kind !== "videoinput");
+  }
   const androidPlugins = { Filesystem, Share, NatNet, Remote, Udp, PhoneControl, RigServer, SentryWatch, BtHid, BtLink, ...(fakeApp === "full" ? { ClusterCall, Cluster } : fakeApp === "models" ? { Cluster } : fakeApp === "plants" ? { Screen } : {}) };
   if (["mouse", "converter", "models", "plants"].includes(fakeApp)) for (const k of ["NatNet", "RigServer", "SentryWatch", "BtLink"]) delete androidPlugins[k];
   if (["remote", "converter", "models", "plants"].includes(fakeApp)) for (const k of ["Udp", "PhoneControl", "BtHid"]) delete androidPlugins[k];
@@ -758,9 +815,11 @@
   window.Capacitor = {
     isNativePlatform: () => true,
     getPlatform: () => (ios ? "ios" : "android"),
+    isPluginAvailable: (name) => !!window.Capacitor.Plugins[name],
     Plugins: ios ? { Filesystem, Share, HandBrowser, RigLink, BtLink, RigServer } : androidPlugins,
   };
   // (Capacitor's own, in every app: there to use, but not among each app's own plugins, which the checks list)
   Object.defineProperty(window.Capacitor.Plugins, "CapacitorHttp", { value: CapacitorHttp, enumerable: false });
+  if (!ios) Object.defineProperty(window.Capacitor.Plugins, "Glasses", { value: Glasses, enumerable: false });
   window.__fakeCapacitor = { files, calls, shared, btHidReports: BtHid._reports, stopPhoneControl: () => PhoneControl._stoppedOutside(), setAccessibility: (on) => PhoneControl._setAccessibility(on) };
 })();

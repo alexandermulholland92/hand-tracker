@@ -136,7 +136,8 @@ FIX_SCRIPTS = ("wifi-watchdog", "tailscale-watchdog", "network-tuning", "freeze-
 
 PAGE = ("cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "favicon.png", "apple-touch-icon.png",
         "theme.css", "appearance.js",
-        "remote-client.html", "remote-client.js", "bt-link-client.js", "screen-modes.js", "view-zoom.js", "plant-namer-ui.js")
+        "remote-client.html", "remote-client.js", "bt-link-client.js", "screen-modes.js", "view-zoom.js", "plant-namer-ui.js",
+        "glasses.js", "glasses-view.js")
 
 
 def repo_files(commit=NEW):

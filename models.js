@@ -180,7 +180,7 @@
     if (view) view.show(new THREE.Group());
     $("viewEmpty").hidden = false;
     $("modelTitle").textContent = "";
-    $("fitBtn").disabled = $("exportBtn").disabled = $("arBtn").disabled = true;
+    $("fitBtn").disabled = $("exportBtn").disabled = $("arBtn").disabled = $("glassesBtn").disabled = true;
     $("splatBtn").hidden = true;
     $("sizeRow").hidden = true;
     showExport(false);
@@ -209,7 +209,7 @@
     remember(LAST, id);
     $("viewEmpty").hidden = true;
     $("modelTitle").textContent = entry.name;
-    $("fitBtn").disabled = $("exportBtn").disabled = false;
+    $("fitBtn").disabled = $("exportBtn").disabled = $("glassesBtn").disabled = false;
     $("splatBtn").hidden = !(view && ModelSplat.has(view.object));
     $("splatBtn").setAttribute("aria-pressed", String(ModelSplat.look() === "splats"));
     $("arBtn").disabled = !((entry.info && entry.info.triangles) > 0); // (AR shows surfaces: not a point cloud)
@@ -253,6 +253,26 @@
     $("gridBtn").setAttribute("aria-pressed", String(on));
     if (view) view.setGrid(on);
   });
+
+  // In XR glasses (glasses-view.js): turned with the mouse, a finger or your hands as here; a room stood in at its real
+  // size, once that's set; the library's next model.
+  if (window.GlassesView && view) {
+    GlassesView.button($("glassesBtn"), () => view.object && {
+      title: openEntry ? openEntry.name : "The model",
+      scene: () => ({
+        renderer: view.renderer, scene: view.scene, camera: view.camera, controls: view.controls, borrow: view.borrow,
+        of: () => openId, box: () => new THREE.Box3().setFromObject(view.holder),
+        metresPerUnit: () => (openEntry && openEntry.metresPerUnit) || 0,
+      }),
+      extra: [{
+        label: () => "Next model", key: "n", show: () => models.length > 1,
+        run: async () => {
+          await open(models[(models.findIndex((m) => m.id === openId) + 1) % models.length].id);
+          GlassesView.say(openEntry ? openEntry.name : "");
+        },
+      }],
+    });
+  }
 
   // ----- Saving it in several formats at once (model-export.js; the user: "make sure you can save and export to
   // multiple formats") -----
@@ -554,7 +574,7 @@
     sel.innerHTML = "";
     try {
       const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
-      for (const c of cams) sel.appendChild(new Option(c.label || "Camera", c.deviceId));
+      for (const c of cams) sel.appendChild(new Option((window.Glasses && Glasses.cameraName(c.label)) || c.label || "Camera", c.deviceId));
     } catch {}
     if (desktop && desktop.oak && desktop.oak.depth) sel.appendChild(new Option("OAK camera (and its depth)", "oak"));
     // (a Kinect, Xbox One or Xbox 360: its depth too; the user, 2026-12-02: "Make sure it works with the Kinect too")

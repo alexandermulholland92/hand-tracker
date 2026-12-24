@@ -24,7 +24,10 @@
  *                                            //   photos of the same plant)
  *     onClose })
  *   v.close(); v.nameNow(spot); v.setLive(on); v.isOpen()
+ *   v.last()                                 -> { result, region }: what it says now, and the square it looked at
  *   PlantNamerUI.html(result, note)          // a result as HTML (escaped; note: as above)
+ *   PlantNamerUI.draw(g, w, h, v.last())     // what it says drawn over the picture itself, w x h (g: a canvas's 2D
+ *                                            //   context), for XR glasses (glasses-view.js)
  *
  * A result: { answer: { level: "species" | "genus" | "family" | null (unsure), name, common, share },
  *   guesses: [{ name, common, share, fungus }], fungus (the answer's a fungus), region: [x0, y0, x1, y1]
@@ -76,6 +79,44 @@
     return `<div class="pn-answer">${head}${how}</div>${list ? `<ol class="pn-guesses">${list}</ol>` : ""}${after}`;
   }
 
+  // Its square, what it says and its next guesses, on the picture itself: letters a share of its height.
+  function draw(g, w, h, { result: r, region } = {}) {
+    if (!r) return;
+    const share = (x) => ` ${pct(x.share)}`;
+    const full = (x) => `${x.common ? `${x.common} (${x.name})` : x.name}${share(x)}`;
+    const a = r.answer || {}, guesses = Array.isArray(r.guesses) ? r.guesses : [];
+    const first = r.error || r.busy || (a.level ? full(a) : "Not sure what this is. Its best guesses:");
+    const rest = r.error || r.busy ? [] : guesses.filter((x) => x.name !== a.name).slice(0, 2).map(full);
+    if (r.fungus) rest.push("Never eat a wild mushroom because an app named it.");
+    const lines = [first, ...rest], big = Math.round(h * 0.05), small = Math.round(h * 0.034), pad = Math.round(h * 0.02);
+    const font = (i, k = 1) => `${i ? 500 : 700} ${Math.round((i ? small : big) * k)}px system-ui, sans-serif`;
+    let widest = 1;
+    lines.forEach((text, i) => {
+      g.font = font(i);
+      widest = Math.max(widest, g.measureText(text).width);
+    });
+    const k = Math.min(1, (w * 0.92) / widest);
+    const tall = (i) => (i ? small : big) * 1.35 * k, height = lines.reduce((sum, _t, i) => sum + tall(i), 0) + 2 * pad, width = widest * k + 2 * pad;
+    if (region) {
+      const [x0, y0, x1, y1] = region;
+      g.lineWidth = Math.max(2, h * 0.004);
+      g.strokeStyle = "#ffffff";
+      g.strokeRect(x0 * w, y0 * h, (x1 - x0) * w, (y1 - y0) * h);
+    }
+    let y = h - height - pad;
+    g.fillStyle = "rgba(18, 20, 25, 0.82)";
+    g.fillRect((w - width) / 2, y, width, height);
+    g.textAlign = "center";
+    g.textBaseline = "top";
+    y += pad;
+    lines.forEach((text, i) => {
+      g.font = font(i, k);
+      g.fillStyle = i ? "#c9ced8" : "#ffffff";
+      g.fillText(text, w / 2, y);
+      y += tall(i);
+    });
+  }
+
   // Where a picture element shows its picture, in the page: a canvas, video or img drawn "contain"
   // (object-fit) is letterboxed inside its box.
   function shownRect(el) {
@@ -123,7 +164,7 @@
     if (opts.canLive === false) el.querySelector(".pn-live").hidden = true;
     host.appendChild(el);
 
-    let live = !!opts.live, busy = false, closed = false, waiting = false, timer = null, region = null;
+    let live = !!opts.live, busy = false, closed = false, waiting = false, timer = null, region = null, result = null;
     let next = null; // (asked for by hand while it was looking: looked at next, { spot })
     const liveBtn = el.querySelector(".pn-live");
     const showLive = () => {
@@ -164,6 +205,7 @@
         next = null;
         return nameNow(asked);
       }
+      result = r;
       if (r && Array.isArray(r.region)) region = r.region;
       out.innerHTML = html(r, opts.note === undefined ? null : opts.note);
       place();
@@ -223,10 +265,10 @@
     }
     showLive();
     nameNow(null);
-    return { close, nameNow, setLive, isOpen: () => !closed, element: el };
+    return { close, nameNow, setLive, isOpen: () => !closed, element: el, last: () => ({ result, region }) };
   }
 
-  const api = { open, html, shownRect, PLACES };
+  const api = { open, html, draw, shownRect, PLACES };
   if (typeof module === "object" && module.exports) module.exports = api;
   global.PlantNamerUI = api;
 })(typeof window !== "undefined" ? window : globalThis);

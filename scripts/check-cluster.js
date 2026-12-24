@@ -29,6 +29,7 @@ const os = require("os");
 const path = require("path");
 
 const ROOT = path.join(__dirname, "..");
+app.commandLine.appendSwitch("use-fake-device-for-media-stream"); // (never this computer's own camera or microphone)
 const results = [];
 const check = (name, ok, detail = "") => {
   results.push(!!ok);

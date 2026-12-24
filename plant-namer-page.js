@@ -254,14 +254,24 @@
     browserFull = !!document.fullscreenElement;
   });
 
+  // ---------- in XR glasses (glasses-view.js): the picture, what it says drawn on it ----------
+  if (window.GlassesView) {
+    GlassesView.button($("plantGlasses"), () => mode && {
+      title: "The plant namer", picture, mirrored,
+      over: (g, w, h) => overlay && PlantNamerUI.draw(g, w, h, overlay.last()),
+      extra: [{ label: () => pauseBtn.textContent, key: "p", show: () => mode === "video", run: () => pauseBtn.click() }],
+    });
+  }
+
   // ---------- the camera ----------
   function dropCamera() {
     if (stream) for (const t of stream.getTracks()) (t.onended = null), t.stop();
     stream = null;
     if (video.srcObject) video.srcObject = null;
   }
-  // Which way it points: the phone says, or its name does ("camera2 0, facing back").
+  // Which way it points: the phone says, or its name does ("camera2 0, facing back"; XR glasses' looks where you do).
   function sideOf(track) {
+    if (window.Glasses && Glasses.isCamera(track.label)) return "environment";
     const said = track.getSettings().facingMode;
     if (said === "user" || said === "environment") return said;
     if (/\b(back|rear|environment|world)\b/i.test(track.label)) return "environment";
@@ -349,7 +359,7 @@
     if (handheld || !navigator.mediaDevices || !stream) return;
     const now = stream.getVideoTracks()[0].getSettings().deviceId;
     const found = (await navigator.mediaDevices.enumerateDevices().catch(() => [])).filter((d) => d.kind === "videoinput" && d.deviceId);
-    cameras.replaceChildren(...found.map((d, i) => new Option(d.label || `Camera ${i + 1}`, d.deviceId, false, d.deviceId === now)));
+    cameras.replaceChildren(...found.map((d, i) => new Option((window.Glasses && Glasses.cameraName(d.label)) || d.label || `Camera ${i + 1}`, d.deviceId, false, d.deviceId === now)));
     pick.hidden = mode !== "camera" || found.length < 2;
   }
   cameras.addEventListener("change", () => {

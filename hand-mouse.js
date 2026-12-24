@@ -24,6 +24,7 @@
 
 (function (global) {
   const $ = (id) => document.getElementById(id);
+  const cameraText = (err) => (err && err.name === "NotFoundError" ? "No camera was found on this device: Hand Mouse needs one to see your hand." : `The camera couldn't start: ${errText(err)}`);
   const errText = (err) => (err && err.message ? err.message : String(err)).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
   const NAMES = {
     phone: "This phone", pc: "A PC", bluetooth: "Bluetooth mouse", computer: "This computer", linked: "A phone controls it",
@@ -101,7 +102,7 @@
       return true;
     } catch (err) {
       const denied = err && (err.name === "NotAllowedError" || err.name === "SecurityError");
-      stageMessage(denied ? DENIED[platform] : `The camera couldn't start: ${errText(err)}`, true);
+      stageMessage(denied ? DENIED[platform] : cameraText(err), true);
       return false;
     }
   }
@@ -178,7 +179,7 @@
         stream.getTracks().forEach((t) => t.stop());
       } catch (err) {
         const denied = err && (err.name === "NotAllowedError" || err.name === "SecurityError");
-        throw new Error(denied ? "Hand Mouse needs the camera: allow it when Android asks (or in its App info → Permissions), then tap Start." : `The camera couldn't start: ${errText(err)}`);
+        throw new Error(denied ? "Hand Mouse needs the camera: allow it when Android asks (or in its App info → Permissions), then tap Start." : cameraText(err));
       }
       // (Android starts the service a moment later, so it doesn't say it's running yet.)
       phone.state = { ...(await mobile.phoneControl.start(settings)), running: true };
@@ -363,7 +364,7 @@
     if (platform === "desktop") {
       $("cameraPick").addEventListener("change", (e) => {
         setPref("cameraId", e.target.value);
-        if (cameraOn) global.HandTracker.setCamera({ deviceId: e.target.value, width: 640, height: 480 }).catch((err) => stageMessage(`The camera couldn't start: ${errText(err)}`, true));
+        if (cameraOn) global.HandTracker.setCamera({ deviceId: e.target.value, width: 640, height: 480 }).catch((err) => stageMessage(cameraText(err), true));
       });
     }
     if (platform !== "android") return;

@@ -33,33 +33,33 @@ const APPS = {
     name: "Hand Mouse", id: "com.handtracker.mouse", slug: "hand-mouse", file: "HandMouse",
     synopsis: "Your hand as a mouse: for this computer, from a phone, or for an iPhone",
     camera: "Hand Mouse follows your hand with the camera.",
-    rules: ["uinput"], // (the virtual mouse and keyboard on a Wayland desktop; no OAK cameras)
+    rules: ["uinput"], // (the virtual mouse and keyboard on a Wayland desktop; no OAK cameras, no view for XR glasses)
   },
   remote: {
     name: "Remote Recording", id: "com.handtracker.remote", slug: "remote-recording", file: "RemoteRecording",
     synopsis: "Start and stop recording on camera rigs, or be one",
     camera: "Remote Recording records hand motion with the cameras when a phone or browser starts it.",
-    rules: ["kinect", "oak", "ps4cam"], // (OAK cameras, Kinects and PS4 cameras; no hand mouse)
+    rules: ["kinect", "oak", "ps4cam", "viture"], // (OAK cameras, Kinects and PS4 cameras; VITURE glasses; no hand mouse)
   },
   converter: {
     name: "Recording Converter", id: "com.handtracker.converter", slug: "recording-converter", file: "RecordingConverter",
     synopsis: "Open hand and motion capture recordings and videos, and convert them to other formats",
     camera: "Recording Converter doesn't use the camera.",
-    rules: [], // (no cameras, no hand mouse)
+    rules: ["viture"], // (no cameras, no hand mouse; a take in 3D or a video seen in VITURE glasses)
   },
   // (3D Models: the 3D Models page alone, 2026-12-02; filming with an OAK camera's or a Kinect's depth too)
   models: {
     name: "3D Models", id: "com.handtracker.models", slug: "3d-models", file: "3DModels",
     synopsis: "Build 3D models of small objects from pictures, look around them and save them in other formats",
     camera: "3D Models films an object with the camera to build its model, and sees your hands to turn the model.",
-    rules: ["kinect", "oak"], // (OAK cameras and Kinects; no hand mouse)
+    rules: ["kinect", "oak", "viture"], // (OAK cameras and Kinects; VITURE glasses; no hand mouse)
   },
   // (Plant & Fungus Namer: its page alone, 2026-12-23)
   plants: {
     name: "Plant & Fungus Namer", id: "com.handtracker.plants", slug: "plant-fungus-namer", file: "PlantFungusNamer",
     synopsis: "Name plants and fungi of North America with the camera, or in a photo or video (a beta)",
     camera: "Plant & Fungus Namer looks at plants and fungi with the camera to name them.",
-    rules: [], // (webcams only, no hand mouse)
+    rules: ["viture"], // (webcams only, no hand mouse; VITURE glasses)
   },
   cluster: {
     name: "Cluster", id: "com.handtracker.cluster", slug: "hand-tracker-cluster", file: "Cluster",
@@ -67,14 +67,14 @@ const APPS = {
     // (its Call tab: all of Cluster Call, 2026-11-29; as on the iPhone, scripts/ios-variant.js)
     camera: "Cluster's Call tab sends your camera's picture to the device you're calling.",
     microphone: "Cluster's Call tab sends your voice to the device you're calling.",
-    rules: [], // (no cameras, no hand mouse)
+    rules: ["viture"], // (no cameras, no hand mouse; its Call tab in VITURE glasses)
   },
   clustercall: {
     name: "Cluster Call", id: "com.handtracker.clustercall", slug: "cluster-call", file: "ClusterCall",
     synopsis: "Video calls between your own devices over Tailscale",
     camera: "Cluster Call sends your camera's picture to the device you're calling.",
     microphone: "Cluster Call sends your voice to the device you're calling.",
-    rules: [], // (webcams only; a rig's OAK, Kinect or PS4 camera through Hand Tracker)
+    rules: ["viture"], // (webcams only; a rig's OAK, Kinect or PS4 camera through Hand Tracker; VITURE glasses)
   },
 };
 const appAt = process.argv.indexOf("--app");
@@ -135,7 +135,8 @@ function linuxScripts() {
   const out = [];
   for (const [name, option] of [["after-install", "afterInstall"], ["after-remove", "afterRemove"]]) {
     const own = fs.readFileSync(path.join(templates, `${name}.tpl`), "utf8");
-    // build/linux/<name>-*.sh: the OAK cameras' rule, the Kinect's, the PS4 camera's, and the virtual mouse and keyboard's.
+    // build/linux/<name>-*.sh: the OAK cameras' rule, the Kinect's, the PS4 camera's, the virtual mouse and keyboard's, and
+    // the VITURE glasses'.
     const linux = path.join(__dirname, "..", "build", "linux");
     // (An app of its own: only the rules it needs, under its own name, so removing it leaves
     // Hand Tracker's.)
@@ -145,7 +146,7 @@ function linuxScripts() {
       .filter((f) => !variant || variant.rules.includes(f.slice(name.length + 1, -3)))
       .sort()
       .map((f) => fs.readFileSync(path.join(linux, f), "utf8"))
-      .map((text) => (variant ? text.replace(/hand-tracker-(oak|uinput|kinect|ps4cam)\.rules/g, `${variant.slug}-$1.rules`).replace(/Hand Tracker/g, variant.name) : text));
+      .map((text) => (variant ? text.replace(/hand-tracker-(oak|uinput|kinect|ps4cam|viture)\.rules/g, `${variant.slug}-$1.rules`).replace(/Hand Tracker/g, variant.name) : text));
     const file = path.join(dir, `${name}.tpl`);
     fs.writeFileSync(file, [own.trimEnd(), ...ours].join("\n\n").replace(/\r\n/g, "\n"));
     out.push(`-c.deb.${option}="${file}"`);

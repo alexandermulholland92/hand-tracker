@@ -871,8 +871,10 @@
 
   // Which way a camera points: "user" (front / selfie), "environment" (rear), or null
   // when the browser doesn't say, as with most desktop webcams. Phones report it;
-  // otherwise the name can tell ("camera2 0, facing back", "Microsoft Camera Rear").
+  // otherwise the name can tell ("camera2 0, facing back", "Microsoft Camera Rear"; XR glasses' looks where you do:
+  // glasses.js).
   function cameraFacing(track, settings) {
+    if (global.Glasses && global.Glasses.isCamera(track.label)) return "environment";
     let facing = settings.facingMode;
     if (!facing && track.getCapabilities) {
       try {
@@ -1808,7 +1810,7 @@
     // more side by side, which its own helper reads: Several cameras lists it as itself.)
     return devices
       .filter((d) => d.kind === "videoinput" && !/\bOV580\b|\(05a9:058[ab]\)/i.test(d.label))
-      .map((d, i) => ({ deviceId: d.deviceId, label: d.label || `Camera ${i + 1}` }));
+      .map((d, i) => ({ deviceId: d.deviceId, label: (global.Glasses && global.Glasses.cameraName(d.label)) || d.label || `Camera ${i + 1}` }));
   }
 
   function getCamera() {

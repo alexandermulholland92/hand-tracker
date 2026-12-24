@@ -58,6 +58,7 @@
   let cameraSpace = null, model = null, gizmo = null, touchDot = null, marks = null;
   const movedListeners = new Set();
   let redraw = 0; // frames still to draw in full (a model moved, the gizmo used) with no hand in view
+  let borrowed = null; // (seen through XR glasses: drawn, and its size set, by glasses-view.js meanwhile)
   let options = { shape: "picture", spin: "off" };
   const WORLD_SCALE = 8; // scene units per metre: a real hand about as big as in picture mode
   let rigs = {}; // { Left: rig, Right: rig }
@@ -201,6 +202,7 @@
   }
 
   function resize() {
+    if (borrowed) return;
     const w = containerEl.clientWidth;
     const h = containerEl.clientHeight;
     if (!w || !h) return;
@@ -228,7 +230,8 @@
     }
     // With no hand in it, it's drawn a quarter as often (turning as fast): the graphics chip's time
     // goes to the cameras (on a Raspberry Pi, a PS4 camera's hands are found a tenth faster). A model
-    // being moved is drawn every frame.
+    // being moved is drawn every frame (and in XR glasses each one, as your head turns).
+    if (borrowed) return void borrowed();
     if (redraw > 0) redraw--;
     else if (!Object.values(rigs).some((rig) => rig.visible) && ++idleFrames % 4) return;
     if (renderer && scene && camera) renderer.render(scene, camera);
@@ -524,8 +527,15 @@
     return [d[0] / 1000 + (w[8].x - w[0].x), d[1] / 1000 + (w[8].y - w[0].y), d[2] / 1000 + (w[8].z - w[0].z)];
   }
 
+  // For glasses-view.js: what's drawn and with what; draw() called in place of drawing it (null: given back).
+  const stage = () => (ready ? { renderer, scene, camera, controls, borrow } : null);
+  function borrow(draw) {
+    borrowed = draw || null;
+    if (!borrowed) resize();
+  }
+
   global.Hand3D = {
-    init, update, getCanvas, setMirror, setOptions,
+    init, update, getCanvas, setMirror, setOptions, stage,
     setModel, getPlacement, setPlacement, editModel, onModelMoved, pick, setMarks, setTouch, fingertip,
     _camera: () => camera, // (the view's camera: model-place.js finds a mark under a click with it)
   };

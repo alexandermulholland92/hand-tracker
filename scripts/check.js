@@ -3004,8 +3004,18 @@ async function checkIphoneMouse(js) {
   // The helpers.
   if (process.platform === "win32") {
     try {
-      const exe = await require("../electron/bt-hid.js").buildWindowsHelper(fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-bthid-")));
-      out.windows = spawnSync(exe, [], { encoding: "utf8", timeout: 20000 }).stdout.trim();
+      const { KinectCamera } = require("../electron/kinect.js");
+      const build = { mouse: require("../electron/bt-hid.js").buildWindowsHelper, link: require("../electron/bluetooth.js").buildWindowsHelper };
+      if (KinectCamera.availableOne().ok) build.kinect = (dir) => KinectCamera.helper(dir); // (Microsoft's Kinect runtime is on this PC)
+      // (each asked for twice at once, as by two windows of a new version: one build, the same helper for both)
+      const built = {};
+      for (const [name, ask] of Object.entries(build)) {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-bthid-"));
+        const [a, b] = await Promise.all([ask(dir), ask(dir)]);
+        built[name] = a === b && fs.existsSync(a) && a;
+      }
+      out.once = Object.values(built).every(Boolean);
+      out.windows = spawnSync(built.mouse, [], { encoding: "utf8", timeout: 20000 }).stdout.trim();
     } catch (err) {
       out.windows = `build failed: ${err.message}`;
     }
@@ -3054,11 +3064,11 @@ async function checkIphoneMouse(js) {
     quit: lines[lines.length - 1] === "quit",
   };
   const a = out.app || {};
-  check("An iPhone or iPad worked as this computer's Bluetooth mouse and keyboard: the pointer from the corner, then by the difference, pushed past an edge; clicks, Home, keys and letters as their reports (unknown ones refused); the Windows helper builds and starts, the Linux one is valid; in the app the hand mouse, keys and typing go to the iPhone once it's connected, and back to this computer it stops",
+  check("An iPhone or iPad worked as this computer's Bluetooth mouse and keyboard: the pointer from the corner, then by the difference, pushed past an edge; clicks, Home, keys and letters as their reports (unknown ones refused); the Windows helper builds (once, asked for twice at once, as the other Windows helpers do) and starts, the Linux one is valid; in the app the hand mouse, keys and typing go to the iPhone once it's connected, and back to this computer it stops",
     out.home && out.first === "2:0,50,109,0 2:0,50,109,0 2:0,50,108,0 2:0,50,109,0" && out.edge[0] === -391 && out.edge[1] === 0 &&
       out.keys === "2:1,0,0,0 2:0,0,0,0 3:35,2 3:0,0 1:8,0,11,0,0,0,0,0 1:0,0,0,0,0,0,0,0 1:2,0,11,0,0,0,0,0 1:0,0,0,0,0,0,0,0 1:0,0,12,0,0,0,0,0 1:0,0,0,0,0,0,0,0 1:2,0,30,0,0,0,0,0 1:0,0,0,0,0,0,0,0" &&
       /Unknown key/.test(out.refused[0]) && /can't be typed.*é/.test(out.refused[1]) && out.map.ids === 3 && out.map.depth === 0 &&
-      (process.platform !== "win32" || /^error usage/.test(out.windows || "")) && (!py || out.linux === "valid") &&
+      (process.platform !== "win32" || (/^error usage/.test(out.windows || "") && out.once)) && (!py || out.linux === "valid") &&
       a.row && a.optionsBefore && /Connected to Test iPhone/.test(a.note || "") && a.options && a.screenHidden && a.noteAfter && a.statusAfter === "computer" &&
       out.sent.args && out.sent.home === 20 && out.sent.click && out.sent.homescreen && out.sent.typed && out.sent.quit,
     JSON.stringify(out));

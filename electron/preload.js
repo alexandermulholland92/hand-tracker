@@ -44,6 +44,14 @@ contextBridge.exposeInMainWorld("desktop", {
 
   showInFolder: (filePath) => ipcRenderer.invoke("shell:show-item", filePath),
 
+  // XR glasses (electron/glasses.js, for glasses-view.js): the screens here, [{ id, label, w, h, internal, current }]; this
+  // window moved to one of them, true once it's there; and back to where it was.
+  glasses: {
+    screens: () => ipcRenderer.invoke("glasses:screens"),
+    show: (id) => ipcRenderer.invoke("glasses:show", id),
+    back: () => ipcRenderer.invoke("glasses:back"),
+  },
+
   // A 3D model built from pictures on this computer with COLMAP + OpenMVS (electron/photogrammetry.js, 3D Models):
   // tools() -> { ready, why, canGet }; getTools() downloads them; start() -> id; addImage(id, name, bytes);
   // build(id) -> { ok, files: [{ name, data }] (an OBJ, its MTL and pictures), images, registered, seconds, upright }

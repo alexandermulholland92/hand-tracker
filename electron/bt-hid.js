@@ -28,13 +28,16 @@ const unpacked = (file) => path.join(__dirname, file).replace(`app.asar${path.se
 const MAC_MESSAGE = "A Mac can't be a Bluetooth mouse (macOS doesn't let apps be one). Use iPhone Mirroring instead: choose \"iPhone Mirroring window\" under Screen.";
 
 // The Windows helper, built once per version of its source into folder (Windows' own C#
-// compiler and WinRT metadata: nothing to install).
+// compiler and WinRT metadata: nothing to install). Asked for again while it's being
+// built: the one being built, not a second build in its way.
+const building = new Map();
 function buildWindowsHelper(folder) {
   const src = unpacked("bt-hid-win.cs");
   const code = fs.readFileSync(src);
   const hash = crypto.createHash("sha256").update(code).digest("hex").slice(0, 12);
   const exe = path.join(folder, `bt-hid-win-${hash}.exe`);
   if (fs.existsSync(exe)) return Promise.resolve(exe);
+  if (building.has(exe)) return building.get(exe);
   const win = process.env.SystemRoot || "C:\\Windows";
   const fw = ["Framework64", "Framework"].map((d) => path.join(win, "Microsoft.NET", d, "v4.0.30319")).find((d) => fs.existsSync(path.join(d, "csc.exe")));
   const meta = path.join(win, "System32", "WinMetadata");
@@ -44,13 +47,19 @@ function buildWindowsHelper(folder) {
   const refs = ["Windows.Devices.winmd", "Windows.Foundation.winmd", "Windows.Storage.winmd"].map((f) => `-r:${path.join(meta, f)}`);
   refs.push(`-r:${path.join(fw, "System.Runtime.dll")}`, `-r:${path.join(fw, "System.Runtime.InteropServices.WindowsRuntime.dll")}`);
   const tmp = `${exe}.tmp.exe`;
-  return new Promise((resolve, reject) => {
+  const built = new Promise((resolve, reject) => {
     execFile(path.join(fw, "csc.exe"), ["-nologo", "-optimize", `-out:${tmp}`, ...refs, src], { windowsHide: true, timeout: 120000 }, (err, stdout) => {
       if (err) return reject(new Error(`The Bluetooth mouse helper didn't build: ${String(stdout || err.message).trim().split(/\r?\n/)[0]}`));
-      fs.renameSync(tmp, exe);
+      try {
+        fs.renameSync(tmp, exe);
+      } catch (e) {
+        return reject(new Error(`The Bluetooth mouse helper couldn't be put in place: ${e.message}`));
+      }
       resolve(exe);
     });
-  });
+  }).finally(() => building.delete(exe));
+  building.set(exe, built);
+  return built;
 }
 
 class BtHid {

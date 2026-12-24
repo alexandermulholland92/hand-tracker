@@ -516,18 +516,16 @@
     mesh.frustumCulled = false;
     mesh.userData.splatPositions = pos;
     // Sorted back to front for the view it's drawn for (by 16-bit depth, counting: fast enough for a few hundred
-    // thousand each time the view changes), and the drawing's size in pixels for the splats' own sizes.
-    const last = new Float32Array(16).fill(NaN), mv = new T.Matrix4(), size = new T.Vector2();
+    // thousand each time the view changes; the two eyes of XR glasses, side by side, share one order), and the drawing's
+    // size in pixels for the splats' own sizes (an eye's half of it).
+    const last = new Float32Array(4).fill(NaN), mv = new T.Matrix4(), size = new T.Vector4();
     const depth = new Float32Array(n), keys = new Uint16Array(n), counts = new Uint32Array(65536);
     mesh.onBeforeRender = (renderer, scene, camera) => {
-      renderer.getDrawingBufferSize(size);
-      mat.uniforms.viewport.value.copy(size);
+      if (renderer.getCurrentViewport) mat.uniforms.viewport.value.set(renderer.getCurrentViewport(size).z, size.w);
       mv.multiplyMatrices(camera.matrixWorldInverse, mesh.matrixWorld);
-      const e = mv.elements;
-      let moved = false;
-      for (let k = 0; k < 16; k++) if (!(Math.abs(e[k] - last[k]) < 1e-5)) moved = true;
-      if (!moved) return;
-      last.set(e);
+      const e = mv.elements, by = [e[2], e[6], e[10], e[14]]; // (how far away a splat is: all its order goes by)
+      if (by.every((d, k) => Math.abs(d - last[k]) < 1e-5)) return;
+      last.set(by);
       let lo = Infinity, hi = -Infinity;
       for (let i = 0; i < n; i++) {
         const z = e[2] * pos[i * 3] + e[6] * pos[i * 3 + 1] + e[10] * pos[i * 3 + 2] + e[14];

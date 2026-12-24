@@ -543,6 +543,26 @@ app.whenReady().then(async () => {
     await click(A, "fullBtn");
     const fullOff = await until(async () => !(await st(A)).screen.full && (await A('document.getElementById("fullBtn").textContent')) === "Full screen");
     check("Full screen on and off from the call, its button saying which", !!fullOn && !!fullOff, (await st(A)).screen);
+    // In XR glasses (glasses-view.js; the user, 2026-12-24; none plugged in here): their picture, with the call's own
+    // buttons, the call going on.
+    const inGlasses = () => A(`(() => {
+      const s = GlassesView.state(), c = document.querySelector(".gv-pic");
+      if (!s.open || !c || !c.width) return null;
+      const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      let light = 0;
+      for (let i = 0; i < d.length; i += 4) light += d[i] + d[i + 1] + d[i + 2];
+      const r = document.getElementById("remote");
+      return light > 0 ? { buttons: s.buttons, labels: [...document.querySelector(".gv-bar").children].filter((b) => !b.hidden).map((b) => b.textContent), same: c.width === r.videoWidth && c.height === r.videoHeight } : null;
+    })()`);
+    await click(A, "glassesBtn");
+    const glassesOn = await until(inGlasses, 8000);
+    await A('dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true, cancelable: true })); true');
+    const glassesMuted = await until(async () => ((await st(B)).remote.muted ? ((await inGlasses()) || {}).labels : null), 8000);
+    await A('dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true, cancelable: true })); true');
+    await A('dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); true');
+    const glassesOff = await until(async () => !(await A("GlassesView.isOpen()")) && (await st(A)).mode === "in-call");
+    check("In XR glasses: the other side's picture, with Mute (M), Camera off and Hang up; Esc leaves it, the call going on",
+      !!glassesOn && glassesOn.same && ["Mute", "Camera off", "Hang up"].every((t) => glassesOn.labels.includes(t)) && !!glassesMuted && glassesMuted.includes("Unmute") && !!glassesOff, { glassesOn, glassesMuted, glassesOff });
     // (in picture-in-picture as the call ends, below: that window goes with it)
     await click(A, "pipBtn");
     await until(async () => (await pipEl()) === "remote", 8000);
@@ -585,7 +605,11 @@ app.whenReady().then(async () => {
     const startSmall = (await st(A)).small;
     check("A call starts with its buttons, Zoom & picture's place and your own picture all shown (made small in the last), your picture at the size it was dragged to",
       !startSmall.bar && !startSmall.pic && !startSmall.self && startSmall.selfWidth === 192, startSmall);
-    await click(A, "hangup");
+    await click(A, "glassesBtn");
+    const glassesIn = await until(inGlasses, 8000);
+    await A('GlassesView.run("extra2"); true');
+    const glassesOver = await until(async () => (await st(A)).mode === "idle" && !(await A("GlassesView.isOpen()")));
+    check("Hung up from the glasses: the call over, the page as it was", !!glassesIn && !!glassesOver, { glassesIn, a: await st(A) });
     const rigClosed = await until(() => rig.commands.includes("close") && !rig.running);
     check("...the call over: Hand Tracker's cameras stopped again (this call started them)", !!rigClosed, rig.commands);
 
@@ -648,7 +672,7 @@ app.whenReady().then(async () => {
     // and is called by one, and calls Desk's own app; Desk's HTTPS address takes only that site's pages.
     const site = http.createServer((req, res) => {
       const file = new URL(req.url, "http://site").pathname.slice(1) || "cluster-call.html";
-      if (!["cluster-call.html", "cluster-call-page.js", "cluster-call-outside.js", "screen-modes.js", "favicon.png", "theme.css", "appearance.js"].includes(file)) {
+      if (!["cluster-call.html", "cluster-call-page.js", "cluster-call-outside.js", "screen-modes.js", "glasses.js", "glasses-view.js", "favicon.png", "theme.css", "appearance.js"].includes(file)) {
         res.writeHead(404);
         return res.end();
       }

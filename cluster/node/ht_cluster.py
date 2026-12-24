@@ -96,7 +96,8 @@ KEEP_EVENTS = 60
 PAGE_FILES = ("cluster.html", "cluster.js", "video-formats.js", "sentry-models.js", "models/kinds.js", "favicon.png", "apple-touch-icon.png",
               "theme.css", "appearance.js",
               # (a camera rig's device settings: Remote Recording's page, in the rig's card, 2026-12-12)
-              "remote-client.html", "remote-client.js", "bt-link-client.js", "screen-modes.js", "view-zoom.js", "plant-namer-ui.js")
+              "remote-client.html", "remote-client.js", "bt-link-client.js", "screen-modes.js", "view-zoom.js", "plant-namer-ui.js",
+              "glasses.js", "glasses-view.js")
 PAGE_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".png": "image/png", ".css": "text/css; charset=utf-8"}
 RELAY_MAX = 32 << 20  # (a piece of a file going to another Pi through this one: the jobs take up to 16 MB)
 RELAY_CONNECT_S = 6

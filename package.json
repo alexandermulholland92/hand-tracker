@@ -31,6 +31,7 @@
     "check:cluster": "node scripts/run-checks.js scripts/check-cluster.js",
     "check:cluster-call": "node scripts/run-checks.js scripts/check-cluster-call.js",
     "check:cluster-call-tab": "node scripts/run-checks.js scripts/check-cluster-call-tab.js",
+    "check:glasses": "node scripts/run-checks.js scripts/check-glasses.js",
     "deploy:web": "node scripts/build-web.js && npx --yes wrangler@4 pages deploy www --project-name hand-tracker --commit-dirty=true --branch \"hand tracker\" && npx --yes wrangler@4 pages deploy www --project-name hand-tracker --commit-dirty=true --branch main"
   },
   "dependencies": {

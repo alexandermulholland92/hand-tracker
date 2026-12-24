@@ -314,7 +314,33 @@
     if (aspect !== stageAspect) {
       stageAspect = aspect;
       wrap.style.aspectRatio = aspect;
+      wrap.style.setProperty("--shape", stage.width / stage.height); // (how wide it may be in a low window: index.html)
     }
+  }
+
+  // ---------- In XR glasses (glasses-view.js) ----------
+  // The main picture, or with Several cameras on each of theirs in turn, as they're shown here (their hands drawn on
+  // them); and the live 3D view.
+  let glassesAt = 0;
+  function glassesPictures() {
+    const several = MultiCamera.isActive() ? MultiCamera.sentryViews().filter((c) => c.canvas()) : [];
+    return several.length ? several : [{ name: "", canvas: () => $("stage") }];
+  }
+  function setupGlasses() {
+    if (!window.GlassesView) return;
+    const now = () => {
+      const all = glassesPictures();
+      return all[glassesAt % all.length];
+    };
+    GlassesView.button($("glassesView"), () => ({
+      title: "The camera's picture",
+      picture: () => now().canvas(),
+      extra: [{ label: () => "Next camera", key: "n", show: () => glassesPictures().length > 1, run: () => (glassesAt++, GlassesView.say(now().name)) }],
+    }));
+    GlassesView.button($("glasses3d"), () => {
+      const stage = Hand3D.stage();
+      return stage && { title: "Live 3D hands", scene: () => stage };
+    });
   }
 
   // ---------- Camera / tracking controls ----------
@@ -914,7 +940,9 @@
           : "Camera access was blocked. In Windows, open Settings › Privacy › Camera and turn on camera access for desktop apps, then press Retry.",
       NotFoundError: OakSource.available()
         ? "No webcam was found. For a Luxonis OAK camera, pick it in the camera list (or Several cameras at once…); for a webcam, plug it in and press Retry."
-        : "No camera was found. Plug in a webcam and press Retry.",
+        : mobile
+          ? "No camera was found on this device. Open a video to track the hands in it, or watch another device's cameras in Remote recording."
+          : "No camera was found. Plug in a webcam and press Retry, or open a video.",
       NotReadableError: "The camera is being used by another app (Zoom, Teams, OBS…). Close it and press Retry.",
       OverconstrainedError: "This camera doesn't support the selected resolution. Pick another resolution.",
     };
@@ -924,7 +952,17 @@
     const retry = document.createElement("button");
     retry.textContent = "Retry";
     retry.addEventListener("click", () => location.reload());
-    stageMessage.appendChild(retry);
+    // (no camera at all, as on VITURE's Pro Neckband, whose own is kept for its hand cursor: a video is tracked without one)
+    const buttons = document.createElement("div");
+    buttons.className = "stage-buttons";
+    buttons.appendChild(retry);
+    if (err && err.name === "NotFoundError") {
+      const open = document.createElement("button");
+      open.textContent = "Open a video…";
+      open.addEventListener("click", () => openVideoBtn.click());
+      buttons.appendChild(open);
+    }
+    stageMessage.appendChild(buttons);
   }
 
   // ---------- Motion capture (robot JSON) ----------
@@ -1992,6 +2030,7 @@
       prefs, setPref, wrap, toggle: $("smallPictureToggle"), note: $("smallPictureNote"), cards: $("camerasRows"), grid: $("multiCamGrid"), phone: onPhone,
       mainInUse: () => PcControl.isMouseOn() || PcControl.actionsAreOn() || !!(window.Theremin && Theremin.playing()),
     });
+    setupGlasses();
     // Sentry mode, set up and seen from remote recording's page (hidden there): it watches
     // remote recording's cameras, Several cameras. Only where remote recording is (the apps).
     if (desktop || mobile) {

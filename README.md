@@ -66,6 +66,7 @@ Video import and export work in all three: the Windows, Mac and Linux app conver
 - **Theremin** (*Theremin* beside *Mirror*): your hands play a theremin in front of the camera, its sound in what's recorded; see [Theremin](#theremin).
 - **Plant & Fungus Namer (beta)** (**Plant & Fungus Namer ↗** at the top): names the plant or fungus your camera sees, or in a photo or video you open; see [Plant & Fungus Namer (beta)](#plant--fungus-namer-beta).
 - **3D Models** (**3D Models ↗** at the top): build a 3D model of an object from pictures, a video or a depth camera, look around it with your hands and save it in six formats; see [3D Models](#3d-models).
+- **XR glasses** (*Glasses* beside a picture or a 3D view): VITURE's glasses plugged into a computer or a phone show it over the whole of their screen, staying where it is as you turn your head, in real 3D in their 3D mode; and the Android app runs on VITURE's Pro Neckband; see [XR glasses (VITURE)](#xr-glasses-viture).
 - **Sentry mode and the baby monitor** (remote recording's page, hidden until its title is tapped five times): a camera rig watches for movement or listens for crying while nobody's there, and alerts your phone; see [Sentry mode](#sentry-mode) and [Baby monitor](#baby-monitor).
 - **Appearance** (More settings): how every page looks, *Glassy dark* until another is chosen, or *Auto* (the device's own light or dark), *Polished dark*, *Light* or *Bright and colorful*. Remembered on each device, for each app; every window of the app follows a change at once.
 - **Without WebGL**: where the browser has none (Chrome 159 and later with graphics acceleration off, or no graphics card it can use), MediaPipe's own hand and body models run on the processor instead (converted to ONNX as they load, run in ONNX Runtime's WebAssembly build, with the same hands to about half a pixel on MediaPipe's test photos), and the 3D view, 3D Models' viewer and a Kinect's bodies and faces are drawn and found there too. On the website, in the apps and in the Chrome extension.
@@ -550,6 +551,21 @@ A beta, still being tested: it names the plant or fungus in a picture, as iNatur
   - **In the browser**: COLMAP in WebAssembly, then each picture's depth on the graphics card (WebGPU; slow on a Raspberry Pi, where another computer comes first in the list).
 - **Its size:** a depth scan's and the marker mat's are real; COLMAP's is real when the pictures came with an OAK camera's depth, else set with **Set real size**. Each build's dense step is made small enough to fit in half the memory free.
 
+## XR glasses (VITURE)
+
+Made for VITURE's glasses (One, Lite, Pro, Pro 2, Luma, Luma Pro, Luma Cyber, Luma Ultra, Beast), plugged into a computer or an Android phone, and for the Pro Neckband. **Not tried on real glasses yet:** it's checked with stand-ins for them (`npm run check:glasses`).
+
+**Glasses** shows what you're looking at over the whole of their screen, black (see-through) all round: Hand Tracker's picture (*View*, in its settings) and its 3D view, a model in 3D Models, a take in 3D or a video in the Recording Converter, the picture in Plant & Fungus Namer, a rig's camera full screen (👓) in Remote Recording and Cluster, and a call in Cluster Call. The computers' apps put it on the glasses' own screen by themselves; in Chrome or Edge, press **Other screen**.
+
+- **Your head:** a picture is a screen that stays where it is in the room, as big as you like (**+**, **−**), and comes along once you turn away from it. A model *stays in the room*, *turns with your head* to be seen from its sides, or *you're inside it* (a scanned room, at its real size where that's known; **+** and **−** walk). Shake your head, or press **Centre** or `Space`, to have what you're looking at straight ahead again. If it turns the wrong way, **Turns the wrong way?** has you turn, look up and tilt your head, and learns it.
+- **Real 3D:** in the glasses' 3D mode (side by side, a screen twice as wide) each eye gets a picture of its own: *3D: auto* notices by itself. **Depth** sets how deep it is. A picture of two lenses side by side (a 3D video, a PlayStation camera) can be given an eye each.
+- **Head tracking** is read from the glasses over USB, turning only, in the Windows, Mac, Linux and Android apps, and in Chrome and Edge on the website, which ask which device it is (**Head tracking**). Without it (an iPhone, Safari, Firefox, a page opened by a rig's address), drag, use the arrow keys, or let the glasses hold the screen still themselves. On Linux the `.deb` packages let the apps read the glasses without root. Moving about in the room (Luma Ultra) would need VITURE's own library, which isn't in the apps.
+- **The glasses' camera** (Luma Pro, Luma Cyber, Luma Ultra, Beast) is in the computers' camera lists as *VITURE glasses' camera*, for hand tracking, the hand mouse, calls, recording and the rest. Most Android phones give apps no camera that's plugged in, so it isn't in their lists.
+- **On an Android phone** that can send its picture out over USB-C, the view goes to the glasses and the phone's own screen becomes its buttons and a pad to drag and pinch on. An iPhone's screen is only mirrored in them.
+- **Keys:** `Space` centre, `H` what your head does, `3` real 3D, `+` `−` size, arrows turn, `P` play and pause a video (`,` and `.` 10 seconds back and on), `N` the next camera or model, `M` mute in a call, `Esc` leave.
+
+**On the Pro Neckband** install the Android apps (`.apk`) as on a phone. Their pages fit its low, wide windows, for its hand cursor, a mouse or a keyboard. It keeps its camera for its own hand cursor, so apps have none there: Hand Tracker tracks videos and shows your other devices' cameras (*Remote recording*), and a call has your voice only. It holds each window still in the room itself, so **Glasses** leaves your head's turns to it there.
+
 ## Cluster
 
 **Cluster** (`Cluster-*`, `hand-tracker-cluster_*.deb`; **Cluster ↗** at the top of Hand Tracker) puts your Raspberry Pis, computers and phones in one place over Tailscale: how each one is doing, its camera rig and device settings, its updates, the Pi fixes, its Wi-Fi (and a Pi travel router's), jobs shared across them (finding animals in clips, converting videos, any command, 3D models), Transmission's downloads split between computers and copied to the Pi that keeps them, an FTP link to each device's shared folders (phones' and computers' too), and Hand Tracker's apps a device doesn't have yet. Each device runs Cluster's service; each Pi also serves the page itself in a browser, and hand-tracker.com reaches it through a device with **Use from hand-tracker.com** on. Its **Call** tab is all of [Cluster Call](#cluster-call). See [cluster/README.md](cluster/README.md) for setting it up and what each part does.
@@ -704,15 +720,16 @@ It runs the real one-time OAK setup into an empty folder (about 150 MB), then ch
 
 `npm run check -- --only <names>` runs only the checks whose names contain those words (comma separated), with what they need: `--only models`, `plant-namer`, `zoom` or `webcam-settings`, say.
 
-Cluster and Cluster Call have checks of their own:
+Cluster, Cluster Call and the view for XR glasses have checks of their own:
 
 ```bash
 npm run check:cluster
 npm run check:cluster-call
 npm run check:cluster-call-tab
+npm run check:glasses
 ```
 
-The first runs the Cluster app against Cluster's real service with a Pi simulated on this computer (and its phone and browser pages); the second, two devices calling each other with Chromium's test camera and microphone, inside Tailscale and outside it through a stand-in for the meeting point; the third, Cluster Call inside Hand Tracker and Cluster on one computer. Cluster's service has its own Python checks (`cluster/test_*.py`; see [cluster/README.md](cluster/README.md#checks)).
+The first runs the Cluster app against Cluster's real service with a Pi simulated on this computer (and its phone and browser pages); the second, two devices calling each other with Chromium's test camera and microphone, inside Tailscale and outside it through a stand-in for the meeting point; the third, Cluster Call inside Hand Tracker and Cluster on one computer; the last, every *Glasses* button with stand-in VITURE glasses on the app's USB, as on a computer, a phone and the Pro Neckband. Cluster's service has its own Python checks (`cluster/test_*.py`; see [cluster/README.md](cluster/README.md#checks)).
 
 ## Project layout
 
@@ -773,6 +790,7 @@ The first runs the Cluster app against Cluster's real service with a Pi simulate
 | `readable-text.js` | Keeps text in the camera picture readable when mirrored |
 | `view-zoom.js` | Zooming into a picture on your screen alone (pinch, Ctrl+scroll, double-click, drag): the main view, each tile and remote recording's page |
 | `small-picture.js` | Picture in picture: the picture whose settings are being changed, small over the page, dragged and sized |
+| `glasses.js`, `glasses-view.js`, `electron/glasses.js` | XR glasses (VITURE): their head tracking over USB, and the view shown in them (on Android with the app's own plugin, `GlassesPlugin.java`) |
 | `sentry.js`, `sentry-models.js`, `second-look.js`, `second-look-worker.js`, `object-finder.js`, `object-finder-worker.js`, `electron/ntfy.js` | Sentry mode: movement in each camera's boxes, pets and animals, its second look, alerts (ntfy too), and the models it downloads |
 | `baby-monitor.js`, `baby-monitor-worklet.js`, `sound-classifier.js`, `sound-classifier-worker.js` | The baby monitor: loud sound or crying (YAMNet), its clips, listening live and talking back |
 | `label-layers.js`, `label-ass.js`, `electron/label-layers.js` | Labels as a layer of their own: a clip's labels kept as subtitle tracks beside its clean picture, and the labelled copy |

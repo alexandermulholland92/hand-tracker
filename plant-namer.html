@@ -65,6 +65,8 @@
   .app-foot { max-width: 1100px; margin: 22px auto 6px; padding-top: 12px; border-top: 1px solid var(--border-soft); font-size: 12px; color: var(--text-dim); }
   .app-foot label { display: inline-flex; align-items: center; gap: 8px; }
   @media (max-width: 640px) { body { padding: 10px; } header { margin-bottom: 8px; } h1 { font-size: 17px; } }
+  /* (a low, wide window, as on VITURE's Pro Neckband or a phone on its side: the picture and its buttons fit in it) */
+  @media (max-height: 520px) and (min-width: 520px) { html:not(.plant-full) #plantBox { height: calc(100vh - 74px); min-height: 220px; } }
 </style>
 </head>
 <body>
@@ -99,6 +101,7 @@
       <button type="button" data-plant="open">Open a photo or video…</button>
     </span>
     <label id="plantCameraPick" hidden>Camera <select id="plantCameras" title="The camera that's used here. Remembered on this device."></select></label>
+    <button type="button" id="plantGlasses" hidden title="For XR glasses such as VITURE's, plugged into this device: the picture and its names over the whole of their screen, staying where it is as you turn your head">Glasses</button>
     <label title="What's seen there more often counts for more. It never asks for your location. Remembered on this device.">Where you are <select id="plantPlace"></select></label>
   </div>
   <input type="file" id="plantFile" accept="image/*,video/*" hidden />
@@ -112,6 +115,8 @@
 <script src="mobile-bridge.js"></script>
 <script src="sentry-models.js"></script>
 <script src="screen-modes.js"></script>
+<script src="glasses.js"></script>
+<script src="glasses-view.js"></script>
 <script src="plant-namer-ui.js"></script>
 <script src="plant-namer.js"></script>
 <script src="plant-namer-page.js"></script>
