@@ -803,12 +803,19 @@
     media.enumerateDevices = async () => (await list()).filter((d) => d.kind !== "videoinput");
   }
   // &neckband=1: the Pro Neckband's own camera put into its pages with a line to it, as NeckbandCamera.java does
-  // (check-android.js answers for it); &refused=1: Android's question about the camera answered with no.
-  const NeckbandCamera = { allow: async () => (calls.push(["camera.allow"]), { ok: !/[?&]refused=1\b/.test(location.search) }) };
-  if (/[?&]neckband=1\b/.test(location.search)) {
+  // (check-android.js answers for it); &refused=1: Android's question about the camera answered with no. &neckband=listed:
+  // its software lists it to apps too; &neckband=none: a neckband whose page didn't get it; &track=canvas: a WebView
+  // without MediaStreamTrackGenerator.
+  const neckband = (location.search.match(/[?&]neckband=(\w+)/) || [])[1], software = " (Neckband software 1, WebView 2)";
+  const NeckbandCamera = {
+    allow: async () => (calls.push(["camera.allow"]), { ok: !/[?&]refused=1\b/.test(location.search) }),
+    missing: async () => ({ why: neckband ? `The page didn't take it.${software}` : "" }),
+  };
+  if (/[?&]track=canvas\b/.test(location.search)) delete window.MediaStreamTrackGenerator;
+  if (neckband && neckband !== "none") {
     const line = (window.neckbandCamera = { postMessage: (text) => require("electron").ipcRenderer.invoke("fake-neckband", text).then((data) => data && line.onmessage({ data: typeof data === "string" ? data : new Uint8Array(data).buffer })) });
     const script = require("fs").readFileSync(require("path").join(__dirname, "../android/app/src/neckband/assets/neckband-camera.js"), "utf8");
-    new Function("camera", script)({ id: "neckband-0", name: "Neckband's camera", width: 1280, height: 960, frameRate: 30 });
+    new Function("camera", script)({ id: "neckband-0", name: "Neckband's camera", listed: neckband === "listed", width: 1280, height: 960, frameRate: 30, software });
   }
   const androidPlugins = { Filesystem, Share, NatNet, Remote, Udp, PhoneControl, RigServer, SentryWatch, BtHid, BtLink, ...(fakeApp === "full" ? { ClusterCall, Cluster } : fakeApp === "models" ? { Cluster } : fakeApp === "plants" ? { Screen } : {}) };
   if (["mouse", "converter", "models", "plants"].includes(fakeApp)) for (const k of ["NatNet", "RigServer", "SentryWatch", "BtLink"]) delete androidPlugins[k];

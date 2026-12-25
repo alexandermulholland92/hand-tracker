@@ -931,6 +931,14 @@
     vidMirrored.disabled = busy;
   }
 
+  // On VITURE's Pro Neckband there is a camera (NeckbandCamera.java): why this page found none.
+  async function neckbandsReason(err) {
+    const own = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NeckbandCamera;
+    if (!own || !err || err.name !== "NotFoundError") return;
+    const { why } = await own.missing().catch(() => ({}));
+    if (why) stageMessage.firstChild.textContent = `The neckband's camera can't be used here. ${why}`;
+  }
+
   function showStageError(err) {
     const messages = {
       NotAllowedError: mobile
@@ -963,6 +971,7 @@
       buttons.appendChild(open);
     }
     stageMessage.appendChild(buttons);
+    neckbandsReason(err);
   }
 
   // ---------- Motion capture (robot JSON) ----------

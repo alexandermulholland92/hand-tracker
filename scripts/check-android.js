@@ -1083,16 +1083,20 @@ async function checkNeckbandCamera() {
     out.other = { says: await js(says), asked: neckband.asked };
 
     // Four colours, one to each corner; then a hand.
-    neckbandSees(await js(`(() => { const c = document.createElement("canvas"); c.width = 640; c.height = 480; const g = c.getContext("2d");
-      ${JSON.stringify(colours)}.forEach((rgb, i) => { g.fillStyle = "rgb(" + rgb + ")"; g.fillRect((i % 2) * 320, (i >> 1) * 240, 320, 240); }); return c.toDataURL(); })()`));
+    const four = await js(`(() => { const c = document.createElement("canvas"); c.width = 640; c.height = 480; const g = c.getContext("2d");
+      ${JSON.stringify(colours)}.forEach((rgb, i) => { g.fillStyle = "rgb(" + rgb + ")"; g.fillRect((i % 2) * 320, (i >> 1) * 240, 320, 240); }); return c.toDataURL(); })()`);
+    neckbandSees(four);
     await main.win.loadURL(page("&neckband=1"));
     out.tracks = await js(tracks);
-    out.seen = await js(`(async () => { const v = document.getElementById("video"), t = v.srcObject.getVideoTracks()[0], c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight;
+    const seenThere = `(async () => { const v = document.getElementById("video"), t = v.srcObject.getVideoTracks()[0], c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight;
       const g = c.getContext("2d"); g.drawImage(v, 0, 0); const at = (x, y) => [...g.getImageData(c.width * x, c.height * y, 1, 1).data].slice(0, 3);
       const list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput").map((d) => d.label);
-      return { size: [c.width, c.height], colours: [at(0.25, 0.25), at(0.75, 0.25), at(0.25, 0.75), at(0.75, 0.75)], list, label: t.label, settings: t.getSettings(), asked: window.__fakeCapacitor.calls.filter((x) => x[0] === "camera.allow").length }; })()`);
-    neckbandSees(await js(`(() => { ${DRAWN_HAND} const c = document.createElement("canvas"); c.width = 640; c.height = 480; drawHand(c.getContext("2d"), 640, 480); return c.toDataURL(); })()`));
-    out.hand = await js(`(async () => { ${until} let n = 0; HandTracker.onHandLandmarks((p) => { n = p.hands.length ? n + 1 : 0; }); return !!(await until(() => n >= 5)); })()`);
+      return { size: [c.width, c.height], colours: [at(0.25, 0.25), at(0.75, 0.25), at(0.25, 0.75), at(0.75, 0.75)], list, label: t.label, settings: t.getSettings(), asked: window.__fakeCapacitor.calls.filter((x) => x[0] === "camera.allow").length }; })()`;
+    out.seen = await js(seenThere);
+    const hand = await js(`(() => { ${DRAWN_HAND} const c = document.createElement("canvas"); c.width = 640; c.height = 480; drawHand(c.getContext("2d"), 640, 480); return c.toDataURL(); })()`);
+    neckbandSees(hand);
+    const foundThere = `(async () => { ${until} let n = 0; HandTracker.onHandLandmarks((p) => { n = p.hands.length ? n + 1 : 0; }); return !!(await until(() => n >= 5)); })()`;
+    out.hand = await js(foundThere);
 
     // Opened a second time beside it, smaller, and let go of.
     const before = neckband.open.size;
@@ -1152,6 +1156,34 @@ async function checkNeckbandCamera() {
     await main.win.loadURL(page("&neckband=1&refused=1"));
     out.refused = await js(says);
 
+    // It can't be opened at all: what Android said is on the page, as it is. And a neckband whose page didn't get the
+    // camera says why there.
+    Object.assign(neckband, { status: 500, why: "The neckband's camera couldn't be opened: Unknown camera ID 0; in Android's older way: error 1. (Neckband software 1, WebView 2)" });
+    await main.win.loadURL(page("&neckband=1"));
+    out.broken = await js(says);
+    neckband.status = 0;
+    await main.win.loadURL(page("&neckband=none"));
+    out.without = await js(`(async () => { ${until} return until(() => /neckband/.test($("stageMessage").textContent) && [$("stageMessage").firstChild.textContent, ...[...$("stageMessage").querySelectorAll("button")].map((b) => b.textContent)]); })()`);
+
+    // A WebView without MediaStreamTrackGenerator: a canvas's track, in its colours, and as many pictures.
+    neckbandSees(four);
+    await main.win.loadURL(page("&neckband=1&track=canvas"));
+    out.canvas = { made: await js(`typeof MediaStreamTrackGenerator`), tracks: await js(tracks) };
+    Object.assign(out.canvas, await js(seenThere));
+    out.canvas.rate = await js(`(async () => { const v = $("video"); let n = 0; const count = () => (n++, v.requestVideoFrameCallback(count)); v.requestVideoFrameCallback(count); await new Promise((r) => setTimeout(r, 2000)); return n / 2; })()`.replace("$(", "document.getElementById("));
+    neckbandSees(hand);
+    out.canvas.hand = await js(foundThere);
+    out.canvas.stopped = await js(`(async () => { ${until} const t = $("video").srcObject.getVideoTracks()[0]; t.stop(); return t.readyState; })()`);
+    for (let i = 0; i < 30 && neckband.open.size; i++) await sleep(100);
+    out.canvas.left = neckband.open.size;
+
+    // Listed by its software after all: once in the list, and not twice.
+    await main.win.loadURL(page("&neckband=listed").replace("&nocamera=1", ""));
+    await js(tracks);
+    out.listed = await js(`navigator.mediaDevices.enumerateDevices().then((all) => all.filter((d) => d.kind === "videoinput").map((d) => d.deviceId === "neckband-0"))`);
+    await main.win.loadURL(page("&neckband=listed"));
+    out.unseen = await js(`navigator.mediaDevices.enumerateDevices().then((all) => all.filter((d) => d.kind === "videoinput").map((d) => d.deviceId === "neckband-0"))`);
+
     // The other apps' pages open it as they do any.
     const other = async (url, press, video) => {
       const p = await open(`app://${HOST}/${url}&nocamera=1&neckband=1`);
@@ -1167,7 +1199,7 @@ async function checkNeckbandCamera() {
     main.win.destroy();
     neckband.status = 0;
   }
-  const { seen = {}, other = {} } = out, detail = JSON.stringify(out);
+  const { seen = {}, other = {}, canvas = {}, broken = [], without = [] } = out, detail = JSON.stringify(out);
   check("The Pro Neckband's own camera, which Android doesn't list there, is a camera of Hand Tracker's page like any other: listed, opened by itself, in its own colours, and hands are found in it",
     !out.error && out.tracks && JSON.stringify(seen.size) === "[640,480]" && seen.colours.every((c, i) => c.every((v, k) => Math.abs(v - colours[i][k]) <= 8)) && JSON.stringify(seen.list) === '["Neckband\'s camera"]' &&
       seen.label === "Neckband's camera" && seen.settings.facingMode === "environment" && seen.settings.width === 640 && seen.asked >= 1 && out.hand, detail);
@@ -1175,6 +1207,13 @@ async function checkNeckbandCamera() {
     !out.error && out.second === "live" && out.both.join() === "1,2,320" && out.stopped === "ended" && out.left === 1 && out.lost && out.again && /own hand gestures are using it/.test(out.taken) && out.taken.includes("Retry") && out.retried && /denied/.test(out.refused), detail);
   check("...behind another app that wants it, it waits and goes on once it's in view again; out of view for 5 seconds it lets go of it, and is back with it as soon as it's looked at; put out of it, it asks after the other app till it's touched",
     !out.error && out.places.join() === "1,2,0,2" && out.behind === "0,live" && out.back === "live,true" && out.after > 4500 && out.after < 6500 && out.away[0] === 0 && out.away[1] <= 4 && out.found > 0 && out.found < 3000, detail);
+  check("...when it can't be opened at all, the page says what Android answered and with which software; a page that didn't get it says so too, not that there's no camera",
+    !out.error && broken[0] === "The neckband's camera couldn't be opened: Unknown camera ID 0; in Android's older way: error 1. (Neckband software 1, WebView 2)" && broken.includes("Retry") &&
+      without[0] === "The neckband's camera can't be used here. The page didn't take it. (Neckband software 1, WebView 2)" && without.includes("Retry"), detail);
+  check("...in a WebView without MediaStreamTrackGenerator it's there all the same, in its own colours, and let go of when stopped; listed by its software after all, it's in the list once",
+    !out.error && canvas.made === "undefined" && canvas.tracks && JSON.stringify(canvas.size) === "[640,480]" && canvas.colours.every((c, i) => c.every((v, k) => Math.abs(v - colours[i][k]) <= 8)) &&
+      canvas.label === "Neckband's camera" && canvas.settings.width === 640 && canvas.rate >= 10 && canvas.hand && canvas.stopped === "ended" && canvas.left === 0 &&
+      out.listed.length >= 1 && !out.listed.includes(true) && JSON.stringify(out.unseen) === "[true]", detail);
   check("...the plant namer and Cluster Call open it too; on any other device nothing of it is there",
     !out.error && out.plants === "640,480,Neckband's camera" && out.call === "640,480,Neckband's camera" && other.asked === 0 && /No camera/.test(other.says), detail);
 }
