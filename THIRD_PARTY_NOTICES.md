@@ -63,10 +63,11 @@ wanted. ONNX Runtime Web runs it (below).
 
 ## SSDLite with MobileNetV3 (Sentry mode's second look)
 
-Sentry mode's second look (`nightlook8.onnx`, on this project's sentry-models-4 release,
+Sentry mode's second look (`nightlook9.onnx`, on this project's sentry-models-6 release,
 downloaded with a checksum the first time it's wanted) is torchvision's SSDLite320 with a
 MobileNetV3-Large backbone, from its COCO weights, trained further for this app to find people
-and animals in black-and-white pictures. torchvision is by the PyTorch team under the BSD 3-Clause
+and animals in black-and-white pictures (from COCO, camera-trap collections shared on LILA BC,
+Open Images, iNaturalist photos listed in the same `animals10-11-credits.csv.gz`, and this project's own). torchvision is by the PyTorch team under the BSD 3-Clause
 licence (<https://github.com/pytorch/vision/blob/main/LICENSE>). ONNX Runtime Web runs it (below).
 
 ## YOLO11 and iNaturalist's photos (the plant namer, a beta)
