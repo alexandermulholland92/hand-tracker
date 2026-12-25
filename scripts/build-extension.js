@@ -41,7 +41,7 @@ copy("hand-tracker.js", "hand-tracker.js", (s) => {
   if (out === s) throw new Error("hand-tracker.js no longer names node_modules/@mediapipe/hands/: update build-extension.js");
   return out;
 });
-for (const f of ["gestures.js", "pc-control.js", "web-pc.js", "tflite-onnx.js", "LICENSE", "THIRD_PARTY_NOTICES.md"]) copy(f, f);
+for (const f of ["gestures.js", "pc-control.js", "web-pc.js", "tflite-onnx.js", "wasm-memory.js", "LICENSE", "THIRD_PARTY_NOTICES.md"]) copy(f, f);
 // Hand tracking where Chrome has no WebGL (hand-tracker.js's CpuHands): its worker, MediaPipe's models in
 // ONNX Runtime's WebAssembly build (no code made from text in it, which an extension may not run).
 // (MediaPipe Pose's path in it is for far-away hands, which the extension doesn't have: it never asks

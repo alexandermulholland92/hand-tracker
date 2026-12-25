@@ -34,8 +34,8 @@ const OUT = arg("--out") ? path.resolve(arg("--out")) : path.join(ROOT, "www");
 const APP_FILES = [
   "index.html", "favicon.png", "apple-touch-icon.png", "og-image.png", "privacy.html", "privacy-hand-tracker.html", "view-zoom.js", "viewer.html", "camera-tile.html", "camera-tile.js", "camera-roles.js", "imu-body.js", "multi-camera.js",
   "app.js", "viewer.js", "mobile-bridge.js", "export-ui.js", "motion-import.js", "mcap.js",
-  "hand-tracker.js", "hands-cpu-worker.js", "tflite-onnx.js", "app-parts.js", "far-hands.js", "robot-motion.js", "hand-3d.js",
-  "video-recorder.js", "readable-text.js", "motion-export.js", "pc-control.js", "oak-source.js", "ops-sessions.js", "rig-live.js", "rig-ble.js", "timing-check.js", "motion-video.js",
+  "hand-tracker.js", "hands-cpu-worker.js", "tflite-onnx.js", "wasm-memory.js", "app-parts.js", "far-hands.js", "robot-motion.js", "hand-3d.js",
+  "video-recorder.js", "readable-text.js", "readable-text-worker.js", "motion-export.js", "pc-control.js", "oak-source.js", "ops-sessions.js", "rig-live.js", "rig-ble.js", "timing-check.js", "motion-video.js",
   "natnet-parse.js", "stage-overlay.js", "remote-core.js", "phone-link-protocol.js", "phone-link-ui.js", "remote-record-ui.js", "remote.html", "remote-launcher.js", "remote-client.html", "remote-client.js", "bt-link-client.js", "custom-gestures.js", "gestures.js", "phone-control.html", "phone-control.js", "qr-code.js", "video-native.js",
   "video-formats.js", "video-convert.js", "video-origin.js", "video-sync.js", "video-queue.js", "multi-video.js",
   // (video labels as a layer of their own, the baby monitor and its crying model's loader: 2026-11-26)
@@ -64,7 +64,7 @@ const APP_FILES = [
 // the hand browser's pointer (web-pc.js, iPhone).
 const HAND_MOUSE = process.argv.includes("--hand-mouse");
 const HAND_MOUSE_FILES = [
-  "favicon.png", "apple-touch-icon.png", "hand-mouse.js", "hand-tracker.js", "hands-cpu-worker.js", "tflite-onnx.js", "custom-gestures.js", "gestures.js", "phone-link-protocol.js", "hid-core.js", "mobile-bridge.js",
+  "favicon.png", "apple-touch-icon.png", "hand-mouse.js", "hand-tracker.js", "hands-cpu-worker.js", "tflite-onnx.js", "wasm-memory.js", "custom-gestures.js", "gestures.js", "phone-link-protocol.js", "hid-core.js", "mobile-bridge.js",
   "pc-control.js", "phone-link-ui.js", "phone-control.html", "phone-control.js", "web-pc.js", "qr-code.js",
   "theme.css", "appearance.js", // (the look: 2026-11-28)
   "glasses.js", // (XR glasses' camera, by its name: 2026-12-24)
@@ -85,7 +85,7 @@ const CLUSTER_FILES = ["favicon.png", "apple-touch-icon.png", "cluster.js", "vid
 // Plant & Fungus Namer on a phone (the Android app's "plants" flavor, the iPhone's ios-variant.js plants): its first page
 // as index.html, its page and the few files it loads, and ONNX Runtime's WebAssembly build for its model.
 const PLANTS = process.argv.includes("--plants");
-const PLANTS_FILES = ["favicon.png", "apple-touch-icon.png", "plant-fungus-namer.js", "plant-namer.html", "plant-namer-page.js", "plant-namer.js", "plant-namer-worker.js", "plant-places.js", "plant-namer-ui.js",
+const PLANTS_FILES = ["favicon.png", "apple-touch-icon.png", "plant-fungus-namer.js", "plant-namer.html", "plant-namer-page.js", "plant-namer.js", "plant-namer-worker.js", "wasm-memory.js", "plant-places.js", "plant-namer-ui.js",
   "sentry-models.js", "mobile-bridge.js", "screen-modes.js", "glasses.js", "glasses-view.js", "theme.css", "appearance.js"];
 const PLANTS_LIBRARIES = (list) => list.filter((rel) => rel.startsWith("node_modules/onnxruntime-web/dist/"));
 // (with ONNX Runtime's WebAssembly build: the hands found on the processor where there's no WebGL, hands-cpu-worker.js)

@@ -10,7 +10,8 @@
  */
 
 /* global ort, Kinds */
-importScripts("node_modules/onnxruntime-web/dist/ort.wasm.min.js", "models/kinds.js");
+self.ORT_MB = 96; // (wasm-memory.js: its model takes 54)
+importScripts("wasm-memory.js", "node_modules/onnxruntime-web/dist/ort.wasm.min.js", "models/kinds.js");
 
 const MIN_SCORE = 0.35; // (Sentry's Track animals takes its animals from 0.45: sentry.js TRACK_SCORE)
 const IOU = 0.5; // a box overlapping a surer one of its kind this much is the same thing

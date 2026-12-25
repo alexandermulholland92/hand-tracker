@@ -19,7 +19,8 @@
  */
 
 /* global ort, PlantPlaces */
-importScripts("node_modules/onnxruntime-web/dist/ort.wasm.min.js");
+self.ORT_MB = 192; // (wasm-memory.js: its model takes 160)
+importScripts("wasm-memory.js", "node_modules/onnxruntime-web/dist/ort.wasm.min.js");
 
 const SIZE = 224; // (the model's square: Ultralytics' classify_transforms at 224, RGB 0-1)
 const TOP = 5;

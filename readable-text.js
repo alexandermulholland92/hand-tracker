@@ -40,7 +40,7 @@
   const TIME = /^\d{1,2}[:.]\d{2}([:.]\d{2})?([:.]\d{1,3})?([AaPp]\.?[Mm]\.?)?$/; // 9:05, 12:30:15, 0:00:05:123, 9:05pm
   const AM_PM = /^[AaPp]\.?[Mm]\.?$/;
   const TESSERACT_PATHS = {
-    workerPath: "node_modules/tesseract.js/dist/worker.min.js",
+    workerPath: "readable-text-worker.js", // (Tesseract's own)
     corePath: "node_modules/tesseract.js-core",
     langPath: "node_modules/@tesseract.js-data/eng/4.0.0_best_int",
   };

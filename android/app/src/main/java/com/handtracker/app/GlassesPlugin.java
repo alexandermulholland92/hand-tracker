@@ -99,7 +99,7 @@ public class GlassesPlugin extends Plugin {
     private final List<Object[]> waiting = new ArrayList<>();
     private long sentAt = 0;
     private PluginCall asked; // (waiting for the person's answer to Android's question)
-    private Boolean onNeckband;
+    private static Boolean onNeckband;
     private BroadcastReceiver receiver;
 
     @Override
@@ -142,11 +142,16 @@ public class GlassesPlugin extends Plugin {
     }
 
     private boolean neckband() {
+        return neckband(getContext());
+    }
+
+    /** Whether this device is VITURE's Pro Neckband. */
+    static boolean neckband(Context context) {
         if (onNeckband == null) {
             String names = String.join(" ", Build.MANUFACTURER, Build.BRAND, Build.MODEL, Build.PRODUCT, Build.DEVICE);
             boolean is = names.toLowerCase(Locale.ROOT).contains("viture");
             try {
-                ApplicationInfo own = getContext().getPackageManager().getApplicationInfo(NECKBANDS_OWN, 0);
+                ApplicationInfo own = context.getPackageManager().getApplicationInfo(NECKBANDS_OWN, 0);
                 is = is || (own.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
             } catch (PackageManager.NameNotFoundException ignored) {
             }

@@ -137,9 +137,10 @@
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
-    <!-- VITURE's Pro Neckband (an Android computer for its glasses: a pointer in place of a touch screen, its camera its own
-         software's) can have the apps too, from Google Play as well: Google Play takes what a permission or a touch
-         app usually needs as needed, unless it's said not to be. usb.host: XR glasses plugged in (GlassesPlugin.java). -->
+    <!-- VITURE's Pro Neckband (an Android computer for its glasses: a pointer in place of a touch screen, its camera left out
+         of Android's list: NeckbandCamera.java) can have the apps too, from Google Play as well: Google Play takes what a
+         permission or a touch app usually needs as needed, unless it's said not to be. usb.host: XR glasses plugged in
+         (GlassesPlugin.java). -->
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />

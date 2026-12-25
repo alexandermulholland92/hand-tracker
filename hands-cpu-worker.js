@@ -32,7 +32,8 @@
  */
 
 /* global ort, TfliteOnnx */
-importScripts("node_modules/onnxruntime-web/dist/ort.wasm.min.js", "tflite-onnx.js");
+self.ORT_MB = 128; // (wasm-memory.js: MediaPipe's full hand models take 55, and a body's come on top)
+importScripts("wasm-memory.js", "node_modules/onnxruntime-web/dist/ort.wasm.min.js", "tflite-onnx.js");
 
 const HANDS = "node_modules/@mediapipe/hands/";
 const POSE = "node_modules/@mediapipe/pose/";

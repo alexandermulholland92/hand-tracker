@@ -288,6 +288,7 @@
     openCamera();
   }
   function cameraSays(err) {
+    if (err && err.say) return err.say;
     const name = err && err.name;
     if (name === "NotAllowedError" || name === "SecurityError") {
       if (native && cap.getPlatform() === "ios") return `The camera isn't allowed. Open Settings › ${APP}, turn on Camera, then come back.`;

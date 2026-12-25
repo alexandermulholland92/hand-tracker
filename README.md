@@ -564,7 +564,7 @@ Made for VITURE's glasses (One, Lite, Pro, Pro 2, Luma, Luma Pro, Luma Cyber, Lu
 - **On an Android phone** that can send its picture out over USB-C, the view goes to the glasses and the phone's own screen becomes its buttons and a pad to drag and pinch on. An iPhone's screen is only mirrored in them.
 - **Keys:** `Space` centre, `H` what your head does, `3` real 3D, `+` `−` size, arrows turn, `P` play and pause a video (`,` and `.` 10 seconds back and on), `N` the next camera or model, `M` mute in a call, `Esc` leave.
 
-**On the Pro Neckband** install the Android apps (`.apk`) as on a phone. Their pages fit its low, wide windows, for its hand cursor, a mouse or a keyboard. It keeps its camera for its own hand cursor, so apps have none there: Hand Tracker tracks videos and shows your other devices' cameras (*Remote recording*), and a call has your voice only. It holds each window still in the room itself, so **Glasses** leaves your head's turns to it there.
+**On the Pro Neckband** install the Android apps (`.apk`) as on a phone. Their pages fit its low, wide windows, for its hand cursor, a mouse or a keyboard. Its own camera, which it leaves out of the list Android gives apps, is in their camera lists as *Neckband's camera*, once you've allowed the camera (30 pictures a second, and 15 once it's too warm). Its own hand gestures come first: while they use the camera an app can't, and says so; its *Settings* button turns them off (press it twice, or hold it on older software). It holds each window still in the room itself, so **Glasses** leaves your head's turns to it there.
 
 ## Cluster
 
@@ -787,10 +787,11 @@ The first runs the Cluster app against Cluster's real service with a Pi simulate
 | `video-sync.js` | Lines videos up from the hand movement in them, and puts their motion capture on the shared clock |
 | `video-queue.js` | The Recording Converter's export queue (kept in the page's database, shared by the tracker and the converter) |
 | `video-origin.js` | Reads a video's metadata to tell a phone's front-camera video (saved mirrored) from its back-camera one |
-| `readable-text.js` | Keeps text in the camera picture readable when mirrored |
+| `readable-text.js`, `readable-text-worker.js` | Keeps text in the camera picture readable when mirrored |
 | `view-zoom.js` | Zooming into a picture on your screen alone (pinch, Ctrl+scroll, double-click, drag): the main view, each tile and remote recording's page |
 | `small-picture.js` | Picture in picture: the picture whose settings are being changed, small over the page, dragged and sized |
 | `glasses.js`, `glasses-view.js`, `electron/glasses.js` | XR glasses (VITURE): their head tracking over USB, and the view shown in them (on Android with the app's own plugin, `GlassesPlugin.java`) |
+| `android/app/src/main/assets/neckband-camera.js`, `NeckbandCamera.java` | The camera of VITURE's Pro Neckband, for the Android apps' pages |
 | `sentry.js`, `sentry-models.js`, `second-look.js`, `second-look-worker.js`, `object-finder.js`, `object-finder-worker.js`, `electron/ntfy.js` | Sentry mode: movement in each camera's boxes, pets and animals, its second look, alerts (ntfy too), and the models it downloads |
 | `baby-monitor.js`, `baby-monitor-worklet.js`, `sound-classifier.js`, `sound-classifier-worker.js` | The baby monitor: loud sound or crying (YAMNet), its clips, listening live and talking back |
 | `label-layers.js`, `label-ass.js`, `electron/label-layers.js` | Labels as a layer of their own: a clip's labels kept as subtitle tracks beside its clean picture, and the labelled copy |
@@ -803,6 +804,7 @@ The first runs the Cluster app against Cluster's real service with a Pi simulate
 | `appearance.js`, `theme.css` | The look of every page (Appearance) |
 | `app-parts.js` | Android: the parts downloaded the first time each is wanted (the video converter, readable text's reader, far-away hands' body model) |
 | `tflite-onnx.js`, `hands-cpu-worker.js` | Without WebGL: MediaPipe's models made ONNX models as they load, and run on the processor |
+| `wasm-memory.js` | Memory for the models on a 32-bit page (many an Android phone's, VITURE's neckband's): each what it takes |
 | `kinect-source.js` | A Kinect as the main page's camera |
 | `app.js`, `index.html` | Main window |
 | `viewer.js`, `viewer.html` | Recording Converter |

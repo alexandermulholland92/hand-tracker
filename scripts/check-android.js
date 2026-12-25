@@ -16,21 +16,21 @@
  * The native Filesystem/Share plugins themselves can only be tested on a device.
  */
 
-const { app, BrowserWindow, protocol, session, ipcMain } = require("electron");
+const { app, BrowserWindow, protocol, session, ipcMain, nativeImage } = require("electron");
 const { execSync, spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const validators = require("./motion-validators.js");
 const { verifyExports } = require("./video-validators.js");
-const { PAGE_SIMULATION, TAG_HEIGHTS } = require("./simulated-hands.js");
+const { PAGE_SIMULATION, TAG_HEIGHTS, DRAWN_HAND } = require("./simulated-hands.js");
 const { startNatNetSim } = require("./natnet-sim.js");
 const { startFleetSim } = require("./fleet-sim.js");
 
 const ROOT = path.join(__dirname, "..");
 const WWW = path.join(ROOT, "www");
 const HOST = "hand-tracker";
-const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".wasm": "application/wasm" };
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".wasm": "application/wasm" };
 
 app.commandLine.appendSwitch("use-fake-device-for-media-stream");
 app.commandLine.appendSwitch("use-fake-ui-for-media-stream");
@@ -318,6 +318,7 @@ async function run() {
     if (![HOST, "hand-mouse", "play", "plants"].includes(url.host) || !file.startsWith(root + path.sep) || !fs.existsSync(file)) return new Response("Not found", { status: 404 });
     return new Response(fs.readFileSync(file), { headers: { "Content-Type": MIME[path.extname(file)] || "application/octet-stream" } });
   });
+  ipcMain.handle("fake-neckband", (_event, text) => neckbandCamera(JSON.parse(text)));
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === "media"));
   // npm run check:android -- --only iphone: just the iPhone app's check.
   const only = process.argv.includes("--only") ? String(process.argv[process.argv.indexOf("--only") + 1]) : "";
@@ -331,6 +332,8 @@ async function run() {
   if (/tracker/i.test(only)) return checkTrackerPages();
   // (... -- --only play: just Hand Tracker for Google Play's page)
   if (/play/i.test(only)) return checkPlayApp();
+  // (... -- --only neckband: just the Pro Neckband's own camera)
+  if (/neckband/i.test(only)) return checkNeckbandCamera();
 
   // Phone-sized window (a typical 412×915 dp Android screen).
   const win = new BrowserWindow({
@@ -347,6 +350,7 @@ async function run() {
     if (/^PLANT-STEP /.test(d.message)) console.log(`NOTE  ${d.message} at ${new Date().toLocaleTimeString()}`);
     if (d.level === "error" || d.level === 3) errors.push(d.message);
   });
+  wc.setUserAgent(`${wc.getUserAgent()} (Android)`); // (as its WebView says: hand-tracker.js's putOnPage goes by it)
   await win.loadURL(`app://${HOST}/index.html`);
 
   // 1. Android mode
@@ -367,6 +371,9 @@ async function run() {
   if (/plant/i.test(only)) return checkPlantNamerPhone(js);
   // (... -- --only picture: just Picture in picture)
   if (/picture/i.test(only)) return checkSmallPicturePhone(win, js);
+  // (... -- --only memory: just the models' memory on a 32-bit page)
+  if (/memory/i.test(only)) return check32BitMemory(js);
+  await check32BitMemory(js);
   await checkPlantNamerPhone(js);
   check("Converter link opens in place and buttons say Save",
     await js("!document.querySelector('a[href=\"viewer.html\"]').hasAttribute('target') && exportBtn.textContent.startsWith('Save') && motionExportBtn.textContent.startsWith('Save')"));
@@ -514,16 +521,26 @@ async function run() {
     const file = new File([bytes], ${JSON.stringify(name)}); // as the Open Video button passes it
     const ok = await HandTrackerApp.openVideo(${JSON.stringify(name)}, URL.createObjectURL(file), "", file);
     const v = document.getElementById("video");
+    // (one pixel of the video is on the page while it's open, wherever that's scrolled to: hand-tracker.js, putOnPage)
+    scrollTo(0, 5000);
+    await new Promise((r) => setTimeout(r, 100));
+    const at = v.getBoundingClientRect(), look = getComputedStyle(v);
+    const pixel = [at.x, at.y, at.width, at.height, look.visibility, look.opacity, look.pointerEvents, scrollY > 0].join();
+    scrollTo(0, 0);
     for (let i = 0; ok && i < 300 && !v.ended; i++) await new Promise((r) => setTimeout(r, 100));
-    return { ok, frames: window.__videoFrames.length, note: document.getElementById("sourceNote").textContent,
+    return { ok, pixel, frames: window.__videoFrames.length, note: document.getElementById("sourceNote").textContent,
       barFits: document.documentElement.scrollWidth <= window.innerWidth + 1 };
   })()`);
   const mp4 = await openPhoneVideo("phone.mp4");
   check("An MP4 opens on the phone and every frame is tracked", mp4.ok && mp4.frames === 60 && mp4.barFits, JSON.stringify(mp4));
+  const pixel = [mp4.pixel];
   fs.writeFileSync(path.join(outDir, "phone-video.png"), (await win.webContents.capturePage()).toPNG());
   const avi = await openPhoneVideo("phone.avi");
   check("An AVI on the phone is converted and every frame is tracked", avi.ok && avi.frames === 60, JSON.stringify(avi));
   await js("HandTrackerApp.backToCamera()");
+  pixel.push(await js("[getComputedStyle(document.getElementById('video')).visibility, document.getElementById('video').getAttribute('style') || ''].join()"));
+  check("...one pixel of it, all but transparent, is on the page while it's open, wherever that's scrolled to (a video nobody can see gets only 4 pictures a second in Android's WebView), and none with the camera",
+    pixel[0] === "0,0,1,1,visible,0.01,none,true" && pixel[1] === "hidden,", JSON.stringify(pixel));
 
   // 6. OptiTrack Motive's live data on the phone: the NatNet plugin's sockets (here Node's, in
   // fake-capacitor.js) and natnet-parse.js, from a stand-in Motive on this computer.
@@ -937,6 +954,7 @@ async function run() {
   await checkIphoneRemote();
   await checkOwnApps();
   await checkTrackerPages();
+  await checkNeckbandCamera();
 }
 
 // Hand Tracker on Android: Cluster Call and Cluster at the top of its page (the user, 2026-11-29: "add a page for cluster
@@ -1003,6 +1021,216 @@ async function checkTrackerPages() {
       out.clusterOpened && k.at === "/cluster.html?in=hand-tracker" && JSON.stringify(k.back) === JSON.stringify(tracker) && !k.callTab && k.title === "Cluster" && k.tracker === false && out.clusterBack &&
       !errors.length,
     JSON.stringify(out));
+}
+
+// The camera of VITURE's Pro Neckband, which it doesn't list to apps (NeckbandCamera.java and assets/neckband-camera.js; the
+// user, 2026-12-24: "make a way to bypass the limitations and make the camera usable"). Its Android half is stood in for
+// here: what it sees is `picture`, packed as it hands it over (NV12, a JPEG's colours; whose it is, its width,
+// its height and its time after it).
+const neckband = { picture: null, size: [0, 0], status: 0, why: "", open: new Map(), asked: 0 };
+async function neckbandCamera({ who, w, close }) {
+  neckband.asked++;
+  if (close || neckband.status) {
+    neckband.open.delete(who);
+    return close ? null : JSON.stringify({ who, status: neckband.status, why: neckband.why });
+  }
+  neckband.open.set(who, w);
+  await sleep(33);
+  if (!neckband.open.has(who)) return null;
+  const end = Buffer.alloc(20);
+  [who, ...neckband.size].forEach((n, i) => end.writeInt32BE(n, i * 4));
+  end.writeBigInt64BE(BigInt(Math.round(performance.now() * 1000)), 12);
+  return Buffer.concat([neckband.picture, end]);
+}
+function neckbandSees(dataUrl) {
+  const image = nativeImage.createFromDataURL(dataUrl), { width: w, height: h } = image.getSize(), px = image.toBitmap({ scaleFactor: 1 }); // (blue, green, red, whole)
+  const out = Buffer.alloc((w * h * 3) / 2);
+  const mix = (i, r, g, b, plus) => Math.max(0, Math.min(255, Math.round(px[i + 2] * r + px[i + 1] * g + px[i] * b + plus)));
+  for (let i = 0; i < w * h; i++) out[i] = mix(i * 4, 0.299, 0.587, 0.114, 0);
+  for (let y = 0, at = w * h; y < h; y += 2) for (let x = 0; x < w; x += 2) {
+    const i = (y * w + x) * 4;
+    out[at++] = mix(i, -0.168736, -0.331264, 0.5, 128);
+    out[at++] = mix(i, 0.5, -0.418688, -0.081312, 128);
+  }
+  Object.assign(neckband, { picture: out, size: [w, h] });
+}
+
+async function checkNeckbandCamera() {
+  // (seen through and clicked through: a window that's only hidden draws a picture a second)
+  const open = async (url) => {
+    const win = new BrowserWindow({
+      show: false, width: 1098, height: 527, useContentSize: true, skipTaskbar: true,
+      webPreferences: { preload: path.join(__dirname, "fake-capacitor.js"), contextIsolation: false, sandbox: false, backgroundThrottling: false },
+    });
+    win.setOpacity(0);
+    win.setIgnoreMouseEvents(true);
+    win.webContents.on("preload-error", (_e, _p, err) => console.log(`NOTE  ${err}`));
+    await win.loadURL(url);
+    win.showInactive();
+    return { win, js: (code) => win.webContents.executeJavaScript(code, true) };
+  };
+  const until = `const until = async (fn, ms = 20000) => { for (let t = 0; t < ms; t += 100) { const v = await fn(); if (v) return v; await new Promise((r) => setTimeout(r, 100)); } return null; }; const $ = (id) => document.getElementById(id);`;
+  const page = (more = "") => `app://${HOST}/index.html?fakeapp=full&nocamera=1${more}`;
+  const out = {}, colours = [[200, 40, 40], [40, 180, 60], [50, 60, 200], [230, 230, 230]];
+  const says = `(async () => { ${until} return until(() => !$("stageMessage").hidden && $("stageMessage").querySelector("button") && [$("stageMessage").firstChild.textContent, ...[...$("stageMessage").querySelectorAll("button")].map((b) => b.textContent)]); })()`;
+  const tracks = `(async () => { ${until} return !!(await until(() => HandTracker.getFPS() > 0 && $("stageMessage").hidden)); })()`;
+  neckband.asked = 0;
+  const main = await open(page());
+  const { js } = main;
+  try {
+    // Any other phone or tablet: nothing of this is there.
+    out.other = { says: await js(says), asked: neckband.asked };
+
+    // Four colours, one to each corner; then a hand.
+    neckbandSees(await js(`(() => { const c = document.createElement("canvas"); c.width = 640; c.height = 480; const g = c.getContext("2d");
+      ${JSON.stringify(colours)}.forEach((rgb, i) => { g.fillStyle = "rgb(" + rgb + ")"; g.fillRect((i % 2) * 320, (i >> 1) * 240, 320, 240); }); return c.toDataURL(); })()`));
+    await main.win.loadURL(page("&neckband=1"));
+    out.tracks = await js(tracks);
+    out.seen = await js(`(async () => { const v = document.getElementById("video"), t = v.srcObject.getVideoTracks()[0], c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight;
+      const g = c.getContext("2d"); g.drawImage(v, 0, 0); const at = (x, y) => [...g.getImageData(c.width * x, c.height * y, 1, 1).data].slice(0, 3);
+      const list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput").map((d) => d.label);
+      return { size: [c.width, c.height], colours: [at(0.25, 0.25), at(0.75, 0.25), at(0.25, 0.75), at(0.75, 0.75)], list, label: t.label, settings: t.getSettings(), asked: window.__fakeCapacitor.calls.filter((x) => x[0] === "camera.allow").length }; })()`);
+    neckbandSees(await js(`(() => { ${DRAWN_HAND} const c = document.createElement("canvas"); c.width = 640; c.height = 480; drawHand(c.getContext("2d"), 640, 480); return c.toDataURL(); })()`));
+    out.hand = await js(`(async () => { ${until} let n = 0; HandTracker.onHandLandmarks((p) => { n = p.hands.length ? n + 1 : 0; }); return !!(await until(() => n >= 5)); })()`);
+
+    // Opened a second time beside it, smaller, and let go of.
+    const before = neckband.open.size;
+    out.second = await js(`navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: "neckband-0" }, width: 320 } }).then((s) => (window.__second = s.getVideoTracks()[0]).readyState)`);
+    out.both = [before, neckband.open.size, [...neckband.open.values()].pop()];
+    out.stopped = await js(`(__second.stop(), __second.readyState)`);
+    for (let i = 0; i < 30 && neckband.open.size > before; i++) await sleep(100);
+    await sleep(300);
+    out.left = neckband.open.size;
+
+    // Taken by VITURE's hand gestures while it's used, and given back.
+    Object.assign(neckband, { status: 409, why: "The neckband's own hand gestures are using it." });
+    out.lost = await js(`(async () => { ${until} const t = $("video").srcObject.getVideoTracks()[0]; return !!(await until(() => t.readyState === "ended")); })()`);
+    neckband.status = 0;
+    out.again = await js(`(async () => { ${until} await new Promise((r) => setTimeout(r, 500)); let n = 0; HandTracker.onHandLandmarks((p) => { if (p.hands.length) n++; }); return !!(await until(() => n >= 3)); })()`);
+
+    // Taken before it's opened: said, and Retry opens it once it's free.
+    neckband.status = 409;
+    await main.win.loadURL(page("&neckband=1"));
+    out.taken = await js(says);
+    neckband.status = 0;
+    const loaded = new Promise((r) => main.win.webContents.once("did-finish-load", r));
+    await js(`(document.querySelector("#stageMessage button").click(), true)`);
+    await loaded;
+    out.retried = await js(tracks);
+
+    // Not allowed.
+    await main.win.loadURL(page("&neckband=1&refused=1"));
+    out.refused = await js(says);
+
+    // The other apps' pages open it as they do any.
+    const other = async (url, press, video) => {
+      const p = await open(`app://${HOST}/${url}&nocamera=1&neckband=1`);
+      const got = await p.js(`(async () => { ${until} const b = ${JSON.stringify(press)} && (await until(() => { const e = document.querySelector(${JSON.stringify(press || "body")}); return e && e.offsetParent && !e.disabled && e; }, 8000)); if (b) b.click();
+        return until(() => { const v = document.querySelector(${JSON.stringify(video)}); return v && v.videoWidth && [v.videoWidth, v.videoHeight, v.srcObject.getVideoTracks()[0].label].join(); }); })()`);
+      p.win.destroy();
+      return got;
+    };
+    [out.plants, out.call] = await Promise.all([other("plant-namer.html?fakeapp=plants", "#plantStart [data-plant=camera]", "#plantBox video"), other("cluster-call.html?fakeapp=full", null, ".preview video")]);
+  } catch (err) {
+    out.error = String((err && err.stack) || err).slice(0, 600);
+  } finally {
+    main.win.destroy();
+    neckband.status = 0;
+  }
+  const { seen = {}, other = {} } = out, detail = JSON.stringify(out);
+  check("The Pro Neckband's own camera, which Android doesn't list there, is a camera of Hand Tracker's page like any other: listed, opened by itself, in its own colours, and hands are found in it",
+    !out.error && out.tracks && JSON.stringify(seen.size) === "[640,480]" && seen.colours.every((c, i) => c.every((v, k) => Math.abs(v - colours[i][k]) <= 8)) && JSON.stringify(seen.list) === '["Neckband\'s camera"]' &&
+      seen.label === "Neckband's camera" && seen.settings.facingMode === "environment" && seen.settings.width === 640 && seen.asked >= 1 && out.hand, detail);
+  check("...opened twice at once and one let go of; taken by its own hand gestures and given back, it goes on by itself; taken or not allowed at the start, it says so, and Retry opens it",
+    !out.error && out.second === "live" && out.both.join() === "1,2,320" && out.stopped === "ended" && out.left === 1 && out.lost && out.again && /own hand gestures are using it/.test(out.taken) && out.taken.includes("Retry") && out.retried && /denied/.test(out.refused), detail);
+  check("...the plant namer and Cluster Call open it too; on any other device nothing of it is there",
+    !out.error && out.plants === "640,480,Neckband's camera" && out.call === "640,480,Neckband's camera" && other.asked === 0 && /No camera/.test(other.says), detail);
+}
+
+// The models on a 32-bit page (wasm-memory.js; found on VITURE's Pro Neckband, 2026-12-24). First ONNX Runtime itself, in a
+// worker whose WebAssembly.Memory is as one has it there: 4 GB can't be set aside, so what may grow to that much can't grow
+// at all, and no single piece is bigger than `room` MB. The model: MediaPipe's of a hand (28 MB).
+async function check32BitMemory(js) {
+  // (as a 32-bit page's: such a page can't have a text of 2^28 characters, this one can't have one of 2^29)
+  const file = fs.readFileSync(path.join(ROOT, "wasm-memory.js"), "utf8"), there = file.replace("i < 28", "i < 29");
+  const reader = Number((fs.readFileSync(path.join(ROOT, "readable-text-worker.js"), "utf8").match(/self\.WASM_MB = (\d+);/) || [])[1]);
+  const run = (helped, room) => js(`new Promise((resolve) => {
+    const at = (f) => new URL(f, location.href).href, dist = at("vendor/onnxruntime-web/dist/");
+    const code = "const Real = WebAssembly.Memory;" +
+      "WebAssembly.Memory = function (d) { if (d.initial > ${room} * 16) throw new RangeError('WebAssembly.Memory(): could not allocate memory');" +
+      "  return new Real(d.maximum > ${room} * 16 ? { ...d, maximum: d.initial } : d); };" +
+      "self.ORT_MB = 96; importScripts(" + (${helped} ? JSON.stringify(at("wasm-memory.js")) + ", " : "") + JSON.stringify(dist + "ort.wasm.min.js") + ", " + JSON.stringify(at("tflite-onnx.js")) + ");" +
+      "ort.env.wasm.numThreads = 1; ort.env.wasm.wasmPaths = " + JSON.stringify(dist) + ";" +
+      "fetch(" + JSON.stringify(at("vendor/@mediapipe/hands/hand_landmark_lite.tflite")) + ").then((r) => r.arrayBuffer())" +
+      "  .then((b) => ort.InferenceSession.create(TfliteOnnx.convert(new Uint8Array(b)).model, { executionProviders: ['wasm'] }))" +
+      "  .then((s) => postMessage('loaded, ' + s.outputNames.length + ' outputs'), (e) => postMessage(String(e.message || e)));";
+    const worker = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+    const done = (said) => (worker.terminate(), resolve(said));
+    worker.onmessage = (e) => done(e.data);
+    worker.onerror = (e) => done("error: " + e.message);
+    setTimeout(() => done("no answer"), 30000);
+  })`);
+  const [before, plenty, little, none] = await Promise.all([run(false, 200), run(true, 200), run(true, 70), run(true, 20)]);
+  check("The models run on the processor get their memory on a 32-bit page too (many a phone's WebView, VITURE's neckband): all they ask for, or as near to it as there's room for; where there's none it's said",
+    /bad_alloc/.test(before) && /^loaded, \d/.test(plenty) && little === plenty && /bad_alloc/.test(none), JSON.stringify({ before, plenty, little, none }));
+  // Where such a page has room for more, no more is taken than that: ONNX Runtime's memory, and that of MediaPipe's own hand
+  // tracker (128 MB at most, it asks for 2 GB), which finds a drawn hand in it. On this page nothing's changed.
+  const kept = await js(`(async () => {
+    const w = document.body.appendChild(document.createElement("iframe")).contentWindow, d = w.document, at = (f) => new URL(f, location.href).href;
+    const plain = [w.WebAssembly.Memory, w.WebAssembly.instantiateStreaming], out = {};
+    w.eval(${JSON.stringify(file)});
+    out.untouched = w.WebAssembly.Memory === plain[0] && w.WebAssembly.instantiateStreaming === plain[1];
+    w.ORT_MB = 96;
+    w.eval(${JSON.stringify(there)});
+    const asked = { initial: 256, maximum: 65536, shared: true }, m = new w.WebAssembly.Memory(asked);
+    out.ort = m.buffer.byteLength / 2 ** 20;
+    out.ortGrows = true;
+    try { m.grow(1); } catch { out.ortGrows = false; }
+    const was = w.WebAssembly.instantiate;
+    let memory = null;
+    w.WebAssembly.instantiate = async (...a) => {
+      const got = await was.apply(w.WebAssembly, a);
+      memory = Object.values(got.instance.exports).find((x) => x instanceof plain[0]) || memory;
+      return got;
+    };
+    await new Promise((ok, no) => d.head.append(Object.assign(d.createElement("script"), { src: at("vendor/@mediapipe/hands/hands.js"), onload: ok, onerror: () => no(new Error("no hands.js")) })));
+    const hands = new w.Hands({ locateFile: (f) => at("vendor/@mediapipe/hands/" + f) });
+    hands.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+    hands.onResults((r) => (out.hands = r.multiHandLandmarks.length));
+    ${DRAWN_HAND}
+    const c = document.createElement("canvas");
+    [c.width, c.height] = [640, 480];
+    drawHand(c.getContext("2d"), 640, 480);
+    for (let i = 0; i < 10 && !out.hands; i++) await hands.send({ image: c });
+    out.mediapipe = memory && Math.round(memory.buffer.byteLength / 2 ** 20);
+    out.mediapipeMost = 0;
+    try { for (; memory; memory.grow(16)) out.mediapipeMost = Math.round(memory.buffer.byteLength / 2 ** 20); } catch {}
+    w.frameElement.remove();
+    // (the text reader, its file in its own script: its engine started in a worker)
+    out.reader = await new Promise((resolve) => {
+      const code = "self.WASM_MB = ${reader};" + ${JSON.stringify(there)} + ";const was = WebAssembly.instantiate; let memory = null;" +
+        "WebAssembly.instantiate = async (...a) => { const got = await was.apply(WebAssembly, a); memory = Object.values(got.instance.exports).find((x) => x instanceof WebAssembly.Memory); return got; };" +
+        "importScripts(" + JSON.stringify(at("vendor/tesseract.js-core/tesseract-core-simd-lstm.wasm.js")) + ");" +
+        "TesseractCore({}).then(() => { try { for (;;) memory.grow(16); } catch {} postMessage(memory.buffer.byteLength / 2 ** 20); }).catch((e) => postMessage(String(e.message || e)));";
+      const worker = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+      const done = (said) => (worker.terminate(), resolve(said));
+      worker.onmessage = (e) => done(e.data);
+      worker.onerror = (e) => done("error: " + e.message);
+      setTimeout(() => done("no answer"), 20000);
+    });
+    return out;
+  })()`).catch((e) => ({ error: String(e.message || e) }));
+  check("...and take no more than that where there's more: ONNX Runtime 96 MB of the 4 GB it asks for, MediaPipe's hand tracker 128 of its 2 GB at most (a drawn hand's found), the text reader 256 of its 2; on a 64-bit page nothing changes",
+    there !== file && kept.untouched && kept.ort === 96 && !kept.ortGrows && kept.hands === 1 && kept.mediapipe >= 16 && kept.mediapipeMost > 110 && kept.mediapipeMost <= 128 &&
+      reader === 256 && kept.reader > 238 && kept.reader <= 256, JSON.stringify(kept));
+  const first = { "index.html": 0, "hand-mouse.html": 0, "camera-tile.html": 0, "phone-control.html": 0, "body-finder-worker.js": 0, "sound-classifier-worker.js": 0, "readable-text-worker.js": 0 };
+  for (const f of Object.keys(first)) first[f] = /(src="wasm-memory\.js"><\/script>\r?\n<script src="node_modules\/@mediapipe\/hands\/hands\.js"|importScripts\("wasm-memory\.js", "node_modules\/(@mediapipe|tesseract\.js)\/)/.test(fs.readFileSync(path.join(ROOT, f), "utf8"));
+  check("...it's loaded before MediaPipe by each page with its hand tracker, and by the workers with its bodies, faces and sounds, and before the text reader", Object.values(first).every(Boolean), JSON.stringify(first));
+  // Each worker says how much, and loads it before ONNX Runtime.
+  const workers = ["hands-cpu-worker.js", "object-finder-worker.js", "plant-namer-worker.js", "second-look-worker.js"];
+  const asks = workers.map((f) => (fs.readFileSync(path.join(ROOT, f), "utf8").match(/self\.ORT_MB = (\d+);.*\r?\nimportScripts\("wasm-memory\.js", "node_modules\/onnxruntime-web\/dist\/ort\.wasm\.min\.js"/) || [])[1]);
+  const lists = [path.join(ROOT, "www"), MOUSE_WWW, PLANTS_WWW].map((dir) => fs.existsSync(path.join(dir, "wasm-memory.js")));
+  check("...each of their workers asks for what its model takes, in every app that has one", asks.every((mb) => Number(mb) >= 64) && Number(asks[2]) >= 176 && lists.every(Boolean), JSON.stringify({ asks, lists }));
 }
 
 // The plant namer's model and names, in the checks' cache (filled once from their release, plant-models-4, each file

@@ -792,8 +792,8 @@
     }
     return self;
   })();
-  // ?nocamera=1: a device with no camera for apps (VITURE's Pro Neckband keeps its own for its hand cursor): none listed,
-  // and asking for one answers as Android does.
+  // ?nocamera=1: a device with no camera, or one it doesn't list (VITURE's Pro Neckband): none listed, and asking for one
+  // answers as Android does.
   if (/[?&]nocamera=1\b/.test(location.search) && navigator.mediaDevices) {
     const media = navigator.mediaDevices, get = media.getUserMedia.bind(media), list = media.enumerateDevices.bind(media);
     media.getUserMedia = async (want) => {
@@ -801,6 +801,14 @@
       return get(want);
     };
     media.enumerateDevices = async () => (await list()).filter((d) => d.kind !== "videoinput");
+  }
+  // &neckband=1: the Pro Neckband's own camera put into its pages with a line to it, as NeckbandCamera.java does
+  // (check-android.js answers for it); &refused=1: Android's question about the camera answered with no.
+  const NeckbandCamera = { allow: async () => (calls.push(["camera.allow"]), { ok: !/[?&]refused=1\b/.test(location.search) }) };
+  if (/[?&]neckband=1\b/.test(location.search)) {
+    const line = (window.neckbandCamera = { postMessage: (text) => require("electron").ipcRenderer.invoke("fake-neckband", text).then((data) => data && line.onmessage({ data: typeof data === "string" ? data : new Uint8Array(data).buffer })) });
+    const script = require("fs").readFileSync(require("path").join(__dirname, "../android/app/src/main/assets/neckband-camera.js"), "utf8");
+    new Function("camera", script)({ id: "neckband-0", name: "Neckband's camera", width: 1280, height: 960, frameRate: 30 });
   }
   const androidPlugins = { Filesystem, Share, NatNet, Remote, Udp, PhoneControl, RigServer, SentryWatch, BtHid, BtLink, ...(fakeApp === "full" ? { ClusterCall, Cluster } : fakeApp === "models" ? { Cluster } : fakeApp === "plants" ? { Screen } : {}) };
   if (["mouse", "converter", "models", "plants"].includes(fakeApp)) for (const k of ["NatNet", "RigServer", "SentryWatch", "BtLink"]) delete androidPlugins[k];
@@ -821,5 +829,6 @@
   // (Capacitor's own, in every app: there to use, but not among each app's own plugins, which the checks list)
   Object.defineProperty(window.Capacitor.Plugins, "CapacitorHttp", { value: CapacitorHttp, enumerable: false });
   if (!ios) Object.defineProperty(window.Capacitor.Plugins, "Glasses", { value: Glasses, enumerable: false });
+  if (!ios) Object.defineProperty(window.Capacitor.Plugins, "NeckbandCamera", { value: NeckbandCamera, enumerable: false });
   window.__fakeCapacitor = { files, calls, shared, btHidReports: BtHid._reports, stopPhoneControl: () => PhoneControl._stoppedOutside(), setAccessibility: (on) => PhoneControl._setAccessibility(on) };
 })();

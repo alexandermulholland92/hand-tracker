@@ -19,7 +19,8 @@
  */
 
 /* global ort */
-importScripts("node_modules/onnxruntime-web/dist/ort.wasm.min.js");
+self.ORT_MB = 64; // (wasm-memory.js: its model takes 41)
+importScripts("wasm-memory.js", "node_modules/onnxruntime-web/dist/ort.wasm.min.js");
 
 const MIN_SCORE = 0.35;
 const MAX_RESULTS = 12;

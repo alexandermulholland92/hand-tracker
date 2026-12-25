@@ -972,7 +972,8 @@ async function checkPhone() {
     out.here.state.open && !out.here.state.pad && out.here.shows === 2 && /No VITURE glasses/.test(out.here.said) && out.neckband.state.open && !out.neckband.state.pad && !out.neckband.can && /neckband/.test(out.neckband.said) && !out.wrong.length, out);
 }
 
-// ---------- on VITURE's Pro Neckband: the phone apps in its low, wide windows, with no camera ----------
+// ---------- on VITURE's Pro Neckband: the phone apps in its low, wide windows, and on a device without a camera ----------
+// (its own camera: check-android.js)
 async function checkNeckband() {
   const PHONE_APP = { preload: path.join(__dirname, "fake-capacitor.js"), contextIsolation: false, sandbox: false, backgroundThrottling: false };
   const SIZES = [[960, 540], [853, 480], [640, 360]], out = {};
@@ -1023,7 +1024,7 @@ async function checkNeckband() {
   check("On VITURE's Pro Neckband (windows of 960 × 540, 853 × 480 and 640 × 360): nothing of any of the eight apps is out of reach to the side, and each one's picture fits in the window whole",
     Object.keys(out).length === 8 && Object.values(out).every((o) => !o.wide.length && !o.cut.length && !o.wrong.length), out);
   const v = out["Hand Tracker"].video || {};
-  check("...with no camera for apps there: each app says so, and Hand Tracker tracks a video without one",
+  check("...on a device without a camera each app says so, and Hand Tracker tracks a video",
     ["Hand Tracker", "Hand Mouse", "Plant & Fungus Namer", "Cluster Call"].every((n) => out[n].says) && JSON.stringify(v.buttons) === '["Retry","Open a video…"]' && v.ok && v.source === "file" && v.fps > 0 && !v.message && v.bar && v.shapes.every(([shape, whole]) => near(shape, 0.5625, 0.02) && whole), out);
 }
 

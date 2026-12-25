@@ -19,7 +19,7 @@
 // MediaPipe's runtime writes its "INFO: …" lines (like the XNNPACK one) as errors; they're news.
 const logError = console.error.bind(console);
 console.error = (...args) => (typeof args[0] === "string" && args[0].startsWith("INFO:") ? console.info(...args) : logError(...args));
-importScripts("node_modules/@mediapipe/tasks-vision/vision_bundle.js");
+importScripts("wasm-memory.js", "node_modules/@mediapipe/tasks-vision/vision_bundle.js");
 
 let files = null;
 let landmarker = null, loading = null, people = 1;

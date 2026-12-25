@@ -58,6 +58,7 @@ public class PhoneControlService extends Service {
     static final String ACTION_STOP = "com.handtracker.app.STOP_PHONE_CONTROL";
     private static final String CHANNEL = "phone-control";
     private static final int NOTIFICATION_ID = 7;
+    private static final String ADDRESS = "https://appassets.androidplatform.net"; // (the window's page: WebViewAssetLoader's)
 
     static volatile PhoneControlService running;
     static volatile Runnable onStopped;
@@ -175,6 +176,7 @@ public class PhoneControlService extends Service {
             }
         });
         web.addJavascriptInterface(new Bridge(), "HandControl");
+        NeckbandCamera.addTo(this, web, ADDRESS);
         tracker.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         TextView close = new TextView(this);
         close.setText("×");
@@ -192,7 +194,7 @@ public class PhoneControlService extends Service {
         tp.x = (int) (8 * dp);
         tp.y = (int) (48 * dp);
         wm.addView(tracker, tp);
-        web.loadUrl("https://appassets.androidplatform.net/assets/public/phone-control.html?settings=" + Uri.encode(settings));
+        web.loadUrl(ADDRESS + "/assets/public/phone-control.html?settings=" + Uri.encode(settings));
     }
 
     @Override

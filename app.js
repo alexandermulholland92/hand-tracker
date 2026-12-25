@@ -948,11 +948,11 @@
     };
     stageMessage.hidden = false;
     stageMessage.className = "error";
-    stageMessage.textContent = messages[err && err.name] || `Couldn't start: ${err && err.message ? err.message : err}`;
+    stageMessage.textContent = (err && err.say) || messages[err && err.name] || `Couldn't start: ${err && err.message ? err.message : err}`;
     const retry = document.createElement("button");
     retry.textContent = "Retry";
     retry.addEventListener("click", () => location.reload());
-    // (no camera at all, as on VITURE's Pro Neckband, whose own is kept for its hand cursor: a video is tracked without one)
+    // (no camera at all: a video is tracked without one)
     const buttons = document.createElement("div");
     buttons.className = "stage-buttons";
     buttons.appendChild(retry);

@@ -7,7 +7,7 @@
  *   { type: "classify", id, samples, rate }   -> { type: "score", id, score } | { type: "error", id, message }
  */
 /* global Audio */
-importScripts("node_modules/@mediapipe/tasks-audio/audio_bundle.js");
+importScripts("wasm-memory.js", "node_modules/@mediapipe/tasks-audio/audio_bundle.js");
 
 const CRY = "Baby cry, infant cry";
 const WASM = "node_modules/@mediapipe/tasks-audio/wasm/";

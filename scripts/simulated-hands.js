@@ -187,4 +187,21 @@ const TAG_HEIGHTS = `(async () => {
   return out;
 })()`;
 
-module.exports = { PAGE_SIMULATION, gesturePoses, rigSimulation, TAG_HEIGHTS };
+// An open hand drawn well enough that MediaPipe finds it (code for a page): drawHand(g, w, h) fills a canvas with it.
+const DRAWN_HAND = `function drawHand(g, w, h) {
+  const T = [[0,0],[-.04,-.03],[-.08,-.07],[-.11,-.10],[-.13,-.13],[-.035,-.12],[-.04,-.17],[-.043,-.20],[-.045,-.23],[0,-.125],[0,-.18],[0,-.215],[0,-.245],
+    [.03,-.115],[.035,-.165],[.038,-.195],[.04,-.22],[.055,-.10],[.065,-.135],[.07,-.16],[.075,-.18]];
+  const s = Math.min(h / 720, w / 900), cx = w / 2, cy = h - 130 * s, P = T.map(([x, y]) => [cx + x * 1750 * s, cy + y * 1750 * s]);
+  const path = (ids) => (g.beginPath(), ids.forEach((i, k) => (k ? g.lineTo(...P[i]) : g.moveTo(...P[i]))));
+  const line = (ids, width, colour) => (Object.assign(g, { strokeStyle: colour, lineWidth: width * s }), path(ids), g.stroke());
+  g.fillStyle = "#4a525d"; g.fillRect(0, 0, w, h); g.lineCap = g.lineJoin = "round";
+  Object.assign(g, { strokeStyle: "#c68a6a", lineWidth: 110 * s }); g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + 20 * s, h + 60 * s); g.stroke();
+  for (const [width, colour] of [[62, "#a86f52"], [54, "#d9a282"], [30, "#e6b496"]]) for (let f = 0; f < 5; f++) line([1, 2, 3, 4].map((i) => f * 4 + i), f === 4 ? width * 0.86 : width, colour);
+  line([0, 1, 2, 5, 9, 13, 17, 0], 60, "#d9a282"); g.fillStyle = "#d9a282"; path([0, 1, 2, 5, 9, 13, 17]); g.fill();
+  g.fillStyle = "#f0c8b0"; for (const i of [4, 8, 12, 16, 20]) { g.beginPath(); g.ellipse(P[i][0], P[i][1] - 6 * s, 13 * s, 17 * s, 0, 0, 7); g.fill(); }
+  Object.assign(g, { strokeStyle: "rgba(140,80,60,.55)", lineWidth: 5 * s });
+  g.beginPath(); g.moveTo(...P[5]); g.quadraticCurveTo(cx, cy - 130 * s, P[17][0], P[17][1] + 40 * s); g.stroke();
+  g.beginPath(); g.moveTo(P[2][0] + 30 * s, P[2][1]); g.quadraticCurveTo(cx - 10 * s, cy - 110 * s, cx - 10 * s, cy - 20 * s); g.stroke();
+}`;
+
+module.exports = { PAGE_SIMULATION, gesturePoses, rigSimulation, TAG_HEIGHTS, DRAWN_HAND };

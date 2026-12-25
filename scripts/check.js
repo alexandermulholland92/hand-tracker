@@ -1432,7 +1432,7 @@ async function checkPlantSums() {
       ort: { env: { wasm: {} }, Tensor: function (_type, data) { this.data = data; }, InferenceSession: { create: async () => ({ inputNames: ["x"], outputNames: ["y"],
         // (the first photo takes the longest: the answers come in the order asked all the same)
         run: async ({ x }) => (await new Promise((r) => setTimeout(r, 30 - 10 * Math.round(x.data[0] * 255))), { y: { data: shares[Math.round(x.data[0] * 255)] } }) }) } },
-      importScripts: (...files) => { for (const f of files) if (!/ort/.test(f)) (loads.push(f), vm.runInContext(read(f), ctx)); },
+      importScripts: (...files) => { for (const f of files) if (!/ort|wasm-memory/.test(f)) (loads.push(f), vm.runInContext(read(f), ctx)); },
       postMessage: (m) => (waiting.get(m.id)(m), waiting.delete(m.id)) });
     ctx.self = ctx;
     vm.runInContext(read("plant-namer-worker.js"), ctx);
@@ -3337,10 +3337,13 @@ async function checkNoWebGL() {
       document.body.appendChild(holder);
       const view = ModelView.create(holder, { grid: true });
       await view.show(box);
-      await new Promise((r) => setTimeout(r, 600));
       const c = view.renderer.domElement, g = c.getContext("2d");
       const reddish = (px) => { let n = 0; for (let i = 0; i < px.length; i += 4) if (px[i] - px[i + 2] > 60 && px[i + 3] > 200) n++; return n; };
-      const shown = g ? reddish(g.getImageData(0, 0, c.width, c.height).data) : 0;
+      let shown = 0;
+      for (let i = 0; g && !shown && i < 50; i++) { // (a window that's never shown is drawn about once a second)
+        await new Promise((r) => setTimeout(r, 100));
+        shown = reddish(g.getImageData(0, 0, c.width, c.height).data);
+      }
       const img = new Image();
       img.src = ModelView.picture(box, 64);
       await img.decode().catch(() => {});
@@ -5615,6 +5618,7 @@ async function checkRemoteRecording(js) {
     // The battery reminder from the page: its hours and On/Off reach the app (they were refused as
     // "Which setting?"), and its own Reset leaves the time on alone.
     const prefOf = (k) => js(`JSON.parse(localStorage.getItem("hand-tracker:prefs") || "{}").${k}`);
+    for (let i = 0; i < 200 && !(await prefOf("remoteReminderTime")); i++) await sleep(100); // (counted from the computer's first answer to how long it has been on)
     out.hours = await (await post("settings", { settings: { batteryHours: 6 } })).json();
     out.reminderOn = await (await post("settings", { settings: { batteryReminder: true, batteryHours: 6 } })).json();
     out.reminderState = [await prefOf("remoteBatteryHours"), await prefOf("remoteBatteryReminder")];
@@ -10602,8 +10606,9 @@ async function checkModelsIn(js) {
       const before = (await ModelLibrary.list()).length;
       const pre = await desktop.oak.running();
       $("buildBtn").click();
-      for (let t = 0; t < 50 && ![...$("buildCamera").options].some((o) => o.value === "oak"); t++) await sleep(100);
-      const offered = [...$("buildCamera").options].some((o) => o.value === "oak") && !$("buildCamera").hidden;
+      const menu = () => [...$("buildCamera").options].some((o) => o.value === "oak") && !$("buildCamera").hidden; // (shown once every kind of camera's been looked for)
+      for (let t = 0; t < 100 && !menu(); t++) await sleep(100);
+      const offered = menu();
       $("buildCamera").value = "oak";
       $("buildFilm").click();
       for (let t = 0; t < 150 && ModelCapture.depthFrames().length < 8; t++) await sleep(100);

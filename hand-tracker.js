@@ -1385,6 +1385,7 @@
   async function useExternalSource(name = "External camera") {
     await haltLoop();
     if (source === "file") {
+      putOnPage(false);
       videoEl.pause();
       videoEl.removeAttribute("src");
       videoEl.load();
@@ -1579,19 +1580,24 @@
       const step = typicalInterval();
       const dt = file.lastMediaTime === null ? null : t - file.lastMediaTime;
       const userSeek = file.seeking;
+      const back = userSeek ? 0 : file.refilling; // going back for a skipped frame (below): the one it went back from
+      const near = Math.max(0.002, step * 0.25); // (timestamps may be rounded to the millisecond)
+      // (one that was already on its way then: the one it went back for is still to come)
+      if (back && videoEl.seeking && t > back + near) return void videoEl.requestVideoFrameCallback(onFrame);
       file.seeking = false;
-      // Resuming playback can present the same frame again (timestamps may be
-      // rounded to the millisecond): track each frame once.
-      const sameFrame = dt !== null && Math.abs(dt) < Math.max(0.002, step * 0.25);
-      if (!sameFrame) {
-        // Playback can skip a frame (usually while it warms up): go back for it once.
-        if (!userSeek && !file.refilling && step && dt > step * 1.5 && dt < step * 4) {
-          file.refilling = true;
+      // Resuming playback can present the same frame again, and going back shows earlier ones on the way:
+      // track each frame once.
+      const tracked = dt !== null && (back ? dt < near : Math.abs(dt) < near);
+      if (!tracked) {
+        // Playback can skip frames (as it warms up or speeds up, or after a while without any in the video): go back for
+        // them, until this is the next one, or the one it went back from comes again (so there's none in between).
+        if (!userSeek && step && dt > step * 1.5 && Math.abs(t - back) > near && (t < back || file.tries++ < 3)) {
+          file.refilling = t;
           videoEl.requestVideoFrameCallback(onFrame);
-          videoEl.currentTime = file.lastMediaTime + step * 1.25;
+          videoEl.currentTime = dt < 0.5 ? file.lastMediaTime + step * 1.25 : t - step * 0.75;
           return;
         }
-        file.refilling = false;
+        file.refilling = file.tries = 0;
         await track(t);
       }
       if (id !== loopId) return;
@@ -1605,6 +1611,16 @@
     return track(videoEl.currentTime).then(() => {
       if (id === loopId) videoEl.requestVideoFrameCallback(onFrame);
     });
+  }
+
+  // The video itself is never looked at: the stage shows what's tracked. But a video nobody can see hands over its
+  // pictures by a slow clock on Android, about 4 a second, and skips some on the way, each fetched again: on VITURE's
+  // Pro Neckband (2026-12-24) one went through at 2 to 3 pictures a second, and at 11 this way. So there, while a file is
+  // open, one pixel of it is on the page, all but transparent, wherever the page is scrolled to.
+  const HIDDEN_IS_SLOW = /Android/.test(navigator.userAgent);
+  const ONE_PIXEL = { display: "block", visibility: "visible", opacity: "0.01", position: "fixed", left: "0", top: "0", width: "1px", height: "1px", zIndex: "2147483647", pointerEvents: "none" };
+  function putOnPage(on) {
+    if (HIDDEN_IS_SLOW) for (const [name, value] of Object.entries(ONE_PIXEL)) videoEl.style[name] = on ? value : "";
   }
 
   async function useVideoFile(url, { name = "video", mirrored = false } = {}) {
@@ -1622,8 +1638,9 @@
     closeCamera();
     await loadVideo(videoEl, url);
     source = "file";
+    putOnPage(true);
     external = null;
-    file = { name, playing: true, rate: 1, lastMediaTime: null, intervals: [], seeking: false, refilling: false };
+    file = { name, playing: true, rate: 1, lastMediaTime: null, intervals: [], seeking: false, refilling: 0, tries: 0 };
     fileMirrored = !!mirrored;
     notifySource();
     videoEl.playbackRate = 0.25; // warm-up, see startFileLoop
@@ -1655,6 +1672,7 @@
   async function backToCamera() {
     await haltLoop();
     if (source === "file") {
+      putOnPage(false);
       videoEl.pause();
       videoEl.removeAttribute("src");
       videoEl.load();
@@ -1673,7 +1691,7 @@
     play() {
       if (!file) return;
       file.playing = true;
-      if (videoEl.ended) videoEl.currentTime = 0; // play again from the start
+      if (videoEl.ended) fileControls.seek(0); // play again from the start
       videoEl.play().catch(() => {});
     },
     pause() {

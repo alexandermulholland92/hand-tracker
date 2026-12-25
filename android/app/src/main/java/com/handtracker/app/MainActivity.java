@@ -42,6 +42,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ScreenPlugin.class);
         // (every app too: XR glasses plugged into the phone, their head tracking and their own screen: glasses.js, glasses-view.js)
         registerPlugin(GlassesPlugin.class);
+        // (and VITURE's Pro Neckband's own camera, which it doesn't list to apps: only there)
+        registerPlugin(NeckbandCamera.class);
         // Cluster Call's calls (src/calls: by name): in Cluster Call, and in Cluster (its Call tab) and Hand Tracker (its
         // Cluster Call page, at the top of its own: the user, 2026-11-29); which of them takes the phone's calls: CallHost.java.
         if (call || cluster || full) {
