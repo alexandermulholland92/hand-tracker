@@ -807,7 +807,7 @@
   const NeckbandCamera = { allow: async () => (calls.push(["camera.allow"]), { ok: !/[?&]refused=1\b/.test(location.search) }) };
   if (/[?&]neckband=1\b/.test(location.search)) {
     const line = (window.neckbandCamera = { postMessage: (text) => require("electron").ipcRenderer.invoke("fake-neckband", text).then((data) => data && line.onmessage({ data: typeof data === "string" ? data : new Uint8Array(data).buffer })) });
-    const script = require("fs").readFileSync(require("path").join(__dirname, "../android/app/src/main/assets/neckband-camera.js"), "utf8");
+    const script = require("fs").readFileSync(require("path").join(__dirname, "../android/app/src/neckband/assets/neckband-camera.js"), "utf8");
     new Function("camera", script)({ id: "neckband-0", name: "Neckband's camera", width: 1280, height: 960, frameRate: 30 });
   }
   const androidPlugins = { Filesystem, Share, NatNet, Remote, Udp, PhoneControl, RigServer, SentryWatch, BtHid, BtLink, ...(fakeApp === "full" ? { ClusterCall, Cluster } : fakeApp === "models" ? { Cluster } : fakeApp === "plants" ? { Screen } : {}) };

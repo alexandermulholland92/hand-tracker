@@ -564,7 +564,7 @@ Made for VITURE's glasses (One, Lite, Pro, Pro 2, Luma, Luma Pro, Luma Cyber, Lu
 - **On an Android phone** that can send its picture out over USB-C, the view goes to the glasses and the phone's own screen becomes its buttons and a pad to drag and pinch on. An iPhone's screen is only mirrored in them.
 - **Keys:** `Space` centre, `H` what your head does, `3` real 3D, `+` `−` size, arrows turn, `P` play and pause a video (`,` and `.` 10 seconds back and on), `N` the next camera or model, `M` mute in a call, `Esc` leave.
 
-**On the Pro Neckband** install the Android apps (`.apk`) as on a phone. Their pages fit its low, wide windows, for its hand cursor, a mouse or a keyboard. Its own camera, which it leaves out of the list Android gives apps, is in their camera lists as *Neckband's camera*, once you've allowed the camera (30 pictures a second, and 15 once it's too warm). Its own hand gestures come first: while they use the camera an app can't, and says so; its *Settings* button turns them off (press it twice, or hold it on older software). It holds each window still in the room itself, so **Glasses** leaves your head's turns to it there.
+**On the Pro Neckband** install the Android apps (`.apk`) as on a phone. Their pages fit its low, wide windows, for its hand cursor, a mouse or a keyboard. Its own camera, which it leaves out of the list Android gives apps, is in their camera lists as *Neckband's camera*, once you've allowed the camera (30 pictures a second, and 15 once it's too warm). Its own hand gestures come first: while they use the camera an app can't, and says so; its *Settings* button turns them off (press it twice, or hold it on older software). One app has the camera at a time, the one you opened last, and an app out of view for 5 seconds lets go of it until you're back. It holds each window still in the room itself, so **Glasses** leaves your head's turns to it there.
 
 ## Cluster
 
@@ -791,7 +791,7 @@ The first runs the Cluster app against Cluster's real service with a Pi simulate
 | `view-zoom.js` | Zooming into a picture on your screen alone (pinch, Ctrl+scroll, double-click, drag): the main view, each tile and remote recording's page |
 | `small-picture.js` | Picture in picture: the picture whose settings are being changed, small over the page, dragged and sized |
 | `glasses.js`, `glasses-view.js`, `electron/glasses.js` | XR glasses (VITURE): their head tracking over USB, and the view shown in them (on Android with the app's own plugin, `GlassesPlugin.java`) |
-| `android/app/src/main/assets/neckband-camera.js`, `NeckbandCamera.java` | The camera of VITURE's Pro Neckband, for the Android apps' pages |
+| `android/app/src/neckband/assets/neckband-camera.js`, `NeckbandCamera.java` | The camera of VITURE's Pro Neckband, for the Android apps' pages |
 | `sentry.js`, `sentry-models.js`, `second-look.js`, `second-look-worker.js`, `object-finder.js`, `object-finder-worker.js`, `electron/ntfy.js` | Sentry mode: movement in each camera's boxes, pets and animals, its second look, alerts (ntfy too), and the models it downloads |
 | `baby-monitor.js`, `baby-monitor-worklet.js`, `sound-classifier.js`, `sound-classifier-worker.js` | The baby monitor: loud sound or crying (YAMNet), its clips, listening live and talking back |
 | `label-layers.js`, `label-ass.js`, `electron/label-layers.js` | Labels as a layer of their own: a clip's labels kept as subtitle tracks beside its clean picture, and the labelled copy |

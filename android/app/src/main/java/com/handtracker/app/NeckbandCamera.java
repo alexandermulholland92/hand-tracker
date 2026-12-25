@@ -2,7 +2,11 @@ package com.handtracker.app;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
 import android.hardware.camera2.CameraAccessException;
@@ -64,20 +68,25 @@ import java.util.Set;
  * camera it can't be opened, and it's taken away when they want it. On any other device nothing of this is there.
  *
  * The page asks through its neckbandCamera.postMessage, and hears back in its onmessage:
- *   { who, w, fps }        the next picture for that opening of it (a number the page made up), w wide or more: an
+ *   { who, w, fps, place } the next picture for that opening of it (a number the page made up), w wide or more: an
  *                          ArrayBuffer, NV12, and after it who, its width, its height (4 bytes each) and its time (8, in
- *                          microseconds); or { who, status, why }: 403 not allowed, 409 in use, 500 anything else
+ *                          microseconds); or { who, status, why }: 403 not allowed, 409 in use, 500 anything else. place:
+ *                          2 in view, 1 in view but put out of it by another app since, 0 out of view
  *   { who, close: true }   done with it
  * Its pictures are the right way up while it's worn (Android says they're a quarter turn off: they aren't). It's open while
  * a page asks for them, and let go of 5 seconds after the last one asked for. It's worn round the neck: once Android says
  * it's too warm, there are 15 pictures a second until it's closed, half the work of 30.
+ *
+ * One app has it at a time. An ordinary phone gives its camera to the app in front, and puts out the one that had it; the
+ * neckband leaves it to that one, out of view too. So an app of ours that finds it taken asks the others for it (taken()).
  */
 @CapacitorPlugin(name = "NeckbandCamera", permissions = {@Permission(alias = "camera", strings = {Manifest.permission.CAMERA})})
 public class NeckbandCamera extends Plugin {
     private static final String CAMERA = "0", LOG = "NeckbandCamera";
-    private static final int GONE_MS = 5000, LATE_MS = 8000, WARM_FPS = 15, TAIL = 20;
+    private static final int GONE_MS = 5000, LATE_MS = 8000, WARM_FPS = 15, TAIL = 20, TRIES = 5, AGAIN_MS = 300;
     // (the button: VITURE's software 3.0 and later, and before it)
-    private static final String BUSY = "VITURE's hand gestures are using the neckband's camera. Turn them off with its Settings button (press it twice, or hold it on older software), then try again.";
+    private static final String BUSY = "Something else is using the neckband's camera. If it's VITURE's hand gestures, turn them off with its Settings button (press it twice, or hold it on older software), then try again.";
+    private static final String LET_GO = "com.handtracker.NECKBAND_CAMERA"; // (what an app of ours asks the others)
 
     @Override
     public void load() {
@@ -90,14 +99,16 @@ public class NeckbandCamera extends Plugin {
         for (String need : new String[] {WebViewFeature.DOCUMENT_START_SCRIPT, WebViewFeature.WEB_MESSAGE_LISTENER, WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER})
             if (!WebViewFeature.isFeatureSupported(need)) return;
         final Context app = context.getApplicationContext();
+        final boolean over = context instanceof Service; // (PhoneControlService's, over the other apps)
         final Set<String> pages = Collections.singleton(origin);
         try {
             String script = script(app);
             WebViewCompat.addWebMessageListener(web, "neckbandCamera", pages, (view, message, from, main, reply) -> {
                 String what = message.getData();
-                thread().post(() -> heard(app, what, reply));
+                thread().post(() -> heard(app, what, over, reply));
             });
             WebViewCompat.addDocumentStartJavaScript(web, script, pages);
+            listen(app);
         } catch (Exception e) {
             Log.w(LOG, "Its pages find no camera", e);
         }
@@ -155,8 +166,8 @@ public class NeckbandCamera extends Plugin {
     // One page's opening of it.
     private static final class Want {
         JavaScriptReplyProxy page;
-        int who, width, fps, had; // (had: the last picture it was given)
-        boolean waits;
+        int who, width, fps, place, had; // (had: the last picture it was given)
+        boolean waits, over;
         long asked;
     }
 
@@ -164,7 +175,7 @@ public class NeckbandCamera extends Plugin {
     private static final class Opening {
         CameraCharacteristics about;
         Size size;
-        int fps;
+        int fps, asked, refused; // (how often it's been asked for; the last time that was refused)
         boolean warm, over;
         long heard; // (when it last gave a picture)
         CameraDevice device;
@@ -190,7 +201,7 @@ public class NeckbandCamera extends Plugin {
         return thread;
     }
 
-    private static void heard(Context context, String what, JavaScriptReplyProxy page) {
+    private static void heard(Context context, String what, boolean over, JavaScriptReplyProxy page) {
         try {
             JSONObject ask = new JSONObject(what);
             int who = ask.getInt("who");
@@ -208,7 +219,9 @@ public class NeckbandCamera extends Plugin {
                 wanted.put(who, w = new Want());
                 w.page = page;
                 w.who = who;
+                w.over = over;
             }
+            w.place = ask.optInt("place", 2);
             w.width = ask.optInt("w", 1280);
             w.fps = ask.optInt("fps", 30);
             w.waits = true;
@@ -288,7 +301,6 @@ public class NeckbandCamera extends Plugin {
     }
 
     // Opened for all who want it: as wide and as fast as the most any of them asks for.
-    @SuppressLint("MissingPermission") // (looked at in heard())
     private static void open(Context context) {
         if (now != null) end(now);
         final Opening o = now = new Opening();
@@ -299,10 +311,22 @@ public class NeckbandCamera extends Plugin {
             o.fps = Math.max(o.fps, w.fps);
         }
         try {
-            CameraManager m = manager(context);
-            o.about = m.getCameraCharacteristics(CAMERA);
+            o.about = manager(context).getCameraCharacteristics(CAMERA);
             o.size = sizeFor(o.about, width);
-            m.openCamera(CAMERA, new CameraDevice.StateCallback() {
+        } catch (Exception e) {
+            lost(o, 500, "The neckband's camera couldn't be opened: " + e.getMessage());
+            return;
+        }
+        start(context, o);
+        thread().postDelayed(() -> watch(context, o), 1000);
+    }
+
+    @SuppressLint("MissingPermission") // (looked at in heard())
+    private static void start(Context context, Opening o) {
+        if (o.over) return;
+        final int nth = ++o.asked;
+        try {
+            manager(context).openCamera(CAMERA, new CameraDevice.StateCallback() {
                 @Override
                 public void onOpened(CameraDevice camera) {
                     o.device = camera;
@@ -312,23 +336,65 @@ public class NeckbandCamera extends Plugin {
 
                 @Override
                 public void onDisconnected(CameraDevice camera) {
-                    o.device = camera;
+                    camera.close();
                     lost(o, 409, BUSY);
                 }
 
                 @Override
                 public void onError(CameraDevice camera, int error) {
-                    o.device = camera;
-                    boolean busy = error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE;
-                    lost(o, busy ? 409 : 500, busy ? BUSY : "The neckband's camera stopped (" + error + ").");
+                    camera.close();
+                    if (error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE) taken(context, o, nth);
+                    else lost(o, 500, "The neckband's camera stopped (" + error + ").");
                 }
             }, thread());
-            thread().postDelayed(() -> watch(context, o), 1000);
         } catch (Exception e) {
             int reason = e instanceof CameraAccessException ? ((CameraAccessException) e).getReason() : 0;
-            boolean busy = reason == CameraAccessException.CAMERA_IN_USE || reason == CameraAccessException.MAX_CAMERAS_IN_USE;
-            lost(o, busy ? 409 : 500, busy ? BUSY : "The neckband's camera couldn't be opened: " + e.getMessage());
+            if (reason == CameraAccessException.CAMERA_IN_USE || reason == CameraAccessException.MAX_CAMERAS_IN_USE) taken(context, o, nth);
+            else lost(o, 500, "The neckband's camera couldn't be opened: " + e.getMessage());
         }
+    }
+
+    // In use: by an app of ours, it lets go of it or answers with its name; otherwise it's tried again for a moment (one
+    // being closed just now), and then it's VITURE's gestures or an app that isn't ours.
+    private static void taken(Context context, Opening o, int nth) {
+        if (o.over || nth <= o.refused) return; // (Android says so twice)
+        o.refused = nth;
+        Intent ask = new Intent(LET_GO).addFlags(Intent.FLAG_RECEIVER_FOREGROUND | Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+                .putExtra("from", context.getPackageName()).putExtra("place", place(false));
+        context.sendOrderedBroadcast(ask, null, new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent asked) {
+                String has = getResultData();
+                if (has != null) lost(o, 409, has + " is using the neckband's camera. Stop it there, then try again.");
+                else if (nth == TRIES) lost(o, 409, BUSY);
+                else thread().postDelayed(() -> start(context, o), AGAIN_MS);
+            }
+        }, thread(), 0, null, null);
+    }
+
+    private static boolean listening;
+
+    // Another app of ours asks for it (only one that's allowed the camera is heard).
+    private static void listen(Context context) {
+        if (listening) return;
+        listening = true;
+        ContextCompat.registerReceiver(context, new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent ask) {
+                if (now == null || now.device == null || context.getPackageName().equals(ask.getStringExtra("from"))) return;
+                if (ask.getIntExtra("place", 0) > place(true)) lost(now, 409, BUSY);
+                else setResultData(context.getApplicationInfo().loadLabel(context.getPackageManager()).toString());
+            }
+        }, new IntentFilter(LET_GO), Manifest.permission.CAMERA, thread(), ContextCompat.RECEIVER_EXPORTED);
+    }
+
+    // What this app is to the others: the one asking gets it if it's more than the one that has it. A page in view asks as 2
+    // and has it as 1, so the last to ask gets it (and the one put out asks as 1 from then on: they don't take it from each
+    // other for ever); out of view it's 0. The hand mouse over other apps has it as 2: it may be all there is to point with.
+    private static int place(boolean has) {
+        int most = 0;
+        for (Want w : wanted.values()) most = Math.max(most, w.over ? (has ? 2 : 1) : has ? Math.min(w.place, 1) : w.place);
+        return most;
     }
 
     private static void film(Opening o) {

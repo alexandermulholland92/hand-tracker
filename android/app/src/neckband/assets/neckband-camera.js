@@ -7,16 +7,31 @@
  * asked for while no other is plugged in). Its track is a real one (MediaStreamTrackGenerator), so recordings, calls and
  * the rest take it as they do any. Each picture is asked for once the last one is in the track: none pile up while the
  * page is busy finding hands.
+ *
+ * Out of view for 5 seconds the page lets go of it (another app may want it, or VITURE's hand gestures), and has it back as
+ * soon as it's in view again.
  */
 "use strict";
 const media = navigator.mediaDevices;
 const real = media && { list: media.enumerateDevices.bind(media), open: media.getUserMedia.bind(media) };
 const COLOURS = { primaries: "smpte170m", transfer: "smpte170m", matrix: "smpte170m", fullRange: true }; // (Android's cameras')
 const NAMES = { 403: "NotAllowedError" };
+const AWAY_MS = 5000;
 const openings = new Map(); // its number (`who`) -> what's done with what it's told
 const say = (what) => neckbandCamera.postMessage(JSON.stringify(what));
 const asked = (c, otherwise) => (typeof c === "number" ? c : (c && (c.exact || c.ideal || c.max || c.min)) || otherwise);
 const failed = (status, why) => Object.assign(new DOMException(why, NAMES[status] || "NotReadableError"), status === 409 ? { say: why } : {});
+
+// Where the page is, for who gets it when another app of ours wants it too (NeckbandCamera.java's place): `away`, since when
+// it's out of view; `after`, another app has been given it since: touched, or in view again, it's this one's turn.
+let away = 0, after = false;
+const looked = () => {
+  away = document.hidden ? performance.now() : 0;
+  after = false;
+};
+looked();
+document.addEventListener("visibilitychange", looked);
+addEventListener("pointerdown", () => (after = false), true);
 
 if (media && typeof MediaStreamTrackGenerator !== "undefined") {
   // A picture (NV12, and at its end whose it is, its width, its height and its time), or why there's none.
@@ -72,7 +87,12 @@ async function open(video) {
   const now = { width: 0, height: 0 };
   const stop = track.stop.bind(track);
   const close = () => say({ who, close: true });
-  const next = () => openings.has(who) && say(ask);
+  const next = () => {
+    if (!openings.has(who)) return;
+    if (away && performance.now() - away > AWAY_MS) close(), wait();
+    else say({ ...ask, place: away ? 0 : after ? 1 : 2 });
+  };
+  const wait = () => document.addEventListener("visibilitychange", next, { once: true });
   const end = (lost) => {
     if (!openings.delete(who)) return;
     removeEventListener("pagehide", close);
@@ -89,10 +109,10 @@ async function open(video) {
         Object.assign(now, { width, height });
         return ok();
       }
+      if (away && status !== 403) return wait(); // (it comes back with the page)
       if (!now.width) return end(), no(failed(status, why));
-      // (taken away: behind another app it's Android's doing, and it comes back with the page)
-      if (document.hidden) document.addEventListener("visibilitychange", next, { once: true });
-      else end(true);
+      after = status === 409;
+      end(true);
     });
     next();
   });

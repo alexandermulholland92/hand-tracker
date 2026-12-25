@@ -1027,9 +1027,10 @@ async function checkTrackerPages() {
 // user, 2026-12-24: "make a way to bypass the limitations and make the camera usable"). Its Android half is stood in for
 // here: what it sees is `picture`, packed as it hands it over (NV12, a JPEG's colours; whose it is, its width,
 // its height and its time after it).
-const neckband = { picture: null, size: [0, 0], status: 0, why: "", open: new Map(), asked: 0 };
-async function neckbandCamera({ who, w, close }) {
+const neckband = { picture: null, size: [0, 0], status: 0, why: "", open: new Map(), asked: 0, place: null };
+async function neckbandCamera({ who, w, place, close }) {
   neckband.asked++;
+  if (!close) neckband.place = place;
   if (close || neckband.status) {
     neckband.open.delete(who);
     return close ? null : JSON.stringify({ who, status: neckband.status, why: neckband.why });
@@ -1107,6 +1108,35 @@ async function checkNeckbandCamera() {
     out.lost = await js(`(async () => { ${until} const t = $("video").srcObject.getVideoTracks()[0]; return !!(await until(() => t.readyState === "ended")); })()`);
     neckband.status = 0;
     out.again = await js(`(async () => { ${until} await new Promise((r) => setTimeout(r, 500)); let n = 0; HandTracker.onHandLandmarks((p) => { if (p.hands.length) n++; }); return !!(await until(() => n >= 3)); })()`);
+    // (another app may have been given it: this one asks after it till it's touched)
+    out.places = [neckband.place];
+    await js(`document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`);
+    await sleep(300);
+    out.places.push(neckband.place);
+
+    // Another app in front: taken by that one, the same track goes on when the page is back in view; and after 5 seconds out
+    // of view it's let go of, not asked for again till then (Hand Tracker tries every few seconds), and hands are found again.
+    const shown = (is) => js(`(Object.defineProperty(document, "hidden", { configurable: true, get: () => ${!is} }), document.dispatchEvent(new Event("visibilitychange")), true)`);
+    const picture = `(async () => { ${until} const v = $("video"), at = v.currentTime, t = v.srcObject.getVideoTracks()[0]; return [t.readyState, !!(await until(() => v.currentTime > at, 3000))].join(); })()`;
+    await shown(false);
+    await sleep(300);
+    out.places.push(neckband.place);
+    neckband.status = 409;
+    await sleep(500);
+    out.behind = [neckband.open.size, await js(`document.getElementById("video").srcObject.getVideoTracks()[0].readyState`)].join();
+    neckband.status = 0;
+    await shown(true);
+    out.back = await js(picture);
+    out.places.push(neckband.place);
+    await shown(false);
+    const from = Date.now();
+    while (neckband.open.size && Date.now() - from < 9000) await sleep(100);
+    out.after = Date.now() - from;
+    neckband.asked = 0;
+    await sleep(6000);
+    out.away = [neckband.open.size, neckband.asked];
+    await shown(true);
+    out.found = await js(`(async () => { ${until} const from = performance.now(); let n = 0; HandTracker.onHandLandmarks((p) => { if (p.hands.length) n++; }); return !!(await until(() => n >= 3, 6000)) && Math.round(performance.now() - from); })()`);
 
     // Taken before it's opened: said, and Retry opens it once it's free.
     neckband.status = 409;
@@ -1143,6 +1173,8 @@ async function checkNeckbandCamera() {
       seen.label === "Neckband's camera" && seen.settings.facingMode === "environment" && seen.settings.width === 640 && seen.asked >= 1 && out.hand, detail);
   check("...opened twice at once and one let go of; taken by its own hand gestures and given back, it goes on by itself; taken or not allowed at the start, it says so, and Retry opens it",
     !out.error && out.second === "live" && out.both.join() === "1,2,320" && out.stopped === "ended" && out.left === 1 && out.lost && out.again && /own hand gestures are using it/.test(out.taken) && out.taken.includes("Retry") && out.retried && /denied/.test(out.refused), detail);
+  check("...behind another app that wants it, it waits and goes on once it's in view again; out of view for 5 seconds it lets go of it, and is back with it as soon as it's looked at; put out of it, it asks after the other app till it's touched",
+    !out.error && out.places.join() === "1,2,0,2" && out.behind === "0,live" && out.back === "live,true" && out.after > 4500 && out.after < 6500 && out.away[0] === 0 && out.away[1] <= 4 && out.found > 0 && out.found < 3000, detail);
   check("...the plant namer and Cluster Call open it too; on any other device nothing of it is there",
     !out.error && out.plants === "640,480,Neckband's camera" && out.call === "640,480,Neckband's camera" && other.asked === 0 && /No camera/.test(other.says), detail);
 }
@@ -2451,7 +2483,7 @@ async function checkRemoteBluetoothNetwork(win, js) {
         pic.click();
         const rate = await until(() => /^[1-9]\\d* fps$/.test($("fullRate").textContent) && $("fullRate").textContent, 8000);
         await sleep(1500);
-        const shownNow = !$("full").hidden && $("fullImg").naturalWidth === 64;
+        const shownNow = !!(await until(() => !$("full").hidden && $("fullImg").naturalWidth === 64, 1000)); // (between two pictures it has no size)
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
         return { got, rate, shown: shownNow };
       })()`);

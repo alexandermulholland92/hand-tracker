@@ -137,6 +137,7 @@ fs.mkdirSync(path.join(ROOT, "dist"), { recursive: true });
 const copyApk = (flavor, name) => {
   const apk = path.join(ANDROID, "app", "build", "outputs", "apk", flavor, "debug", `app-${flavor}-debug.apk`);
   const out = path.join(ROOT, "dist", `${name}-${version}.apk`);
+  if (!fs.readFileSync(apk).includes("assets/neckband-camera.js")) throw new Error(`${name} lacks the neckband's camera (android/app/src/neckband/assets)`);
   fs.copyFileSync(apk, out);
   console.log(`APK ready: ${path.relative(ROOT, out)} (${(fs.statSync(out).size / 1024 / 1024).toFixed(1)} MB)`);
 };
