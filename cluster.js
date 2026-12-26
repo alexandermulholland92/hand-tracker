@@ -2111,6 +2111,7 @@
   const KINDS = { animals: "Animals in clips", convert: "Converting videos", command: "A command for each file", run: "Any command or script" };
   const shown = new Set(); // jobs whose files are listed
   const itemsOf = new Map(); // job -> its files, as last asked
+  const itemsAt = new Map(); // job -> how far it was then
   const pickedJobs = { recordings: new Map(), files: [], folder: null, model: null, script: null, members: null };
   let browsing = null;
 
@@ -2121,6 +2122,8 @@
 
   function renderJobs() {
     if (document.activeElement && document.activeElement.closest && document.activeElement.closest("#newJob")) return;
+    const picked = window.getSelection && window.getSelection();
+    if (picked && !picked.isCollapsed && $("jobList").contains(picked.anchorNode)) return; // (text being picked there, to copy it)
     const home = homePi();
     for (const n of document.querySelectorAll(".homeName")) n.textContent = home ? home.name : "the device that keeps the jobs";
     const line = $("jobsHome");
@@ -2177,14 +2180,18 @@
     const buttons = el("div", { className: "buttons" });
     const button = (text, fn, cls = "") => {
       const b = el("button", { textContent: text, className: cls });
-      b.onclick = fn;
+      b.onclick = () => {
+        window.getSelection().removeAllRanges(); // (text still picked would hold the list as it is: renderJobs)
+        return fn();
+      };
       buttons.append(b);
     };
     if (c.done) button("Save results…", () => saveResults(home, j), "main");
     if (["waiting", "running", "uploading"].includes(j.state)) button("Stop", () => jobAction(home, "stop", j));
     if ((c.failed || c.stopped) && !["waiting", "running"].includes(j.state)) button("Try those again", () => jobAction(home, "again", j));
     if (!c.running) button("Remove", () => confirm(`Remove ${j.title}, and its files and results on ${home.name}?`) && jobAction(home, "remove", j));
-    button(shown.has(j.id) ? "Hide its files" : "Its files", async () => {
+    const prints = j.kind === "run"; // (the user, 2026-12-26, on the phone: what a command printed was only in its saved results)
+    button(shown.has(j.id) ? (prints ? "Hide what it printed" : "Hide its files") : prints ? "What it printed" : "Its files", async () => {
       if (shown.has(j.id)) shown.delete(j.id);
       else {
         shown.add(j.id);
@@ -2194,10 +2201,19 @@
     });
     card.append(buttons);
     if (shown.has(j.id)) {
-      if (["waiting", "running"].includes(j.state)) loadItems(home, j.id); // (as it goes)
+      // (as it goes, and once more at every change, its end too: shown at once then)
+      const at = JSON.stringify([j.state, j.counts, j.finished]), changed = itemsAt.get(j.id) !== at;
+      if (changed || ["waiting", "running"].includes(j.state)) {
+        itemsAt.set(j.id, at);
+        loadItems(home, j.id).then((ok) => (ok ? changed && render() : itemsAt.delete(j.id)));
+      }
       const items = itemsOf.get(j.id) || [];
-      card.append(el("div", { className: "items" }, items.map((it) => el("div", { className: it.state === "failed" ? "bad" : "" },
-        `${it.name}${it.from && !it.only ? ` (from ${it.from})` : ""}: ${it.state}${it.worker ? ` on ${it.worker}` : ""}${it.state === "running" ? ` ${Math.round(100 * (it.progress || 0))}%` : ""}${it.error ? ` — ${it.error}` : ""}`))));
+      card.append(el("div", { className: "items" }, items.map((it) => {
+        const s = it.summary || {}, said = s.said && (["done", "stopped"].includes(it.state) || (it.state === "failed" && (s.saidBefore || s.said.length > 300 || s.said.split("\n").length > 3))); // (a short one's words are in its error)
+        return el("div", { className: it.state === "failed" ? "bad" : "" },
+          `${it.name}${it.from && !it.only ? ` (from ${it.from})` : ""}: ${it.state}${it.worker ? ` on ${it.worker}` : ""}${it.state === "running" ? ` ${Math.round(100 * (it.progress || 0))}%` : ""}${it.error ? ` — ${it.error}` : ""}${it.state === "done" && s.said === "" ? ", it printed nothing" : ""}`,
+          said && el("pre", {}, (s.saidBefore ? `(${s.saidBefore} line${s.saidBefore === 1 ? "" : "s"} before this${it.state === "done" ? ": Save results… has more" : ""})\n` : "") + s.said));
+      })));
     }
     return card;
   }
@@ -2205,6 +2221,7 @@
   async function loadItems(home, jid) {
     const a = await api.action({ target: home.target, module: "jobs", action: "items", args: { job: jid } }).catch(() => null);
     if (a && a.job) itemsOf.set(jid, a.job.items || []);
+    return !!(a && a.job);
   }
 
   async function jobAction(home, action, j) {
@@ -2430,6 +2447,7 @@
     $("runPassword").value = "";
     const made = await api.action({ target: home.target, module: "jobs", action: "create", args: { kind, title, high: $("jobHigh").checked, params, files, folder: byFiles ? pickedJobs.folder : null, password } }).catch((e) => ({ error: e.message }));
     if (!made.ok) return say(made.error || "It wasn't made.", true);
+    if (kind === "run") shown.add(made.job); // (what it prints, as soon as it's there)
     const sending = [...uploads.map((f) => ({ path: f.path, name: f.name })), ...(pickedJobs.model ? [{ path: pickedJobs.model.path, name: "model.onnx" }] : []),
       ...(kind === "run" && pickedJobs.script ? [{ path: pickedJobs.script.path, name: pickedJobs.script.name }] : [])];
     if (sending.length) {

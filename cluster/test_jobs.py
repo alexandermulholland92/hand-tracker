@@ -924,6 +924,32 @@ def main():
         code, said = ask(pi_port, "GET", "/api/jobs/result-file?job=%s&path=pie/who.txt&at=0" % jr1)
         check("Any command, once on each member: each did its own (each one's results in a folder of its name)",
               bool(done) and names == ["pi/log.txt", "pi/who.txt", "pie/log.txt", "pie/who.txt"] and said == b"pie", (job_state(pi_port, jr1), names, said))
+        # What a command printed goes back with its part, to show on the job's card (the user, 2026-12-26, on a phone: it
+        # was only in the saved results): where it failed too; its end, where it's long; shorter in a job of many parts
+        def said_by(name, command, **params):
+            code, made = act(pi_port, "create", {"kind": "run", "title": name, "params": dict({"how": "each", "members": ["pi"], "command": command}, **params)})
+            wait_for(lambda: (job_state(pi_port, made.get("job")) or {}).get("state") == "done", 90)
+            return made.get("job"), (act(pi_port, "items", {"job": made.get("job")})[1].get("job") or {}).get("items") or [{}]
+        jp1, (told,) = said_by("Says", '%s -c "print(\'one\'); print(chr(27) + \'[31mtwo\' + chr(27) + \'[0m\'); print()"' % py)
+        check("What a command printed comes back with its part (without a terminal's colours)", told.get("state") == "done" and
+              (told.get("summary") or {}).get("said") == "one\ntwo" and told["summary"].get("saidBefore") == 0, told)
+        jp2, (told,) = said_by("Says nothing", '%s -c "pass"' % py)
+        check("...nothing, where it printed nothing", told.get("state") == "done" and (told.get("summary") or {}).get("said") == "", told)
+        jp3, (told,) = said_by("Says and fails", '%s -c "import sys; [print(\'line\', i) for i in range(1, 6)]; sys.exit(3)"' % py)
+        check("...where it failed too, all of it", told.get("state") == "failed" and "ended with 3: line 3 / line 4 / line 5" in (told.get("error") or "") and
+              (told.get("summary") or {}).get("said") == "line 1\nline 2\nline 3\nline 4\nline 5", told)
+        jp4, (told,) = said_by("Says much", '%s -c "[print(\'line\', i) for i in range(1, 4001)]"' % py)
+        long = (told.get("summary") or {}).get("said") or ""
+        whole = ask(pi_port, "GET", "/api/jobs/result-file?job=%s&path=pi/log.txt&at=0" % jp4)[1]
+        check("...a long one's end, whole lines, and how many came before; its log.txt has them all", 7000 < len(long) <= 8000 and long.endswith("line 3999\nline 4000") and
+              long.split("\n")[0] == "line %d" % (told["summary"]["saidBefore"] + 1) and len(long.split("\n")) + told["summary"]["saidBefore"] == 4000 and whole.count(b"\n") == 4000,
+              (len(long), long[:40], (told.get("summary") or {}).get("saidBefore"), whole.count(b"\n")))
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("jobs_unit_said", os.path.join(NODE, "modules", "jobs.py"))
+        U = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(U)
+        many = U.kept_summary({"items": [None] * 2000}, {"outputs": 1, "said": "\n".join("line %d" % i for i in range(1, 801)), "saidBefore": 5})
+        check("...shorter in a job of many parts", len(many["said"]) <= 200 and many["said"].endswith("line 800") and many["saidBefore"] == 5 + 800 - len(many["said"].split("\n")) and many["outputs"] == 1, many)
         upper = '%s -c "import os,sys; open(os.path.join(sys.argv[1], \'it.txt\'), \'w\').write(sys.argv[2].upper())" {out} {input}' % py
         code, made = act(pi_port, "create", {"kind": "run", "title": "Lines", "params": {"how": "split", "lines": ["alpha", "beta", "gamma"], "command": upper}})
         jr2 = made.get("job")

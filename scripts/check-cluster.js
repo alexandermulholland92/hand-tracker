@@ -429,11 +429,14 @@ app.whenReady().then(async () => {
     await js("document.querySelector('input[name=kind][value=run]').click(); null");
     const runShown = await js("!document.getElementById('runOpts').hidden && document.getElementById('filesField').hidden && document.querySelectorAll('#runMembers input:checked').length");
     check("Any command or script: its own options, once on each member (every one ticked at first), and no files asked for", runShown === 1, runShown);
+    // (the user, 2026-12-26, on the phone: "python3" had become "Python3")
+    const typed = await js("['command', 'runCommand', 'runLines'].map((id) => { const b = document.getElementById(id); return ['autocapitalize', 'autocorrect', 'autocomplete', 'spellcheck'].map((a) => b.getAttribute(a)).join(); })");
+    check("...a phone's keyboard told to leave a command as it's typed", typed.length === 3 && typed.every((t) => t === "off,off,off,false"), typed);
     await js("document.getElementById('clusterPassword').click(); for (const id of ['pwNew', 'pwAgain']) document.getElementById(id).value = 'correct horse 42'; document.getElementById('pwSet').click(); null");
     const pwSet = await until(async () => /Set on every member/.test(await js("document.getElementById('passwordState').textContent")) && js("document.getElementById('pwSaid').textContent"), 30000);
     check("...the cluster password set on every member from there, each saying so", !!pwSet && /: set/.test(pwSet), pwSet || (await js("document.getElementById('passwordState').textContent")));
     const member = os.hostname().split(".")[0];
-    await js(`document.getElementById('runCommand').value = ${JSON.stringify(`${py[0]} ${py[1].join(" ")} -c "import os,sys; open(os.path.join(sys.argv[1], 'who.txt'), 'w').write(sys.argv[2])" {out} {member}`)};
+    await js(`document.getElementById('runCommand').value = ${JSON.stringify(`${py[0]} ${py[1].join(" ")} -c "import os,sys; open(os.path.join(sys.argv[1], 'who.txt'), 'w').write(sys.argv[2]); print('hello from', sys.argv[2])" {out} {member}`)};
       document.getElementById('runRoot').click(); document.getElementById('runPassword').value = 'correct horse 42'; document.getElementById('jobTitle').value = 'Who runs it'; null`);
     await click("#newJob button", "Start the job");
     const ran = await until(async () => {
@@ -441,7 +444,17 @@ app.whenReady().then(async () => {
       return /Who runs it\n[^\n]*1 of 1 done/.test(t) && t; // (its own card's line, as above)
     }, 90000);
     check("...a command run as root on each member, with the password", !!ran, (await js("document.getElementById('jobList').innerText")) + " | message: " + (await js("document.getElementById('message').textContent")));
-    await js("[...document.querySelectorAll('#jobList .card')].find((c) => c.textContent.startsWith('Who runs it')).querySelector('button').click(); null");
+    const itsCard = "[...document.querySelectorAll('#jobList .card')].find((c) => c.textContent.startsWith('Who runs it'))";
+    const prints = () => js(`(() => { const c = ${itsCard}, p = c.querySelector('.items pre'); return { said: p && p.textContent, buttons: [...c.querySelectorAll('button')].map((b) => b.textContent), line: (c.querySelector('.items') || {}).innerText }; })()`);
+    const printed = await until(async () => { const p = await prints(); return p.said && p; }, 15000);
+    check("...what it printed shows on its card by itself, once it's done", !!printed && printed.said === `hello from ${member}` && printed.buttons.includes("Hide what it printed"), printed || (await prints()));
+    // (text picked there, to copy it, isn't taken away by the list's next look, every few seconds)
+    const copied = await js(`(async () => { getSelection().selectAllChildren(${itsCard}.querySelector('.items pre')); await new Promise((r) => setTimeout(r, 7000)); return getSelection().toString(); })()`);
+    check("...and can be picked to copy it, while the list goes on being looked at", copied.trim() === `hello from ${member}`, copied);
+    await js(`[...${itsCard}.querySelectorAll('button')].find((b) => b.textContent === 'Hide what it printed').click(); null`);
+    const put = await prints();
+    check("...and is put away with its button", put.said === null && put.buttons.includes("What it printed"), put);
+    await js(`${itsCard}.querySelector('button').click(); null`);
     const whoFile = path.join(saveIn, "Who runs it", member, "who.txt");
     const savedWho = await until(() => fs.existsSync(whoFile), 30000);
     check("...its results saved on this computer, in a folder for each member", !!savedWho && fs.readFileSync(whoFile, "utf8") === member, fs.existsSync(saveIn) && fs.readdirSync(saveIn));

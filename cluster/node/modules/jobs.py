@@ -151,7 +151,8 @@ _lock = threading.RLock()  # (the job list, on the Pi that keeps it)
 _book = {"jobs": None}  # the job list, loaded once
 _seen = {}  # Pi -> when it last asked for work (that it's taking jobs now)
 _run = {"item": None, "proc": None, "paused": False, "pausedAt": 0, "why": "", "stop": False, "progress": 0.0,
-        "beat": 0, "home": None, "thread": None, "gave": None, "turn": None}
+        "beat": 0, "home": None, "thread": None, "gave": None, "turn": None, "printed": None}
+SAID_PART, SAID_JOB = 8000, 200000  # (what a command printed, kept with the job list: characters a part, and a whole job)
 _state = {"why": "", "last": ""}
 _tools = {"ready": None, "making": False, "error": None}
 
@@ -566,7 +567,7 @@ def act_again(node, args):
             if it["state"] in ("stopped", "failed"):
                 if it["state"] == "failed":  # (one more round, first)
                     put_first(job, it)
-                it.update(state="waiting", tries=0, error=None, worker=None, lease=None)
+                it.update(state="waiting", tries=0, error=None, worker=None, lease=None, summary=None)
                 n += 1
         job["state"] = "waiting"
         job.pop("finished", None)
@@ -758,6 +759,18 @@ def act_progress(node, args):
     return {"ok": True, "stop": stop}
 
 
+def kept_summary(job, summary):
+    """A part's summary as the job list keeps it: what it printed, shorter in a job of many parts."""
+    if not isinstance(summary, dict) or not isinstance(summary.get("said"), str):
+        return summary
+    p = printed(summary["said"].split("\n"), max(200, min(SAID_PART, SAID_JOB // max(1, len(job["items"])))))
+    try:
+        p["saidBefore"] += max(0, int(summary.get("saidBefore") or 0))
+    except (TypeError, ValueError):
+        pass
+    return dict(summary, **p)
+
+
 def act_finish(node, args):
     placing = None
     with _lock:
@@ -767,7 +780,7 @@ def act_finish(node, args):
         if args.get("giveBack"):
             it.update(state="waiting", worker=None, lease=None, progress=0)
         elif args.get("ok"):
-            it.update(state="done", lease=None, progress=1, finished=time.time(), summary=args.get("summary"))
+            it.update(state="done", lease=None, progress=1, finished=time.time(), summary=kept_summary(job, args.get("summary")))
             if job["kind"] == "playable" and it.get("place"):
                 placing = (job["id"], it)
         elif args.get("again") and job["state"] != "stopped" and it.get("tries", 0) + 1 < MAX_TRIES:
@@ -775,7 +788,8 @@ def act_finish(node, args):
             it.update(state="waiting", worker=None, lease=None, progress=0, tries=it.get("tries", 0) + 1, error=None)
             put_first(job, it)
         elif not come_back(job, it, args.get("error") or "it failed"):
-            it.update(state="stopped" if job["state"] == "stopped" else "failed", lease=None, finished=time.time(), error=str(args.get("error") or "it failed")[:500])
+            it.update(state="stopped" if job["state"] == "stopped" else "failed", lease=None, finished=time.time(), error=str(args.get("error") or "it failed")[:500],
+                      summary=kept_summary(job, args.get("summary")))
         settle(job)
         if job["kind"] == "animals":
             summarize_animals(node, job)
@@ -1386,6 +1400,23 @@ def send_results(node, item, home, out_dir):
                         break
 
 
+def printed(lines, most=SAID_PART):
+    """What a part printed, to show on its job's card: its last lines, `most` characters of them, and how many lines
+    came before those (its log.txt, in the job's results, has them)."""
+    lines = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", l) for l in lines]  # (without a terminal's colours)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    kept, size = [], 0
+    for l in reversed(lines):
+        size += len(l) + 1
+        if size > most:
+            if not kept:  # (one very long line: its end)
+                kept.append("…" + l[-most:])
+            break
+        kept.append(l)
+    return {"said": "\n".join(reversed(kept)), "saidBefore": len(lines) - len(kept)}
+
+
 def run_logged(p, on_line):
     tail = []
     for line in p.stdout:
@@ -1478,6 +1509,7 @@ def do_command(node, item, src, out_dir, work):
     code, tail = run_logged(proc, log.append)
     with open(os.path.join(out_dir, "log.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(log[-2000:]) + "\n")
+    _run["printed"] = printed(log)
     if code != 0:
         raise RuntimeError(stopped_or("the command ended with %s: %s" % (code, " / ".join(tail[-3:]))))
     return {"outputs": sum(len(n) for _, _, n in os.walk(out_dir)) - 1}
@@ -1639,6 +1671,7 @@ def do_run(node, item, src, out_dir, work, home):
         tail = log[-3:]
     with open(os.path.join(out_dir, "log.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(log[-5000:]) + "\n")
+    _run["printed"] = printed(log)
     if answer is not None:
         if not answer.get("ok"):
             raise RuntimeError(stopped_or("as root: %s" % answer.get("error")))
@@ -2197,7 +2230,7 @@ def work(node, item, home):
     ok, error, summary, again = False, None, None, False
     try:
         _state["last"] = "%s: %s" % (item["title"], item["name"])
-        _run.update(folder=w, byFile=False)
+        _run.update(folder=w, byFile=False, printed=None)
         has_file = bool((item.get("source") or {}).get("path"))
         src = fetch(node, item, home, os.path.join(w, "input" + os.path.splitext(item["name"])[1])) if has_file else None
         if item["kind"] == "run":  # (each part's own folder in the results: a member's name, or its number)
@@ -2226,6 +2259,8 @@ def work(node, item, home):
     finally:
         shutil.rmtree(w, ignore_errors=True)
     give_back = _run["stop"] == "give back"
+    if _run["printed"]:  # (a command's: also where it failed)
+        summary = dict(summary or {}, **_run["printed"])
     try:
         for _ in range(5):
             code, _a = ask_home(node, home, "finish", {"lease": item["lease"], "ok": ok, "error": error, "summary": summary, "giveBack": give_back,

@@ -110,6 +110,7 @@
   .bar > div { height: 100%; background: var(--accent); }
   .items { font-size: 12px; margin-top: 8px; line-height: 1.6; opacity: 0.85; }
   .items .bad { color: var(--danger-text); }
+  .items pre { margin: 4px 0 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); font: 12px/1.5 ui-monospace, Consolas, "Roboto Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
   /* (Transmission: how many at once, and each torrent's traffic) */
   .tr-limits { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
   .tr-limits label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0; font-size: 13px; }
@@ -214,17 +215,17 @@
         <label>Model: <span id="modelName"></span> <button id="pickModel">Use a model file…</button> <button id="appModel" hidden>Use the app's</button></label>
       </div>
       <div id="commandOpts" class="field" hidden>
-        <input id="command" type="text" style="width:100%" placeholder="ffmpeg -i {in} -vf scale=640:-1 {out}/{name}.mp4" />
+        <input id="command" type="text" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" style="width:100%" placeholder="ffmpeg -i {in} -vf scale=640:-1 {out}/{name}.mp4" />
         <div class="hint">{in}: the file · {out}: the folder for what it makes (what's in it comes back) · {name}: the file's name without its ending · {file}: with it. It runs on whichever device takes the file, as your account.</div>
       </div>
       <div id="runOpts" class="field" hidden>
-        <input id="runCommand" type="text" style="width:100%" placeholder="echo hello from {member} &gt; {out}/hello.txt" />
+        <input id="runCommand" type="text" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" style="width:100%" placeholder="echo hello from {member} &gt; {out}/hello.txt" />
         <div class="buttons"><button id="runScript">Or a script file…</button> <span id="runScriptName" class="hint"></span> <button id="runNoScript" hidden>Use the command instead</button></div>
         <b>On</b>
         <label><input type="radio" name="runHow" value="each" checked /> Once on each of: <span id="runMembers"></span></label>
         <label><input type="radio" name="runHow" value="files" /> Each file (chosen below), on whichever member is free</label>
         <label><input type="radio" name="runHow" value="lines" /> Each line of this, on whichever member is free</label>
-        <textarea id="runLines" rows="4" style="width:100%" placeholder="One line each: a word, a name, an address…"></textarea>
+        <textarea id="runLines" rows="4" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" style="width:100%" placeholder="One line each: a word, a name, an address…"></textarea>
         <label><input type="radio" name="runHow" value="count" /> The numbers 1 to <input id="runCount" type="number" min="1" max="10000" value="10" />, on whichever member is free</label>
         <label><input id="runRoot" type="checkbox" /> As root, with the cluster password <input id="runPassword" type="password" autocomplete="off" placeholder="cluster password" /></label>
         <div class="buttons"><button id="clusterPassword">Cluster password…</button> <span id="passwordState" class="hint"></span></div>

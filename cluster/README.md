@@ -249,7 +249,8 @@ for that Pi.
       running it, besides `{in}`, `{out}`, `{name}` and `{file}`. A script gets the file, line or
       number as `$1`, and all of them as `IN`, `OUT`, `NAME`, `INPUT`, `INDEX`, `COUNT` and
       `MEMBER`; it runs by its `#!` line, else by its ending (bash, python3, node, perl), only on
-      members that have that language. The Pis and a Windows PC (in its Cluster-Linux) run them as
+      members that have that language. What it prints shows on the job's card (**What it printed**;
+      its end, where it's long: its `log.txt`, in the results, has more). The Pis and a Windows PC (in its Cluster-Linux) run them as
       their own user. **As root** only with the **cluster password**: set once from the Jobs tab
       (**Cluster password…**) on every member, each of which keeps only a salted check of it (its
       root helper's `cluster-password`, readable by root alone) and runs root jobs through its root
