@@ -8,7 +8,9 @@
  *   - MediaPipe's parts ask for 16 MB that may grow to 2 GB. The hand tracker's got 772 MB and uses 48, and with Sentry's two
  *     models and the plant namer's on as well the page ran out of addresses, and the app went down with it.
  *   - Tesseract (readable text) asks for as much, and uses 34 to 176 MB.
- * There each gets what it takes, with some to spare. On any other page nothing changes.
+ * There each gets what it takes, with some to spare. On any other page nothing changes, but where the browser refuses ONNX
+ * Runtime its 4 GB: Safari's engine sets that much aside for a few memories at a time only, and with the hand tracker's and
+ * the face and body finder's open an iPhone had none left for Sign Reader's ("Out of memory", 2026-12-25).
  *
  * Loaded before them: by the pages with MediaPipe's hand tracker, by body-finder-worker.js and sound-classifier-worker.js,
  * by ONNX Runtime's workers (hands-cpu-worker.js, object-finder-worker.js, plant-namer-worker.js, second-look-worker.js,
@@ -34,8 +36,13 @@
     const Memory = wasm.Memory;
     wasm.Memory = function (wanted) {
       const grows = wanted.shared && wanted.maximum > wanted.initial;
-      const memory = grows && small ? null : new Memory(wanted);
-      if (!grows) return memory;
+      if (!grows) return new Memory(wanted);
+      let memory = null;
+      try {
+        if (!small) memory = new Memory(wanted);
+      } catch {
+        // (refused: what its models take, below)
+      }
       if (memory) {
         try {
           memory.grow(1);

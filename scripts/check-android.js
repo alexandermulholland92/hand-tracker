@@ -1232,15 +1232,17 @@ async function checkNeckbandCamera() {
 
 // The models on a 32-bit page (wasm-memory.js; found on VITURE's Pro Neckband, 2026-12-24). First ONNX Runtime itself, in a
 // worker whose WebAssembly.Memory is as one has it there: 4 GB can't be set aside, so what may grow to that much can't grow
-// at all, and no single piece is bigger than `room` MB. The model: MediaPipe's of a hand (28 MB).
+// at all, and no single piece is bigger than `room` MB. The model: MediaPipe's of a hand (28 MB). Or it's an iPhone's
+// (refuses): what may grow past the room is refused outright (Sign Reader's networks there, 2026-12-25).
 async function check32BitMemory(js) {
   // (as a 32-bit page's: such a page can't have a text of 2^28 characters, this one can't have one of 2^29)
   const file = fs.readFileSync(path.join(ROOT, "wasm-memory.js"), "utf8"), there = file.replace("i < 28", "i < 29");
   const reader = Number((fs.readFileSync(path.join(ROOT, "readable-text-worker.js"), "utf8").match(/self\.WASM_MB = (\d+);/) || [])[1]);
-  const run = (helped, room) => js(`new Promise((resolve) => {
+  const run = (helped, room, refuses = false) => js(`new Promise((resolve) => {
     const at = (f) => new URL(f, location.href).href, dist = at("vendor/onnxruntime-web/dist/");
     const code = "const Real = WebAssembly.Memory;" +
       "WebAssembly.Memory = function (d) { if (d.initial > ${room} * 16) throw new RangeError('WebAssembly.Memory(): could not allocate memory');" +
+      "  if (${refuses} && d.maximum > ${room} * 16) throw new RangeError('Out of memory');" +
       "  return new Real(d.maximum > ${room} * 16 ? { ...d, maximum: d.initial } : d); };" +
       "self.ORT_MB = 96; importScripts(" + (${helped} ? JSON.stringify(at("wasm-memory.js")) + ", " : "") + JSON.stringify(dist + "ort.wasm.min.js") + ", " + JSON.stringify(at("tflite-onnx.js")) + ");" +
       "ort.env.wasm.numThreads = 1; ort.env.wasm.wasmPaths = " + JSON.stringify(dist) + ";" +
@@ -1253,9 +1255,11 @@ async function check32BitMemory(js) {
     worker.onerror = (e) => done("error: " + e.message);
     setTimeout(() => done("no answer"), 30000);
   })`);
-  const [before, plenty, little, none] = await Promise.all([run(false, 200), run(true, 200), run(true, 70), run(true, 20)]);
+  const [before, plenty, little, none, refused, iphone] = await Promise.all([run(false, 200), run(true, 200), run(true, 70), run(true, 20), run(false, 200, true), run(true, 200, true)]);
   check("The models run on the processor get their memory on a 32-bit page too (many a phone's WebView, VITURE's neckband): all they ask for, or as near to it as there's room for; where there's none it's said",
     /bad_alloc/.test(before) && /^loaded, \d/.test(plenty) && little === plenty && /bad_alloc/.test(none), JSON.stringify({ before, plenty, little, none }));
+  check("...and on an iPhone's, whose browser refuses memory that may grow to 4 GB once the trackers have theirs",
+    /Out of memory/.test(refused) && iphone === plenty, JSON.stringify({ refused, iphone }));
   // Where such a page has room for more, no more is taken than that: ONNX Runtime's memory, and that of MediaPipe's own hand
   // tracker (128 MB at most, it asks for 2 GB), which finds a drawn hand in it. On this page nothing's changed.
   const kept = await js(`(async () => {
