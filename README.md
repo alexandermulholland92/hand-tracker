@@ -2,9 +2,11 @@
 
 Real-time tracking of **both hands** from a webcam (MediaPipe Hands, 21 landmarks per hand), with a live 3D view, gesture and finger-curl readouts, **motion capture export in 8 formats**, **video recording**, and a **video converter** that opens nearly any video format and exports **36 formats**. Runs as a Windows or Linux desktop app, an Android app, or in a browser.
 
+<a href="https://play.google.com/store/apps/details?id=com.handtracker.app"><img src="google-play-badge.png" alt="Get it on Google Play" height="60"></a>
+
 ## Run it
 
-**On the web:** open **https://hand-tracker.com** in Chrome, Edge or Safari, on a computer or a phone. Nothing to install, and tracking runs entirely on your device; no video leaves it. Its **Download** menu (top right) has each app for each device, from the [Latest build](https://github.com/alexandermulholland92/hand-tracker/releases/tag/latest-build) release, and shows how to install the one picked as it downloads.
+**On the web:** open **https://hand-tracker.com** in Chrome, Edge or Safari, on a computer or a phone. Nothing to install, and tracking runs entirely on your device; no video leaves it. Its **Download** menu (top right) has each app for each device, from the [Latest build](https://github.com/alexandermulholland92/hand-tracker/releases/tag/latest-build) release, and shows how to install the one picked as it downloads. The first link at its top, [**Overview**](https://hand-tracker.com/overview), is a page on everything Hand Tracker does and what hasn't been tested yet.
 
 **Windows app:** double-click `dist/HandTracker-1.1.0-portable.exe`. Nothing to install; it works offline.
 
@@ -18,7 +20,7 @@ Real-time tracking of **both hands** from a webcam (MediaPipe Hands, 21 landmark
 
 **Download the latest build:** every change to `main` rebuilds the apps on GitHub and puts them on the [Latest build](https://github.com/alexandermulholland92/hand-tracker/releases/tag/latest-build) release (`.github/workflows/build-apps.yml`). When GitHub has no Mac free to build them, the Mac and iPhone files stay the ones that were there, and the release says which build they're from. Each APK built there installs over the last one, but it's signed with a different key from one built on your PC, so Android only installs it over a PC-built copy after that copy is uninstalled (and the other way round). The same happens whenever GitHub drops the saved key (after a week with no builds, or sooner when its cache fills up). To fix the key for good, save a `debug.keystore` as the repository secret `ANDROID_DEBUG_KEYSTORE` (base64; *Settings → Secrets and variables → Actions → New repository secret*): every build is then signed with it, and saving your PC's own (`%USERPROFILE%\.android\debug.keystore`; in Git Bash, `base64 -w0 ~/.android/debug.keystore | clip` copies it) makes GitHub's and your PC's APKs install over each other. The build's log shows which key it signed with (*Signing key in use*).
 
-**Android app:** install `dist/HandTracker-1.1.0.apk` on your phone, or `HandTracker32-<version>.apk` on a phone or tablet that runs only 32-bit apps (see [Android app](#android-app) below).
+**Android app:** [get Hand Tracker on Google Play](https://play.google.com/store/apps/details?id=com.handtracker.app) (a paid app there, kept up to date by Google Play). Or install it yourself, free: `dist/HandTracker-1.1.0.apk` on your phone, or `HandTracker32-<version>.apk` on a phone or tablet that runs only 32-bit apps (see [Android app](#android-app) below).
 
 **Hand Mouse**, **Remote Recording**, **Recording Converter**, **3D Models**, **Plant & Fungus Namer**, **Sign Reader**, **Cluster** and **Cluster Call** are apps of their own, for every one of these (Windows, Mac, Linux and Raspberry Pi, Android, iPhone and iPad), from the same release: the hand mouse alone (`HandMouse-*`, `hand-mouse_*.deb`; see [Hand Mouse](#hand-mouse)), remote recording alone, controlling camera rigs or being one (`RemoteRecording-*`, `remote-recording_*.deb`; see [Remote Recording](#remote-recording-app)), the Recording Converter alone (`RecordingConverter-*`, `recording-converter_*.deb`; see [Recording Converter](#recording-converter-app)), 3D models built from pictures (`3DModels-*`, `3d-models_*.deb`; see [3D Models](#3d-models)), the plant and fungus namer alone (`PlantFungusNamer-*`, `plant-fungus-namer_*.deb`; see [Plant & Fungus Namer](#plant--fungus-namer-beta)), sign language written down as it's signed (`SignReader-*`, `sign-reader_*.deb`; see [Sign Reader](#sign-reader-beta)), your computers, Pis and phones in one place (`Cluster-*`, `hand-tracker-cluster_*.deb`, and `Cluster32-*.apk` for phones and tablets that run only 32-bit apps; see [Cluster](#cluster)) and video calls between your own devices (`ClusterCall-*`, `cluster-call_*.deb`; see [Cluster Call](#cluster-call)). Each installs next to Hand Tracker. Hand Tracker's own page has **3D Models ↗**, **Plant & Fungus Namer ↗**, **Sign Reader ↗**, **Cluster Call ↗** and **Cluster ↗** at its top, beside the Recording Converter and Remote Recording, on the website and in the apps.
 
@@ -631,7 +633,7 @@ These write `dist/HandTracker-<version>-mac-arm64.dmg` (Apple silicon) and `dist
 
 ## Web version
 
-The hosted web version at **https://hand-tracker.pages.dev** is the same bundle the Android app uses (`www/`, built by `scripts/build-web.js`), served over HTTPS so browsers allow the camera.
+The hosted web version at **https://hand-tracker.pages.dev** is the same bundle the Android app uses (`www/`, built by `scripts/build-web.js`), served over HTTPS so browsers allow the camera. Two things are only on the website, added by `build-web.js --website`: Google Play's badge and the overview (`overview.html`), the first of the links at its top.
 
 The website's source is the GitHub repository **[alexandermulholland92/hand-tracker](https://github.com/alexandermulholland92/hand-tracker)**. Every push to `main` builds the site and publishes it (`.github/workflows/deploy-website.yml`). That needs one repository secret, `CLOUDFLARE_API_TOKEN`: a Cloudflare API token with the **Cloudflare Pages: Edit** permission (Cloudflare dashboard → My Profile → API Tokens → Create Token), added under the repository's Settings → Secrets and variables → Actions. Without it, the workflow builds the site but doesn't publish it.
 
@@ -643,7 +645,7 @@ To publish from this PC instead:
 npm run deploy:web
 ```
 
-This builds `www/` and uploads it to Cloudflare Pages (project `hand-tracker`) with Cloudflare's `wrangler` tool, updating both https://hand-tracker.pages.dev and the older https://main.hand-tracker.pages.dev address. Each upload also gets its own permanent address (`https://<id>.hand-tracker.pages.dev`), so an earlier version stays reachable. Sign in once first. This asks only for the permission Pages needs, not wrangler's default full access:
+This builds `www/` as the website's (it downloads the website's own copies of the models the first time) and uploads it to Cloudflare Pages (project `hand-tracker`) with Cloudflare's `wrangler` tool, updating both https://hand-tracker.pages.dev and the older https://main.hand-tracker.pages.dev address. Each upload also gets its own permanent address (`https://<id>.hand-tracker.pages.dev`), so an earlier version stays reachable. Sign in once first. This asks only for the permission Pages needs, not wrangler's default full access:
 
 ```bash
 npx wrangler@4 login --scopes account:read user:read pages:write offline_access
@@ -670,7 +672,9 @@ What the iPhone app doesn't have (each needs the Android app's own native parts,
 
 **Its size:** `HandTracker-<version>.apk` is about 43 MB, with only 64-bit phones' native libraries (COLMAP and OpenMVS, for building 3D models on the phone); `HandTracker32-<version>.apk` (about 42 MB) is Hand Tracker for phones and tablets that run only 32-bit apps, offered there by the app's updates and in the Download menu. A few parts are downloaded the first time each is wanted, from the `app-parts-1` and `app-parts-2` pre-releases, their checksums checked (`app-parts.js`, `AppParts.java`): the video converter (ffmpeg.wasm), readable text's reader (Tesseract and its English), far-away hands' body model (MediaPipe Pose) and Sign Reader's face and body finder (MediaPipe's vision tasks); one that couldn't be downloaded (the phone offline) is tried again a minute later. 3D Models' splat trainer (Brush) is downloaded the same way, from the `photogrammetry-tools-android-1` pre-release. `node scripts/make-app-parts.js` makes the parts' zips, listed in `scripts/app-parts.json`; a part whose files here differ from its zip's stays in the APK.
 
-**Install it:**
+**From Google Play:** [Hand Tracker](https://play.google.com/store/apps/details?id=com.handtracker.app) is a paid app there, and Google Play keeps it up to date. Its copy can be older than the Latest build, and it has no Gaussian splats. It's signed with another key than the APK, so uninstall one of them before you install the other (its settings go with it).
+
+**Install the APK yourself** (free):
 
 1. Copy the APK to your phone (USB, Google Drive, email…).
 2. Open it from the phone's Files app.
@@ -755,7 +759,8 @@ The first runs the Cluster app against Cluster's real service with a Pi simulate
 | `pc-control.js` | Hand mouse, gesture actions and the Control your PC card |
 | `hid-core.js`, `electron/bt-hid.js`, `electron/bt-hid-win.cs`, `electron/bt-hid-linux.py`, `BtHidPlugin.java` | An iPhone or iPad worked as a Bluetooth mouse and keyboard: the reports, and the Windows, Linux and Android Bluetooth helpers |
 | `web-pc.js`, `electron/web-link.js` | The website's hand mouse: this page's pointer, or this computer's through the app |
-| `download-menu.js` | The website's Download menu: each app for each device, and how to install it |
+| `download-menu.js` | The website's Download menu: each app for each device, and how to install it; and what else only the website shows |
+| `overview.html`, `overview.js`, `google-play-badge.png` | Only on the website: the overview page, and Google's badge for Google Play |
 | `gestures.js` | Names each hand's gesture from its landmarks (shared by the main window and phone control) |
 | `phone-link-protocol.js`, `phone-link-ui.js`, `qr-code.js` | A phone controlling a PC over Wi-Fi: the signed messages, the pairing (with the QR code) on both sides |
 | `phone-control.html`, `phone-control.js` | Android: the small window that tracks your hand while controlling the phone itself |

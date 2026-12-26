@@ -32,7 +32,7 @@
     "check:cluster-call": "node scripts/run-checks.js scripts/check-cluster-call.js",
     "check:cluster-call-tab": "node scripts/run-checks.js scripts/check-cluster-call-tab.js",
     "check:glasses": "node scripts/run-checks.js scripts/check-glasses.js",
-    "deploy:web": "node scripts/build-web.js && npx --yes wrangler@4 pages deploy www --project-name hand-tracker --commit-dirty=true --branch \"hand tracker\" && npx --yes wrangler@4 pages deploy www --project-name hand-tracker --commit-dirty=true --branch main"
+    "deploy:web": "node scripts/build-web.js --website node_modules/.cache/website-models && npx --yes wrangler@4 pages deploy www --project-name hand-tracker --commit-dirty=true --branch \"hand tracker\" && npx --yes wrangler@4 pages deploy www --project-name hand-tracker --commit-dirty=true --branch main"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.135.0",
@@ -106,6 +106,7 @@
       "apple-touch-icon.png",
       "build/icon.png",
       "*.js",
+      "!overview.js",
       "*.css",
       "!scripts/**",
       "!node_modules/three/src/**",

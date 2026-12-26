@@ -187,6 +187,7 @@ const STEPS = [
   ["web-link", [], () => checkWebLink()],
   ["web-mouse", [], ({ js }) => checkWebMouse(js)],
   ["website-downloads", [], ({ js }) => checkWebsiteDownloads(js)],
+  ["website-only", [], ({ js }) => checkWebsiteOnly(js)],
   ["iphone-mouse", [], ({ js }) => checkIphoneMouse(js)],
   ["mac-app", [], () => checkMacApp()],
   ["linux-input", [], () => checkLinuxInput()],
@@ -3026,6 +3027,113 @@ async function checkWebsiteDownloads(js) {
       shown(s.chrome, "Hand Tracker Chrome extension", "HandTracker-1.2.3-chrome-extension.zip", ["Load unpacked", "Developer mode"]) &&
       shown(s.cluster32, "Cluster for Android (32-bit)", "Cluster32-1.2.3.apk", ["Cluster32-1.2.3.apk", "install unknown apps"]),
     JSON.stringify(out));
+}
+
+// What only the website shows (the user, 2026-12-26: "Add a "Get it on Google Play" button that's easy to see on phones and
+// computers", "Show it only in a web browser, not inside the Android, desktop or iPhone apps" and "Add the hand tracker
+// overview as another page but the first one"), on the website as it's built:
+//  - Google's badge, its file as it came from Google, linked to the listing: near the top at every size and in every look, at
+//    least 28 px high and with a quarter of its height clear around it (Google's rules for it);
+//  - the overview, the first link of the pages: its sections, each app's files as the Download menu has them, its printing.
+// This app shows neither, and the computer apps don't pack them (the phones' apps: check-android.js).
+async function checkWebsiteOnly(js) {
+  const LISTING = "https://play.google.com/store/apps/details?id=com.handtracker.app";
+  const BADGE = "f72611e2df8e8820"; // (the start of the sha256 of Google's en_badge_web_generic.png)
+  const out = {}, errors = [];
+  let win = null, site = null, models = null;
+  try {
+    out.app = await js(`(() => { const b = document.getElementById("playBadge"); return { hidden: b.hidden, empty: !b.children.length, overview: document.getElementById("overviewLink").hidden }; })()`);
+    const files = require("../package.json").build.files;
+    out.packed = ["google-play-badge.png", "overview.html"].filter((f) => files.includes(f)).concat(files.indexOf("!overview.js") > files.indexOf("*.js") ? [] : ["overview.js"]);
+    models = await serveModels();
+    site = await serveSite(models.cache);
+    out.badge = require("crypto").createHash("sha256").update(fs.readFileSync(path.join(builtSite, "google-play-badge.png"))).digest("hex").slice(0, 16);
+    out.versioned = /src="overview\.js\?v=[0-9a-f]{10}"/.test(fs.readFileSync(path.join(builtSite, "overview.html"), "utf8"));
+    win = new BrowserWindow({ show: false, width: 1280, height: 800, useContentSize: true, webPreferences: { partition: "check-website-only", backgroundThrottling: false } });
+    win.webContents.on("console-message", (...args) => {
+      const d = args[0] && typeof args[0].message === "string" ? args[0] : { level: args[1], message: args[2] };
+      if (d.level === "error" || d.level === 3) errors.push(d.message);
+    });
+    const page = (code, what) => withLimit(win.webContents.executeJavaScript(`(async () => { const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), $ = (id) => document.getElementById(id); ${code} })()`, true), what);
+    await win.loadURL(site.url);
+    out.sizes = [];
+    for (const [w, h] of [[1280, 800], [914, 500], [390, 780], [320, 640]]) {
+      win.setContentSize(w, h);
+      out.sizes.push(await page(`
+        for (let i = 0; i < 100 && ($("playBadge").hidden || !$("playBadge").querySelector("img").naturalWidth || Math.abs(innerWidth - ${w}) > 3); i++) await sleep(50);
+        const link = $("playBadge"), img = link.querySelector("img"), looks = {};
+        for (const look of ["glass", "dark", "light", "bright"]) {
+          Appearance.set(look);
+          await sleep(30);
+          // (where Google's picture, 646 by 250, has the badge itself: 41 in from each side)
+          const p = img.getBoundingClientRect(), x = p.width * 41 / 646, y = p.height * 41 / 250;
+          const b = { l: p.left + x, r: p.right - x, t: p.top + y, b: p.bottom - y }, high = b.b - b.t;
+          const beside = [...document.querySelectorAll("header > *:not(#playBadge):not(.spacer), #layout")].filter((e) => e.getClientRects().length && e.getBoundingClientRect().width);
+          const clear = Math.min(b.l, b.t, innerWidth - b.r, ...beside.map((e) => { const r = e.getBoundingClientRect(); return Math.max(b.l - r.right, r.left - b.r, b.t - r.bottom, r.top - b.b); }));
+          const s = getComputedStyle(img);
+          looks[look] = [Math.round(high), +(clear / high).toFixed(3), Math.round(b.t), link.contains(document.elementFromPoint((b.l + b.r) / 2, (b.t + b.b) / 2)) && s.opacity === "1" && s.filter === "none" && Math.abs(p.width / p.height - 646 / 250) < 0.01];
+        }
+        const pages = [...document.querySelectorAll("header a.header-link")].filter((a) => a.getClientRects().length);
+        return { w: innerWidth, looks, link: [link.href, link.target, link.rel, img.alt, img.naturalWidth, img.naturalHeight], first: pages[0].id + "|" + pages[0].textContent + "|" + pages[0].getAttribute("href"), second: pages[1].getAttribute("href"), fits: document.documentElement.scrollWidth <= innerWidth };`, "the website's badge"));
+    }
+    const menu = await page(`return [...document.querySelectorAll("#downloadList .dl-files a")].map((a) => a.href).sort();`, "the Download menu's files");
+    // The overview, opened from there.
+    errors.length = 0;
+    win.setContentSize(390, 780);
+    await win.loadURL(site.url + "overview.html");
+    out.overview = await page(`
+      const parts = [...document.querySelectorAll(".part")], open = () => parts.filter((p) => p.open).length, look = () => document.documentElement.dataset.look;
+      const r = { title: document.title, parts: parts.length, atFirst: open(), build: $("builtWhen").textContent };
+      $("openAll").click();
+      await sleep(100);
+      r.all = open();
+      r.fits = document.documentElement.scrollWidth <= innerWidth;
+      $("closeAll").click();
+      parts[2].open = true;
+      Appearance.set("dark");
+      dispatchEvent(new Event("beforeprint"));
+      r.printing = [open(), look()];
+      dispatchEvent(new Event("afterprint"));
+      r.printed = [open(), parts[2].open, look()];
+      const badge = document.querySelector("a.play-badge"), img = badge.querySelector("img");
+      for (let i = 0; i < 100 && !img.naturalWidth; i++) await sleep(50);
+      r.badge = [badge.href, img.alt, img.naturalWidth, Math.round(img.getBoundingClientRect().height * 168 / 250)];
+      r.open = document.querySelector("a.open-it").href === location.origin + "/";
+      parts[0].open = true; // (the apps' buttons are in it)
+      const picked = (b) => {
+        b.click();
+        const list = [...$("filesList").querySelectorAll("a")].map((a) => a.href), shown = !$("files").hidden && document.activeElement === $("filesClose");
+        dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+        return { list, right: shown && $("files").hidden && document.activeElement === b };
+      };
+      const by = (name) => [...document.querySelectorAll("[data-" + name + "]")].map((b) => ({ is: b.dataset[name], ...picked(b) }));
+      return { ...r, apps: by("app"), systems: by("os") };`, "the overview");
+    const files2 = (list) => list.flatMap((x) => x.list).filter((href) => href !== LISTING).sort().join();
+    const play = (list) => list.filter((x) => x.list[0] === LISTING).map((x) => x.is).join();
+    const o = out.overview;
+    out.files = { menu: menu.length, apps: files2(o.apps) === menu.join(), systems: files2(o.systems) === menu.join(), play: [play(o.apps), play(o.systems)], right: [...o.apps, ...o.systems].every((x) => x.right) };
+    delete o.apps;
+    delete o.systems;
+    out.errors = errors.slice(0, 3);
+  } catch (err) {
+    out.error = String((err && err.stack) || err);
+  } finally {
+    if (win && !win.isDestroyed()) win.destroy();
+    if (site) site.close();
+    if (models) models.close();
+  }
+  const o = out.overview || {}, f = out.files || {};
+  check("The website has Google Play's badge, as Google made it and linked to the listing: near the top on computers and phones, in every look, big enough and with the space around it Google asks for; not in this app",
+    !out.error && out.app.hidden && out.app.empty && out.badge === BADGE && out.sizes.length === 4 &&
+      out.sizes.every((s, i) => Math.abs(s.w - [1280, 914, 390, 320][i]) <= 3 && s.link.join() === [LISTING, "_blank", "noopener", "Get it on Google Play", 646, 250].join() && s.fits &&
+        Object.values(s.looks).every(([high, clear, top, plain]) => high >= (i < 2 ? 32 : 44) && clear >= 0.25 && top < 100 && plain)),
+    JSON.stringify({ error: out.error, app: out.app, badge: out.badge, sizes: out.sizes }));
+  check("...and the overview, its first page: every section, each app's files as the Download menu has them, Google Play first for Android, all of it opened in the light look to print; not in the computer apps",
+    !out.error && out.app.overview && !out.packed.length && out.versioned && out.sizes.every((s) => s.first === "overviewLink|Overview ↗|overview.html" && s.second === "viewer.html") &&
+      o.title === "Hand Tracker: overview" && o.parts === 17 && o.atFirst === 0 && o.all === 17 && o.fits && o.printing.join() === "17,light" && o.printed.join() === "1,true,dark" &&
+      new RegExp(`^ \\(version ${require("../package.json").version.replace(/[.]/g, "[.]")}, built [A-Z][a-z]+ \\d+, 20\\d\\d\\)$`).test(o.build) && o.badge.slice(0, 3).join() === [LISTING, "Get it on Google Play", 646].join() && o.badge[3] >= 28 && o.open &&
+      f.menu > 60 && f.apps && f.systems && f.play.join("|") === "Hand Tracker|android" && f.right && !out.errors.length,
+    JSON.stringify({ error: out.error, packed: out.packed, versioned: out.versioned, overview: o, files: f, errors: out.errors }));
 }
 
 // The website's own hand mouse pointer (web-pc.js) on this page: it clicks a button, types into a

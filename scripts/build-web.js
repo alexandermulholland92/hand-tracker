@@ -11,7 +11,8 @@
  *   node scripts/build-web.js --website <dir>           # the website's: with its own copies of the models a
  *                                                       # page can't download from GitHub (the plant namer's,
  *                                                       # Sign Reader's),
- *                                                       # kept in <dir> (fetched from their release once)
+ *                                                       # kept in <dir> (fetched from their release once),
+ *                                                       # and what only the website shows (WEBSITE_FILES)
  *   node scripts/build-web.js --hand-mouse --out <dir>   # Hand Mouse (the app with only the hand
  *                                                       # mouse): its page as index.html, and only
  *                                                       # its files
@@ -64,6 +65,10 @@ const APP_FILES = [
   "models.html", "models.js", "model-library.js", "model-import.js", "soft-3d.js", "model-view.js", "model-splat.js", "model-place.js", "model-export.js", "take-3d.js",
   "model-capture.js", "model-build.js", "model-depth.js", "model-scan.js", "model-mat.js", "model-mvs.js", "model-remote.js", "model-cluster.js", "model-ar.js",
 ];
+
+// Only on the website, not in the apps (the user, 2026-12-26: "Show it only in a web browser, not inside the Android,
+// desktop or iPhone apps"): Google Play's badge and the overview page.
+const WEBSITE_FILES = ["google-play-badge.png", "overview.html", "overview.js"];
 
 // Hand Mouse: the hand mouse alone (hand-mouse.html), this phone's control window (Android), and
 // the hand browser's pointer (web-pc.js, iPhone).
@@ -196,7 +201,7 @@ const pages = HAND_MOUSE ? [["hand-mouse.html", "index.html"], ...HAND_MOUSE_FIL
   : CLUSTER ? [["cluster.html", "index.html"], ...CLUSTER_FILES.map((f) => [f, f])]
   : PLANTS ? [["plant-fungus-namer.html", "index.html"], ...PLANTS_FILES.map((f) => [f, f])]
   : SIGNS ? [["sign-reader-app.html", "index.html"], ...SIGNS_FILES.map((f) => [f, f])]
-  : APP_FILES.filter((f) => !(PLAY && PLAY_LEFT_OUT.includes(f))).map((f) => [f, f]);
+  : [...APP_FILES.filter((f) => !(PLAY && PLAY_LEFT_OUT.includes(f))), ...(arg("--website") ? WEBSITE_FILES : [])].map((f) => [f, f]);
 for (const [from, rel] of pages) {
   // Pictures byte for byte: read as text, every byte over 127 became three (U+FFFD), which broke the
   // site's icon, its home-screen icon and its link-preview picture (seen 2026-11-18).
@@ -207,7 +212,7 @@ for (const [from, rel] of pages) {
   // Library paths in the page and scripts: "node_modules/... -> "vendor/...
   let text = read(from).toString("utf8").split('"node_modules/').join('"vendor/');
   if (PLAY && rel === "index.html") for (const f of PLAY_LEFT_OUT) text = text.replace(new RegExp(`<script src="${f.replace(/[.]/g, "[.]")}"></script>\r?\n?`, "g"), "");
-  if (rel === "index.html" || rel === "remote-recording.html") {
+  if (rel === "index.html" || rel === "remote-recording.html" || rel === "overview.html") {
     text = text.replace(
       '<meta charset="UTF-8" />',
       '<meta charset="UTF-8" />\n<meta name="hand-tracker-bundle" content="1" />\n' +

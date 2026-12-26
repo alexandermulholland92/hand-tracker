@@ -244,6 +244,12 @@ function checkRigRulesMatch() {
 // without the hidden dashboard features): its own web files (build-web.js --play) start as the app's do, without Capture
 // Sessions' and Live Rigs' scripts (nor the dashboard core they use), and tapping the version seven times, which shows
 // them in the app you install yourself, shows neither; hand control's notice is there.
+// (What only the website shows: the user, 2026-12-26, "Show it only in a web browser, not inside the Android, desktop or
+// iPhone apps": Google Play's badge and the overview page. In a page of the apps: neither shown, nothing asked for; and
+// neither is in the apps' files.)
+const WEBSITE_ONLY = ["google-play-badge.png", "overview.html", "overview.js"];
+const NOT_THE_WEBSITE = `(() => { const $ = (id) => document.getElementById(id); return $("playBadge").hidden && !$("playBadge").children.length && $("overviewLink").hidden && $("downloadMenu").hidden; })()`;
+const withoutWebsiteFiles = (...folders) => folders.flatMap((dir) => WEBSITE_ONLY.filter((f) => fs.existsSync(path.join(dir, f))));
 async function checkPlayApp() {
   execSync(`node scripts/build-web.js --play --out "${PLAY_WWW}"`, { cwd: ROOT, stdio: "inherit" });
   const win = new BrowserWindow({
@@ -267,10 +273,11 @@ async function checkPlayApp() {
       out.shown = { ops: !document.getElementById("opsBtn").hidden, rigs: !document.getElementById("rigsBtn").hidden };
       out.notice = !!document.getElementById("selfNotice") && !!document.getElementById("selfNoticeAgree");
       out.privacy = (await fetch("privacy-hand-tracker.html")).ok;
+      out.noWebsite = ${NOT_THE_WEBSITE};
       return out;
     })()`, true);
-    check("Hand Tracker for Google Play: its page starts and tracks as the app's does, without Capture Sessions', Live Rigs' and their dashboard's scripts; tapping the version seven times shows neither; hand control's notice and its privacy policy are there",
-      r.fps > 5 && r.android && r.ops === "undefined" && r.rigs === "undefined" && r.core === "undefined" && !r.mobileOps && !r.shown.ops && !r.shown.rigs && r.notice && r.privacy && !missing.length,
+    check("Hand Tracker for Google Play: its page starts and tracks as the app's does, without Capture Sessions', Live Rigs' and their dashboard's scripts; tapping the version seven times shows neither; hand control's notice and its privacy policy are there; Google Play's badge and the overview, the website's, aren't",
+      r.fps > 5 && r.android && r.ops === "undefined" && r.rigs === "undefined" && r.core === "undefined" && !r.mobileOps && !r.shown.ops && !r.shown.rigs && r.notice && r.privacy && r.noWebsite && !withoutWebsiteFiles(PLAY_WWW).length && !missing.length,
       JSON.stringify({ ...r, missing }));
   } finally {
     win.destroy();
@@ -363,6 +370,10 @@ async function run() {
 
   // 1. Android mode
   check("Runs in Android mode (mobile bridge on, desktop bridge off)", await js("!!window.mobile && !window.desktop && mobile.platform === 'android'"));
+  {
+    const shown = await js(NOT_THE_WEBSITE), files = withoutWebsiteFiles(WWW, MOUSE_WWW, PLANTS_WWW, SIGNS_WWW);
+    check("...without what only the website shows: Google Play's badge, the overview and the Download menu", shown && !files.length, JSON.stringify({ shown, files }));
+  }
   let fps = 0;
   for (let i = 0; i < 120 && fps < 15; i++) {
     await sleep(500);
@@ -2150,7 +2161,7 @@ async function checkIphoneApp() {
         platform: mobile.platform, label: $("pcCard").querySelector(".section-label").textContent,
         shown: !$("pcCard").hidden && !$("handBrowser").hidden, android: [$("linkPhone").hidden, $("selfControl").hidden, $("deviceRow").hidden],
         noKeyboard: $("keyboardToggle").hidden, noRemote: !mobile.link && !mobile.phoneControl && !mobile.natnet,
-        rigCard: !!mobile.remote && !$("remoteRec").hidden,
+        rigCard: !!mobile.remote && !$("remoteRec").hidden, noWebsite: ${NOT_THE_WEBSITE},
       };
       await mobile.browser.close();
       $("hbUrl").value = "example.com";
@@ -2191,7 +2202,7 @@ async function checkIphoneApp() {
   const st = out.selfTest || {}, pg = out.page || {};
   check("The iPhone app: only its own plugins, the Android-only parts hidden, remote recording on it there (its self-test: the server, the key needed, its state and a command through the app's own requests; its Bluetooth link with the right password and a wrong one); the hand browser opens a website full screen with the hand-mouse pointer on it and the app as just its camera, and the hand mouse's calls click its link (the next page opens), click into a box and type; the app shows over it and back; Back and Close work; and its self-test (as in the iPhone simulator: full screen, the small window moving off, a drag scrolling, the website and the app ending at the keyboard's top while it's up) passes",
     !out.error && st.ok === true && st.plugins.join() === "BtLink,Filesystem,HandBrowser,RigLink,RigServer,Share" && pg.platform === "ios" && pg.label === "Hand mouse" && pg.shown &&
-      st.rig && st.rig.ok === true && pg.android.every(Boolean) && pg.noKeyboard && pg.noRemote && pg.rigCard && pg.opened && pg.mouseOn && /Example Domain/.test(pg.barTitle) && pg.small && pg.appShown && pg.siteShown && pg.followed && pg.typed === "hello" && pg.back && pg.closed &&
+      st.rig && st.rig.ok === true && pg.android.every(Boolean) && pg.noKeyboard && pg.noRemote && pg.rigCard && pg.noWebsite && pg.opened && pg.mouseOn && /Example Domain/.test(pg.barTitle) && pg.small && pg.appShown && pg.siteShown && pg.followed && pg.typed === "hello" && pg.back && pg.closed &&
       pg.opens.length >= 2 && pg.opens.every(([url, aspect, script]) => /^https:\/\/example\.com\/?$/.test(url) && aspect > 0 && script),
     JSON.stringify(out));
 }

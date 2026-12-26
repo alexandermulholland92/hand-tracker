@@ -1,7 +1,8 @@
 /**
  * download-menu.js — the website's Download menu (index.html's header): each app's files for each
  * device, on the "Latest build" release. Picking one downloads it and shows how to install it on
- * that device. Only on the website (app.js doesn't call it in the apps).
+ * that device. With it, what else only the website has: Google Play's badge and the link to the overview.
+ * Only on the website (app.js doesn't call it in the apps). The overview page takes its lists from here.
  *
  *   DownloadMenu.init(version)   version: this build's ("1.1.0"), which the release's files carry
  *                                (they're built from the same commit as the website); without one
@@ -123,6 +124,10 @@
       : "") +
       `<div class="note"><a class="header-link" href="${RELEASE}/tag/latest-build" target="_blank" rel="noopener">All files on GitHub ↗</a></div>`;
     menu.hidden = false;
+    // Hand Tracker on Google Play: Google's badge, as it comes from Google (its picture asked for only here, as the apps
+    // don't have it); and the overview, the first of the pages.
+    $("playBadge").innerHTML = '<img src="google-play-badge.png" width="646" height="250" alt="Get it on Google Play" />';
+    $("playBadge").hidden = $("overviewLink").hidden = false;
     // Opened under its button's right edge, moved over if that puts it off the screen's left
     // (on a phone the header wraps, so the button isn't at the right).
     menu.addEventListener("toggle", () => {
@@ -154,5 +159,5 @@
     });
   }
 
-  global.DownloadMenu = { init, _steps: steps };
+  global.DownloadMenu = { init, _steps: steps, APPS, DEVICES, EXTENSION, RELEASE };
 })(window);

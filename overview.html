@@ -1,0 +1,1010 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<link rel="icon" type="image/png" href="favicon.png" />
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<!-- The website's overview of all of Hand Tracker (the user, 2026-12-26: "Add the hand tracker overview as another page
+     but the first one"): the first of the page links at the top of hand-tracker.com. Only on the website: build-web.js
+     leaves it out of the apps, where what it says would grow old. overview.js opens its sections and lists each app's
+     files. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://cloudflareinsights.com; object-src 'none'; base-uri 'none'" />
+<title>Hand Tracker: overview</title>
+<meta name="description" content="What Hand Tracker does and where it runs: hand tracking and motion capture from an ordinary camera, touch-free control of a phone or computer, video conversion, camera rigs, 3D models and more, with what hasn't been tested yet." />
+<!-- The look (appearance.js: Appearance in the app's settings): theme.css's colors, set before the page is drawn. -->
+<link rel="stylesheet" href="theme.css" />
+<script src="appearance.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px; font-size: 14px; line-height: 1.6; }
+  [hidden] { display: none !important; }
+  header, main, footer { max-width: 1000px; margin-left: auto; margin-right: auto; }
+  header { display: flex; align-items: center; gap: 8px 12px; margin-bottom: 14px; flex-wrap: wrap; }
+  .app-icon { width: 28px; height: 28px; border-radius: 8px; box-shadow: var(--shadow-s); }
+  h1 { font-size: 21px; font-weight: 650; letter-spacing: -0.01em; margin: 0; color: var(--text-strong); }
+  h2 { font-size: 16px; font-weight: 650; margin: 0; color: var(--text-strong); display: inline; }
+  h3 { font-size: 14.5px; margin: 18px 0 6px; color: var(--text-strong); }
+  p { margin: 9px 0; }
+  ul { padding-left: 21px; margin: 10px 0; }
+  li { margin: 7px 0; }
+  li::marker { color: var(--accent-text); }
+  code { background: var(--surface-3); padding: 2px 5px; border-radius: 4px; font-size: 12px; overflow-wrap: anywhere; }
+
+  /* What it is, and the ways to it */
+  .lead { font-size: 15.5px; max-width: 74ch; margin: 0; }
+  .ways { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; margin: 16px 0 4px; }
+  a.open-it { display: inline-block; padding: 11px 20px; font-size: 15px; font-weight: 600; text-decoration: none; border-radius: var(--radius-pill);
+    background: var(--accent-bg); border: 1px solid var(--accent); color: var(--accent-fg); }
+  a.open-it:hover { background: var(--accent-bg-hover); }
+  /* Google's badge, whose picture has the clear space its rules ask for around it (a quarter of the badge's height): part
+     of that space is the gap to what's beside it */
+  .play-badge { display: block; line-height: 0; margin: -4px -8px; border-radius: var(--radius-m); }
+  .play-badge img { height: 68px; width: auto; }
+  .small { font-size: 12.5px; color: var(--text-dim); }
+  .tags { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 18px; }
+  .tags span { font-size: 12.5px; color: var(--text-dim); }
+  .tags button { font-size: 12.5px; padding: 6px 12px; border-radius: var(--radius-pill); }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .stats div, .part { background: var(--surface); border: 1px solid var(--card-border); border-radius: var(--radius-m); box-shadow: var(--shadow-s); }
+  .stats div { padding: 12px 14px; }
+  .stats b { display: block; font-size: 25px; line-height: 1.25; color: var(--accent-text); }
+  .stats small { font-size: 12.5px; color: var(--text-dim); }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 10px; }
+
+  /* A section, opened by its title */
+  .part { margin: 10px 0; }
+  .part > summary { cursor: pointer; list-style: none; padding: 14px 16px; display: flex; align-items: center; gap: 12px; border-radius: var(--radius-m); }
+  .part > summary::-webkit-details-marker { display: none; }
+  .part > summary::after { content: "+"; margin-left: auto; font-size: 22px; line-height: 1; color: var(--accent-text); }
+  .part[open] > summary::after { content: "−"; }
+  .part > summary:hover { background: var(--surface-2); }
+  .part[open] > summary { border-bottom: 1px solid var(--border-soft); border-radius: var(--radius-m) var(--radius-m) 0 0; }
+  .num { background: var(--accent-soft); color: var(--accent-text); border-radius: 8px; padding: 4px 8px; font-size: 12px; font-weight: 700; }
+  .title small { display: block; color: var(--text-dim); font-size: 12.5px; }
+  .content { padding: 14px 18px 18px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .app { border: 1px solid var(--border-soft); border-radius: var(--radius-s); padding: 12px 14px; background: var(--surface-2); }
+  .app p { font-size: 13px; color: var(--text-dim); margin: 5px 0 0; }
+  .app button { all: unset; cursor: pointer; color: var(--accent-text); font-weight: 650; font-size: 14.5px; border-bottom: 1px dashed currentColor; }
+  .app button:hover { border-bottom-style: solid; }
+  .app button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .table { overflow-x: auto; border: 1px solid var(--border-soft); border-radius: var(--radius-s); margin: 12px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; font-size: 12px; color: var(--text-dim); background: var(--surface-2); }
+  th, td { padding: 9px 12px; }
+  td { border-top: 1px solid var(--border-soft); vertical-align: top; }
+  td:first-child { font-weight: 650; width: 25%; }
+  .note { background: var(--surface-2); border-left: 3px solid var(--accent); padding: 10px 14px; border-radius: 0 var(--radius-s) var(--radius-s) 0; font-size: 13px; margin: 12px 0; }
+  .note.warn { border-left-color: var(--warn); }
+
+  /* The files picked (over the page) */
+  .modal { position: fixed; inset: 0; z-index: 50; background: var(--backdrop); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .modal-box { background: var(--surface); border: 1px solid var(--card-border); border-radius: var(--radius-l); box-shadow: var(--shadow); padding: 14px 16px; width: min(560px, 100%); max-height: 100%; overflow: auto; }
+  :root[data-look="glass"] .modal-box { background: rgba(14, 18, 32, 0.92); }
+  .modal-head { display: flex; align-items: center; gap: 10px; }
+  .modal-head b { flex: 1; font-size: 16px; color: var(--text-strong); }
+  #filesList { list-style: none; margin: 8px 0; padding: 0; }
+  #filesList li { margin: 0; border-top: 1px solid var(--border-soft); }
+  #filesList li:first-child { border-top: 0; }
+  #filesList a { display: block; padding: 10px 8px; text-decoration: none; color: var(--text); border-radius: var(--radius-s); }
+  #filesList a:hover { background: var(--surface-3); }
+  #filesList a b { display: block; color: var(--accent-text); }
+  #filesList a small { display: block; font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
+
+  footer { margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--border-soft); font-size: 12.5px; color: var(--text-dim); }
+  footer label { display: inline-flex; align-items: center; gap: 8px; }
+  @media (max-width: 650px) {
+    body { padding: 12px; }
+    .stats, .grid { grid-template-columns: 1fr 1fr; }
+    .grid { grid-template-columns: 1fr; }
+    .part > summary { padding: 12px; }
+    .content { padding: 10px 12px 14px; }
+    td:first-child { width: 32%; }
+    th, td { padding: 8px 9px; }
+  }
+  /* Printed (or saved as a PDF): every section open, in the light look (overview.js) */
+  @page { margin: 1in; }
+  @media print {
+    html, body { background: none; }
+    body { padding: 0; font-size: 10pt; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    .ways, .tags, .tools, .modal, footer label { display: none !important; }
+    .part, .stats div { box-shadow: none; }
+    .part > summary { break-after: avoid; }
+    .part > summary::after { display: none; }
+    .app, .note, .stats div, tr { break-inside: avoid; }
+    .table { overflow: visible; }
+    thead { display: table-header-group; }
+    h3 { break-after: avoid; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <img class="app-icon" src="favicon.png" alt="" />
+  <h1>Hand Tracker: overview</h1>
+</header>
+<main>
+<p class="lead">Hand tracking, motion capture, touch-free control of a phone or computer, video conversion, camera
+rigs worked from another device, 3D models from photos, plant naming, sign language captions, and a home cluster of
+Pis, computers and phones. The tracking runs on your own device.</p>
+<div class="ways">
+  <a class="open-it" href="./">Open Hand Tracker</a>
+  <a class="play-badge" href="https://play.google.com/store/apps/details?id=com.handtracker.app" target="_blank" rel="noopener"><img src="google-play-badge.png" width="646" height="250" alt="Get it on Google Play" /></a>
+</div>
+<p class="small">The browser version is free and needs nothing installed. On Google Play it’s a paid Android app.</p>
+<div class="tags"><span>All the files for:</span>
+<button data-os="windows">Windows</button><button data-os="mac">Mac</button><button data-os="linux">Linux</button>
+<button data-os="pi">Raspberry Pi</button><button data-os="android">Android</button>
+<button data-os="iphone">iPhone &amp; iPad</button><button data-os="chrome">Chrome extension</button>
+</div>
+<div class="stats">
+<div><b>9</b><small>Apps, each on every platform</small></div>
+<div><b>21</b><small>Landmarks per hand</small></div>
+<div><b>8</b><small>Motion export formats</small></div>
+<div><b>36</b><small>Video export formats</small></div>
+</div>
+<div class="tools">
+<button id="openAll">Expand all</button>
+<button id="closeAll">Collapse all</button>
+<button id="print">Print / Save as PDF</button>
+</div>
+
+<details class="part">
+<summary><span class="num">01</span><span class="title">
+<h2>Apps &amp; downloads</h2><small>Nine apps with separate settings, plus the website and a Chrome extension</small>
+</span></summary>
+<div class="content">
+<div class="grid">
+<div class="app"><button data-app="Hand Tracker">Hand Tracker ↓</button><p>The complete suite:
+tracking, recording, device control, remote rigs, conversion,
+Sentry and theremin. On Google Play for Android. Links to the
+other apps’ pages at the top.</p></div>
+<div class="app"><button data-app="Hand Mouse">Hand Mouse ↓</button><p>Pointer control,
+floating keyboard, gesture actions, and custom gestures.
+Choose the control target on launch. In Google Play closed testing.</p></div>
+<div class="app"><button data-app="Remote Recording">Remote Recording ↓</button><p>Control a rig or
+be a rig. Desktop rigs can open at login. No hand mouse.</p></div>
+<div class="app"><button data-app="Recording Converter">Recording Converter ↓</button><p>Playback,
+motion/video conversion, and export queues. Desktop includes
+Annotate. No tracking, camera use, or remote recording.</p></div>
+<div class="app"><button data-app="3D Models">3D Models ↓</button><p>Build 3D models from photos,
+video or depth scans; view, measure, export, and place them in AR.
+Live hands and recorded takes can play inside a model.</p></div>
+<div class="app"><button data-app="Plant &amp; Fungus Namer">Plant &amp; Fungus Namer ↓</button><p>Names the
+plant or fungus in the camera’s picture, a photo or a video, out of
+25,682 kinds of North America. Beta.</p></div>
+<div class="app"><button data-app="Sign Reader">Sign Reader ↓</button><p>Reads American Sign
+Language from the camera or a video and writes it as captions while
+it’s signed: 250 everyday signs, fingerspelling, and signs you teach it. Beta.</p></div>
+<div class="app"><button data-app="Cluster">Cluster ↓</button><p>Your Raspberry Pis, computers
+and phones in one place over Tailscale: health, rigs, updates, shared
+jobs, video conversion, split torrent downloads, and folder sharing.</p></div>
+<div class="app"><button data-app="Cluster Call">Cluster Call ↓</button><p>Video calls between your
+own devices over Tailscale, and with guests invited by link.
+A rig’s OAK, Kinect or PS4 camera can be the call’s camera.</p></div>
+<div class="app"><button data-app="Chrome extension">Chrome extension ↓</button><p>The hand mouse on any
+web page in Chrome, Edge, Brave and other Chromium browsers.
+Not on the Chrome Web Store yet.</p></div>
+</div>
+<ul>
+<li>The apps install side by side with separate settings and permissions.
+The standalone converter has its own queue.</li>
+<li><a href="./">Browser version</a>:
+Chrome, Edge, or Safari. Tracking stays on-device. Its header opens this
+overview, Recording Converter, 3D Models, Plant &amp; Fungus Namer, Sign Reader,
+Cluster Call, and Cluster; Cluster and Cluster Call work there through
+one of your own devices on Tailscale.</li>
+<li>Desktop conversion uses bundled FFmpeg. Web/Android uses
+FFmpeg.wasm, about 32 MB on first use, and available device encoders.
+Desktop conversion is faster.</li>
+<li>Every page offers five looks under Appearance: Auto (follows the
+device), Polished dark, Light, Glassy dark (the default), and Bright
+and colorful.</li>
+</ul>
+<p><a href="https://github.com/alexandermulholland92/hand-tracker/releases/tag/latest-build">
+The latest builds</a><span id="builtWhen"></span>.
+Tap an app’s name above to pick its file for each operating system, or
+tap an operating system at the top of the page to see every app for it.
+The Download menu on Hand Tracker’s own page has the same files, and shows
+how to install the one picked.</p>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">02</span><span class="title">
+<h2>Installation &amp; updates</h2><small>Packages, permissions, signing, and Google Play</small>
+</span></summary>
+<div class="content">
+<div class="table"><table>
+<thead><tr><th>Platform</th><th>Setup</th></tr></thead>
+<tbody>
+<tr><td>Windows</td><td>Run the portable .exe. No installation;
+works offline.</td></tr>
+<tr><td>Linux</td><td>Install the amd64 .deb with
+<code>sudo apt install ./package.deb</code>. Launch from the app
+menu or <code>hand-tracker</code>. Remove with
+<code>sudo apt remove hand-tracker</code>. Opening OptiTrack .tak
+takes needs Windows; everything else matches the Windows app.</td></tr>
+<tr><td>Raspberry Pi</td><td>Pi 4/5 with 64-bit Raspberry Pi OS:
+install the arm64 .deb. GPU tracking starts with Lite.
+Pi 5 is recommended. Other 64-bit ARM Linux boards are supported.</td></tr>
+<tr><td>Mac</td><td>macOS 12+. Choose Apple silicon or Intel .dmg;
+drag into Applications. Approve the unsigned app in Privacy &amp;
+Security → Open Anyway. Input control needs Accessibility.
+Permissions may be requested again after updates. When GitHub has no
+Mac free to build on, the Mac and iPhone files stay the previous ones,
+and the release says which build they’re from.</td></tr>
+<tr><td>Android</td><td>Android 7.0+. Install the APK. Hand Tracker
+and Cluster have separate 32-bit builds (<code>HandTracker32</code>,
+<code>Cluster32</code>) for phones and tablets that run only 32-bit apps.
+Cross-app control needs overlay and Accessibility permissions.
+Hand Tracker’s APK is about 44 MB; the video converter, text reader,
+far-away body model, and Sign Reader’s face and body finder download
+when first used, and a download picks up where the connection broke off.
+The APKs also run on VITURE’s Pro Neckband (section 12).</td></tr>
+<tr><td>iPhone / iPad</td><td>iOS 15+. Not on the App Store and
+unsigned: install the .ipa with <a href="https://sideloadly.io">Sideloadly</a>
+(Windows or Mac, iPhone plugged in by USB) or
+<a href="https://altstore.io">AltStore</a>, using your Apple ID.
+A free Apple ID lasts 7 days before reinstalling (both tools can
+refresh it); a paid developer account lasts a year. Trust your
+Apple ID under Settings → General → VPN &amp; Device Management, and
+turn on Developer Mode if asked.</td></tr>
+<tr><td>From source</td><td>Node.js 18+:
+<code>npm install</code>, then <code>npm start</code>.
+Browser: <code>npm run web</code>, then
+<code>http://localhost:8080</code>.</td></tr>
+</tbody></table></div>
+<p>Browser camera access requires HTTPS or localhost.
+Opening index.html directly from disk will not work.</p>
+<h3>Google Play</h3>
+<ul>
+<li><b>Hand Tracker</b> is
+<a href="https://play.google.com/store/apps/details?id=com.handtracker.app" target="_blank" rel="noopener">on Google Play</a>
+for Android phones and tablets. It’s a paid app there (US$0.99 on December 26, 2026); the browser version and
+the files on this page are free.</li>
+<li>Google Play’s copy is updated apart from these files, so it can be older: the one there on December 26
+is from before Sign Reader. It doesn’t have Gaussian splats either.</li>
+<li>It’s signed differently, so remove a copy installed from a file before installing Google Play’s,
+and the other way round.</li>
+<li><b>Hand Mouse</b> is in Google Play’s closed testing.</li>
+<li>Both show a notice explaining hand control before opening
+Accessibility settings, as Google Play requires.</li>
+</ul>
+<h3>Automatic updates</h3>
+<p>Cluster on Android checks GitHub’s latest build about every
+10 minutes on Wi-Fi and updates itself and the phone’s other
+Hand Tracker apps, but never while the phone is recording or saving
+a take. Apps that aren’t on the phone yet, new ones included, have an
+Install button there. Each APK is checked against GitHub’s size and
+SHA-256 first.
+Pis keep themselves up to date through Cluster’s Updates module.</p>
+<h3>Android update signing</h3>
+<p>Changes to main rebuild every app for every platform on GitHub.
+APKs update existing installations only when signing keys match.
+GitHub’s cached key can disappear after a week without builds,
+or sooner when its cache fills.</p>
+<div class="note">Set repository secret
+<code>ANDROID_DEBUG_KEYSTORE</code> to a base64-encoded
+debug.keystore for a persistent key. Using the PC’s own key lets
+local and GitHub APKs update one another. Otherwise, different
+keys require uninstalling the previous copy.</div>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">03</span><span class="title">
+<h2>Tracking &amp; camera views</h2><small>Smoothing, gestures, zoom, and difficult conditions</small>
+</span></summary>
+<div class="content">
+<ul>
+<li><b>Two hands:</b> separate Left/Right cards, gesture labels,
+3D skeletons, simulated grippers, and wrist separation.
+One-hand mode offers extra speed.</li>
+<li><b>Stable display:</b> cards stay in place when hands disappear.
+Labels grow with distance; identity resists brief Left/Right disagreements.</li>
+<li><b>Smoothing:</b> One Euro filtering. Reported movement lag:
+about 50 ms, previously about 160 ms, with about 30% less error.</li>
+<li><b>Far-away hands:</b> body-assisted wrist detection extends
+the described range from about 2 m to about 5 m. Choose both,
+higher, or one side; optionally require raised hands.</li>
+<li><b>Black gloves:</b> enhances dark gloves without changing
+the displayed image. Found 29 of 32 hands in the described
+synthetic-glove test. Turn off for bare hands; not used on OAK.</li>
+<li><b>Zoom:</b> 1.5× to 4×, using the camera’s own zoom where it
+has one, otherwise the middle of the picture, so distant hands come
+out bigger. Separately, pinch, Ctrl+scroll or double-click zooms only
+what you see, without changing what’s tracked. Remembered per camera.</li>
+<li><b>Camera settings:</b> resolution from 640×480 to 1920×1080,
+Lite/Full models, square crop, rotation before tracking, and
+per-camera mirroring. Settings are remembered.</li>
+<li><b>Model choice:</b> Full is the PC default; phones and Pi
+start with Lite. In the described test, Full lost hands in a third
+as many frames as Lite, for a few extra milliseconds per frame.</li>
+<li><b>No graphics card needed:</b> where the browser has no WebGL
+(for example Chrome 159+ with acceleration off), the hand models run
+on the processor instead, and the 3D views still draw.</li>
+<li><b>Overlays:</b> boxes, skeletons, identity, confidence,
+gestures, depth, body/search areas, objects, and FPS. Pause freezes
+tracking; camera dropouts and graphics-driver resets trigger automatic recovery.</li>
+<li><b>Readable text:</b> local OCR corrects mirrored timestamps.
+Optional Readable text corrects other text after repeated recognition;
+hand-adjacent detections are ignored. If its reader can’t download
+the first time, it tries again later.</li>
+<li><b>3D:</b> estimated real hand shape in metres or camera-picture
+geometry, with automatic view rotation and measured OAK-D distance.</li>
+<li><b>Full screen and picture-in-picture:</b> a camera can go full
+screen or float over other apps, on phones, computers and the website.</li>
+<li><b>Picture in picture while you change settings</b> (View, off at
+first): the picture you’re changing stays as a small window over the
+page once you scroll past it. Drag it anywhere and make it any size.</li>
+</ul>
+<h3>Built-in gestures</h3>
+<p>Pinch, OK, thumbs up/down, fist, open palm, point, finger
+counting (Two, Three, Four), peace, rock on, Call Me/Shaka, Vulcan
+salute, and The Bird. Wrist rocking distinguishes Shaka from Call Me.
+Palm yaw/pitch/roll and per-finger curl are also reported. Rules are
+checked against 202 hands measured from real photos.</p>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">04</span><span class="title">
+<h2>Multiple cameras &amp; videos</h2><small>Roles, shared timing, and video sync</small>
+</span></summary>
+<div class="content">
+<ul>
+<li>Select up to four cameras. Each has its own tracker, rotation,
+mirroring, zoom, and remembered role.</li>
+<li>Roles include Head, Chest, Left wrist, Right wrist,
+North, South, East, West, or No role. Layout follows role and
+camera aspect ratio; missing roles are listed.</li>
+<li>Motion capture uses one clock. Hands are named by role,
+such as “Head Left.” Multiple cameras run slower than one;
+a phone or Pi may manage only two.</li>
+<li>Shared overlay and tracking settings apply across tiles.
+OAK handles tracking onboard, so some image-processing settings
+do not apply; changing far-away mode restarts OAK cameras.</li>
+<li>Camera types: webcams and phone cameras everywhere; OAK on
+desktop and Pi; Kinect for Xbox One and PlayStation 4 camera on
+Linux/Windows; Kinect for Xbox 360 on Linux, Mac and Windows; the
+camera in VITURE’s Luma Pro, Luma Cyber, Luma Ultra and Beast glasses
+on computers, and the Pro Neckband’s own camera in the Android apps.
+See section 12.</li>
+<li>The timing check flashes a screen or phone for about 12 seconds
+and reports each camera’s offset, such as “Chest: +42 ms (±5).”</li>
+<li>Open one video for tracking, or several to track in turn and
+synchronize from hand movement. Roles are read from file names
+(<code>…_head.mp4</code>, <code>wrist_left.mp4</code>). Offsets come
+out to within about a frame. Unsynchronized files can enter
+capture/conversion queues.</li>
+<li>Android selfie videos are unmirrored automatically.
+For other swapped-hand videos, enable Mirrored video.</li>
+<li>Video opens from MP4, MOV, MKV, WebM, AVI, MPEG, WMV, FLV, 3GP,
+Ogg, MPEG-TS, MXF, DV, ProRes, GIF, camcorder, GoPro/Insta360, Phantom
+.cine, CCTV, RealVideo and game-video files, recognized by content
+rather than extension.</li>
+</ul>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">05</span><span class="title">
+<h2>Motion capture &amp; conversion</h2><small>Eight formats, playback, Annotate, units, and measurement limits</small>
+</span></summary>
+<div class="content">
+<p>Start Motion Capture, perform the movement, stop, and select
+exports. Both hands share one clock.</p>
+<div class="table"><table>
+<thead><tr><th>Format</th><th>Purpose / contents</th></tr></thead>
+<tbody>
+<tr><td>JSON</td><td>Joint positions, orientation, velocity,
+acceleration, trajectories, phases, real-shape estimates,
+and supported depth/IMU data.</td></tr>
+<tr><td>CSV</td><td>Per-hand, per-frame tables for spreadsheets
+and analysis; supports import back into the converter.</td></tr>
+<tr><td>BVH</td><td>Animated skeleton, one file per hand.
+Centimetres, Y-up.</td></tr>
+<tr><td>GLB</td><td>Animated 3D hands for viewers and engines.
+Metres, Y-up.</td></tr>
+<tr><td>C3D</td><td>42 markers for motion-analysis tools;
+missing hands marked invalid. Millimetres, Z-up.</td></tr>
+<tr><td>TRC</td><td>The same 42 markers as a text table for
+OpenSim. Millimetres, Y-up.</td></tr>
+<tr><td>NPZ</td><td>NumPy arrays containing timing, joints,
+wrist, orientation, phases, and supported real-shape/depth data.</td></tr>
+<tr><td>MCAP</td><td>ROS 2 joints and skeletons; supported OAK
+IMU readings, desktop video as timestamped JPEG frames,
+and attached recording JSON. Metres, ROS axes.</td></tr>
+</tbody></table></div>
+<ul>
+<li>The converter opens these formats plus Motive CSV and OptiTrack
+.tak. TAK import requires Windows/Motive; elsewhere, use C3D exported
+from Motive. Motive live data works on Windows, Mac, Linux and Android.</li>
+<li>Recordings can be played, browsed by frame, and converted
+to other motion formats or any of the 36 video formats.</li>
+<li>JSON/CSV/NPZ keep raw image-relative joint coordinates.
+Real-shape fields store MediaPipe’s metre-based estimate;
+OAK-D wrist distance is measured in millimetres.</li>
+<li>MCAP uses x away from camera, y left, z up.
+3D exports are not mirrored.</li>
+</ul>
+<h3>Annotate (desktop)</h3>
+<p>Checks each camera’s video for blur and bad exposure, then has
+Claude split the main camera’s video into labelled steps (task, setup,
+waiting, screen, transition) with hands-in-sight shares and a
+useful-footage total. Steps can be approved, rejected, edited, and
+saved as JSON or CSV. Needs your own Claude API key; about $0.05 per
+minute of video, quoted before it starts.</p>
+<div class="note warn">A webcam cannot measure absolute distance.
+Scale assumes an average adult hand, about 19 cm from wrist to
+middle fingertip. Treat absolute distances as approximate;
+relative motion and angles are more reliable.</div>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">06</span><span class="title">
+<h2>Video export formats</h2><small>All 36, grouped by use</small>
+</span></summary>
+<div class="content">
+<div class="table"><table>
+<thead><tr><th>Group</th><th>Formats</th></tr></thead>
+<tbody>
+<tr><td>Common</td><td>MP4 (H.264), MOV (H.264), WebM (VP9; VP8 on
+web and phone), MKV, AVI (Xvid), GIF.</td></tr>
+<tr><td>More formats</td><td>M4V, WMV, MPG (MPEG-2), MPEG-1, VOB,
+TS, M2TS, FLV, 3GP, 3G2, OGV (Theora), RM (RealVideo).</td></tr>
+<tr><td>Newer codecs</td><td>HEVC (H.265 MP4), AV1 (WebM),
+AV1 MP4. On web and phone, these use the device’s own encoder
+where it has one.</td></tr>
+<tr><td>Editing</td><td>ProRes 422, DNxHR HQ, CineForm, MXF
+(MPEG-2 4:2:2), Motion JPEG, DV.</td></tr>
+<tr><td>Lossless and uncompressed</td><td>FFV1, UT Video, HuffYUV,
+QuickTime Animation, Uncompressed AVI, Y4M.</td></tr>
+<tr><td>Animated images</td><td>WebP, APNG, AVIF.</td></tr>
+</tbody></table></div>
+<ul>
+<li>Conversion always starts from the original and keeps sound
+where the format allows. MPEG-1, MPG, VOB, MXF and DV snap to standard
+TV frame rates.</li>
+<li>Web and phone offer all 36 except HEVC, AV1 or AVIF on devices
+without that encoder. Very large files (roughly over 1 GB) may fail
+there; use a desktop app.</li>
+<li>Recorded clips on computers and Pis are also saved as a clean
+.mkv whose labels (hand points, Sentry boxes, Annotate steps, camera
+names) are subtitle tracks you can switch on, plus a “(labels)” MP4
+with them drawn in.</li>
+</ul>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">07</span><span class="title">
+<h2>Hand mouse &amp; gesture actions</h2><small>Pointer, keyboard, and custom commands</small>
+</span></summary>
+<div class="content">
+<h3>Desktop hand mouse</h3>
+<ul>
+<li>Palm movement positions the pointer.</li>
+<li>Quick index curl: left-click. Curl and move immediately:
+swipe/scroll. Curl, hold still for half a second, then move: drag.</li>
+<li>Quick middle curl: right-click. Curl both fingers or make a
+fist to hold the pointer still while repositioning your hand.</li>
+<li>Choose the tracked hand, movement range, and screen.
+Control continues with the app minimized.</li>
+<li>In the Hand Mouse app, a <b>Mirrored</b> button turns left and right
+round for a camera that needs it, remembered per camera.</li>
+</ul>
+<h3>Floating keyboard</h3>
+<p>Stays above windows without taking focus. Click keys using
+the hand mouse or a regular mouse. Modifier keys apply to the
+next key; on Mac, Win becomes Command and Alt becomes Option.</p>
+<h3>Gesture actions</h3>
+<p>Gestures can press keys, type, click, drag, scroll, or send
+web requests (for Home Assistant, IFTTT or Node-RED). Trigger on
+start, start/end, repeatedly, or every frame. Set hold duration,
+modifier keys, and individual switches. Example actions are supplied
+switched off.</p>
+<h3>Custom gestures</h3>
+<p>Record a hand shape after a 3-second countdown, or demonstrate
+a movement three times. Shapes work with either hand and tilt
+up to about 35°. Movements depend on path, size, speed, and
+optionally hand shape. Custom shapes can replace mouse gestures.</p>
+<div class="note">Windows uses native input. Mac requires
+Accessibility permission. Linux Wayland uses a virtual device
+through uinput; X11 uses xdotool. Linux typing follows a US keyboard.</div>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">08</span><span class="title">
+<h2>Phone, browser &amp; extension control</h2>
+<small>Control targets and platform boundaries</small>
+</span></summary>
+<div class="content">
+<div class="table"><table>
+<thead><tr><th>Target</th><th>How it works</th></tr></thead>
+<tbody>
+<tr><td>PC from Android</td><td>Same-network Wi-Fi pairing by
+QR/code. Messages are signed; sessions prevent replay.
+New code unpairs phones; Android keeps the key in its Keystore.</td></tr>
+<tr><td>Android itself</td><td>Overlay pointer and camera window.
+Index curl taps; open-hand flick scrolls; curl and move drags;
+middle curl long-presses; fist holds position. Gesture actions
+support navigation, media, screenshots, and typing.</td></tr>
+<tr><td>iPhone / iPad</td><td>Windows, Linux, or Android can act
+as a Bluetooth mouse/keyboard. Enable AssistiveTouch on iOS.
+Android hosting needs Android 9+. Mac instead uses iPhone
+Mirroring, requiring macOS 15 and iOS 18.</td></tr>
+<tr><td>iOS Hand browser</td><td>Any website full screen, worked by
+hand, with the camera in a small movable window. iOS does not allow
+tapping inside other apps.</td></tr>
+<tr><td>Website</td><td>Control the page’s pointer, or use the
+local desktop app as a bridge to the computer’s real pointer.
+The bridge accepts the Hand Tracker website locally, not network input.</td></tr>
+<tr><td>Chrome extension</td><td>Works across web pages in
+Chromium browsers. Does not control browser chrome, restricted
+pages, or other apps. Some sites reject synthetic clicks.</td></tr>
+</tbody></table></div>
+<p>Android cross-app control requires Display over other apps
+and Accessibility. On Android 13+, after seeing “Restricted
+setting,” open App info → ⋮ → Allow restricted settings,
+then enable Accessibility again. Google Play copies don’t need this step.</p>
+<p>Install the extension by unzipping its release, opening
+<code>chrome://extensions</code>, enabling Developer mode,
+and choosing Load unpacked. Keep its tracking tab open.
+<code>Alt+Shift+M</code> toggles control.</p>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">09</span><span class="title">
+<h2>Remote recording &amp; rig setup</h2>
+<small>Modes, cameras, previews, device settings, and connections</small>
+</span></summary>
+<div class="content">
+<p>Enable Remote recording in the Record card, then open the
+rig’s page from another device. Desktop, Android, and iOS can
+serve as rigs; iOS must keep the app open.</p>
+<ul>
+<li><b>Ego:</b> requires Head, Chest, Left wrist, and Right wrist.
+<b>Stereo:</b> requires Head. <b>Freeform:</b> accepts any cameras.</li>
+<li>Pick cameras and roles before starting. Stop cameras to
+change the selection. Start recording can start cameras first.</li>
+<li>Per-camera controls include rotation, mirroring, restart,
+zoom, and hand-tracking on/off. Disable all tracking for videos-only takes.</li>
+<li>OAK settings include model, hand count, depth, FPS, zoom (on the
+camera, up to 4×), objects, picture mode, night vision, and infrared
+dots where supported. Changes restart only that camera, not during recording.</li>
+<li>Webcam settings (any USB camera or a phone’s own): model, hands,
+picture size, frame rate, zoom, colour or black and white, night
+vision, object finding, and brightness, contrast, sharpness, exposure
+and white balance, plus gain on Linux.</li>
+<li>Remote previews reach about 15 pictures/second in the grid,
+or about 30 full-screen, subject to device and link performance.
+Pinch or Ctrl+scroll zooms a preview on your screen only.</li>
+<li>Cameras normally wait for a command. Sentry left enabled
+can start them automatically, with startup retries.</li>
+<li>Home Assistant can show each camera as an MJPEG camera and
+receive alert clips through a webhook.</li>
+<li>On Linux, Transmission is switched to its slower speeds while
+someone watches the cameras, so previews get the Wi-Fi.</li>
+</ul>
+<h3>Device settings page</h3>
+<ul>
+<li><b>Pictures on its screen:</b> turn off to save a Pi’s processor
+while tracking and previews continue.</li>
+<li><b>Takes:</b> watch, download, share and delete takes and Sentry clips.</li>
+<li><b>Wi-Fi:</b> change networks, manage saved ones, or force hotspot mode
+(over the hotspot or Tailscale only).</li>
+<li><b>How busy:</b> CPU, GPU and memory use with the app’s share, each
+network adapter’s traffic with 1 h, 24 h and 7-day graphs, and optional
+high-use notifications.</li>
+<li><b>Restart:</b> restart cameras (cycling their USB power), restart
+the computer, or turn it off.</li>
+</ul>
+<h3>Connections</h3>
+<ul>
+<li><b>Local Wi-Fi:</b> QR/address with pairing key.
+Unencrypted HTTP; use a trusted network.</li>
+<li><b>Tailscale:</b> encrypted access through the computer’s name,
+such as <code>http://pi:47821</code>.</li>
+<li><b>Pi hotspot:</b> join its Wi-Fi, then
+<code>http://10.42.0.1:47821</code>.</li>
+<li><b>Bluetooth:</b> BLE requests use AES-256-GCM with a
+password-derived connection key. Android can also use the
+Pi’s Bluetooth network, falling back to BLE when necessary.</li>
+<li><b>Website:</b> the Remote recording page remembers your computers
+and opens each one’s own page.</li>
+</ul>
+<div class="note">BLE is slower: pictures and downloads can take
+substantially longer. The remote server uses port 47821,
+or the next free port.</div>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">10</span><span class="title">
+<h2>Takes, video &amp; file transfers</h2>
+<small>Metadata, quality settings, review, and safe deletion</small>
+</span></summary>
+<div class="content">
+<ul>
+<li>Contributor, Location, and Task are optional and shared by
+controllers. Tap Take details five times to reveal a switch
+requiring all three. Details lock while recording/saving.</li>
+<li>Takes save automatically when stopped, using selected
+motion formats, JSON by default. Names include details,
+start time, and duration.</li>
+<li>Edit details updates supported internal metadata and renames
+associated files, including annotation sidecars. Previously
+downloaded copies keep their old names.</li>
+<li>Video per camera is on by default: overlays included,
+optional microphone sound, usually H.264/AAC MP4.
+WebM is used where MP4 recording is unavailable.</li>
+<li>A starting photo per camera is on by default and contains
+the unannotated camera image.</li>
+<li>Quality: Small files is under half Standard’s size; High is
+about twice; Best about four times. Changes apply to the next take.</li>
+<li>Preview photos/videos before downloading, or share through
+supported device share menus.</li>
+<li>Browser multi-file downloads use ZIP. Android saves under
+Documents/Hand Tracker; desktop uses a chosen folder.</li>
+<li>Transfers check length and CRC32. Delete-from-rig appears
+after downloading; files are checked again before deletion.</li>
+</ul>
+<div class="note">Desktop takes normally save to
+Documents/Hand Tracker recordings. A take remains in memory
+until saved, and its estimated share reduces reported capacity.
+Clips are written to disk a second at a time as they record.</div>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">11</span><span class="title">
+<h2>Sentry, baby monitor &amp; alerts</h2>
+<small>Movement, animals, sound, and notifications</small>
+</span></summary>
+<div class="content">
+<p>Both live on the remote recording page and are hidden until its
+title is tapped five times (or <code>Ctrl+Alt+S</code> there).</p>
+<h3>Sentry mode</h3>
+<ul>
+<li>Watches each camera in a grid of boxes; tap boxes to ignore them
+(a window, a screen, a fan). Movement sends a photo, a clip that runs
+until it’s still, an alert on the page, and a push notification through
+the Hand Tracker app, ntfy, or both.</li>
+<li><b>Ignore pets and animals</b> skips movement where only an animal
+is found. <b>Track animals</b> alerts only on a confirmed animal and
+records for as long as it stays.</li>
+<li>Animals are found by a YOLOv8-based object finder (people, cats,
+dogs and 130 other kinds, including 52 extra animals such as owls,
+coyotes, raccoons and deer) and confirmed by a second, different model
+looking close up. The finder is now an even blend of training runs 10
+and 11. The second model was renewed on December 25: on 2,068 night
+pictures of animals both looks together find 1,255 (1,238 before), with
+9 false alarms (8 before) in 3,419 pictures without one.</li>
+<li>Kinects can watch movement in their picture, their depth, or both;
+depth sees in the dark.</li>
+<li>Battery reminder and time-on counter for rigs on power banks,
+which a Pi can’t read directly.</li>
+</ul>
+<h3>Baby monitor</h3>
+<ul>
+<li>Listens through a computer’s, Pi’s, Kinect’s or phone’s microphone
+for loud sound or crying only (Google’s YAMNet sound classifier,
+4 MB, downloaded the first time).</li>
+<li>Optional sound clip (from a few seconds before), video clip from
+every camera, and listening live. You can talk back through the page.</li>
+</ul>
+<h3>Status warnings</h3>
+<ul>
+<li>Shows free space, estimated recording hours, supported
+battery readings, and device/OAK temperatures.</li>
+<li>Red warnings: under one hour of capacity, battery under 15%,
+or temperature at 85 °C or more. Temperature warning clears
+below 80 °C; Android also uses its overheating status.</li>
+</ul>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">12</span><span class="title">
+<h2>Cameras &amp; hardware</h2>
+<small>OAK, Kinect, PlayStation 4 camera, OptiTrack, and VITURE’s glasses and neckband</small>
+</span></summary>
+<div class="content">
+<div class="table"><table>
+<thead><tr><th>Hardware</th><th>What it adds</th></tr></thead>
+<tbody>
+<tr><td>Luxonis OAK</td><td>Hands found on the camera (about 20 fps
+with both hands on an OAK-D Pro W); OAK-D measures each hand’s
+distance (0.4–3 m tested). Object finding, depth pictures, 60 fps,
+zoom on the camera, and night vision with infrared light on Pro
+models. One-time setup downloads about 150 MB. Falls back to USB 2
+when a cable can’t hold USB 3, and restarts cameras that stop.
+Several OAKs start one at a time; use a powered hub.</td></tr>
+<tr><td>Kinect for Xbox One</td><td>Linux (Pi 5 included) and Windows.
+Colour, depth, infrared night vision, up to 6 bodies with 25 joints
+and hand states, optional faces, 4 microphones with sound direction.
+Takes keep lossless depth/infrared, sound and an MCAP for ROS. Needs
+USB 3 and its own power; Windows needs Microsoft’s Kinect Runtime 2.0.</td></tr>
+<tr><td>Kinect for Xbox 360</td><td>Linux, Mac and Windows. Colour
+(640×480 or 1280×960), depth, infrared, tilt motor, light, tilt sensor,
+bodies and microphones (microphones need Microsoft’s audio firmware
+file). USB 2 is enough. Windows needs Kinect Runtime 1.8.</td></tr>
+<tr><td>PlayStation 4 camera</td><td>Linux (Pi 5 included) and Windows,
+through a USB 3 adapter, with Sony’s firmware file you supply. Two lenses
+give depth to about 5 mm at 1 m, merged or 3D views, and brightened night
+pictures. About 26 fps at 640×400 on a Pi 5.</td></tr>
+<tr><td>OptiTrack</td><td>Track a camera’s view from Motive’s window, or
+receive Motive’s live NatNet stream (markers, rigid bodies, skeletons),
+recorded alongside the hands and exported beside them.</td></tr>
+<tr><td>VITURE XR glasses</td><td>One, Lite, Pro, Pro 2, Luma, Luma Pro,
+Luma Cyber, Luma Ultra and Beast, plugged into a computer or an Android
+phone. <b>Glasses</b> beside a picture, 3D view, model, take, rig camera
+or call shows it over their whole screen: it stays where it is in the
+room as you turn your head, in real 3D in their 3D mode. Head tracking
+is read over USB (turning only). The Luma Pro, Luma Cyber, Luma Ultra
+and Beast’s own camera is in the computers’ camera lists.</td></tr>
+<tr><td>VITURE Pro Neckband</td><td>Runs the Android apps, with pages
+that fit its low, wide windows and its hand cursor. Its own camera,
+which it keeps out of the list Android gives apps, is in theirs as
+<b>Neckband’s camera</b> (30 pictures/second, 15 once it’s too warm).
+One app has it at a time, the one opened last; VITURE’s own hand
+gestures come first.</td></tr>
+</tbody></table></div>
+<h3>Raspberry Pi setup commands</h3>
+<div class="table"><table>
+<thead><tr><th>Script</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>pi/hotspot-setup.sh</code></td><td>Run with sudo bash.
+Creates WPA2 fallback hotspot. Supports --update and --remove.
+Checks known networks periodically while no phone is connected. With
+<code>--travel</code> and a USB Wi-Fi adapter the Pi is a travel router:
+on the house’s Wi-Fi with its own network beside it all the time, going
+to 2.4 GHz by itself when the router stops answering on 5 GHz.</td></tr>
+<tr><td><code>pi/network-tuning.sh</code></td><td>Run with sudo bash.
+BBR/fq, priority for Tailscale traffic, and Wi-Fi IPv6 workaround.
+Supports --remove.</td></tr>
+<tr><td><code>pi/bluetooth-setup.sh</code></td><td>Run with sudo bash.
+Sets Bluetooth password/network and BLE privacy.
+Bluetooth network address: 10.43.0.1.</td></tr>
+<tr><td><code>pi/restart-setup.sh</code></td><td>Run with sudo bash.
+Installs USB power tooling and permits specific restart,
+shutdown, and USB commands.</td></tr>
+<tr><td>Watchdogs and fixes</td><td>Wi-Fi and Tailscale watchdogs,
+freeze restart, USB power and NVMe boot fixes. Cluster’s Fixes module
+installs these from the app.</td></tr>
+</tbody></table></div>
+<ul>
+<li>Pi 5 USB power cycling affects all four onboard ports together;
+ports with USB drives are not cycled.</li>
+<li>Enable startup-at-login for an unattended desktop rig.
+Pi requires desktop auto-login. On Windows, moving the portable
+EXE requires enabling startup again at its new location.</li>
+</ul>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">13</span><span class="title">
+<h2>3D Models</h2>
+<small>Photogrammetry, depth scans, AR, and hands inside models</small>
+</span></summary>
+<div class="content">
+<ul>
+<li><b>Open and export:</b> GLB, glTF, OBJ+MTL, PLY, STL and USDZ.
+Look around with the mouse, a finger, or your hands; set real size;
+rename and delete.</li>
+<li><b>Build from photos or video</b> with the camera moving round or
+the object turning:
+on a computer or Pi with COLMAP and OpenMVS (downloaded by the app);
+on an Android phone itself; in the browser with COLMAP and WebGPU;
+on another of your computers, directly or through Cluster;
+or with Apple’s Object Capture on a Mac or iPhone.</li>
+<li><b>Marker mat:</b> print a mat, photograph the object on it, and
+the markers place each picture. Handles shiny, grey or black objects
+and clears away the table and room.</li>
+<li><b>Depth cameras:</b> OAK and Kinect depth give a model its real
+size, depth scans, and automatic placement.</li>
+<li><b>Gaussian splats</b> on 64-bit Android phones, trained with
+Brush after COLMAP places the pictures.</li>
+<li><b>AR:</b> ARCore scans and viewing on Android, Quick Look on
+iPhone, and WebXR in Chrome on Android.</li>
+<li>Live hands and recorded takes can be shown inside a model.</li>
+</ul>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">14</span><span class="title">
+<h2>Cluster &amp; Cluster Call</h2>
+<small>Your devices together over Tailscale</small>
+</span></summary>
+<div class="content">
+<h3>Cluster</h3>
+<p>Each Pi (and optionally Windows PCs and phones) runs Cluster’s
+service. The app, or any device’s own page at
+<code>http://pi:47830/</code>, shows them all, for your Tailscale
+account only.</p>
+<ul>
+<li><b>Health:</b> processor, temperature, memory, drives, Wi-Fi,
+supply voltage and power source.</li>
+<li><b>Camera rig:</b> each Pi’s Hand Tracker, with its device settings
+opening right in its card.</li>
+<li><b>Updates and Fixes:</b> devices update themselves; Pi fixes, and
+the Hand Tracker apps a Pi doesn’t have yet, install from the app.</li>
+<li><b>Wi-Fi:</b> the network each Pi is on, and its own hotspot’s band
+(2.4 or 5 GHz) and how many devices are on it.</li>
+<li><b>Jobs:</b> work shared across devices, such as the animal model
+on clips, video conversion, 3D model builds, or any command. Results
+come back as one zip. Failed conversions go first in line.</li>
+<li><b>Convert for every device:</b> converts videos in a Pi’s Videos
+folder that some device (for example Jellyfin clients) can’t play.</li>
+<li><b>Downloads:</b> runs Transmission across the cluster, with file
+priorities, per-torrent traffic, time left, amount sent and ratio (an
+all-time one too), and downloads split by pieces across chosen
+computers and copied back to the home Pi as they finish. Splitting can
+be stopped and taken up again. It slows down while someone watches on
+Jellyfin, or while a device is on the Pi’s own Wi-Fi (any device can be
+left out of that).</li>
+<li><b>FTP link:</b> computers and phones share folders with the cluster.</li>
+<li>Android apps for 64-bit and 32-bit phones and tablets; iPhones can
+join as members too.</li>
+</ul>
+<h3>Cluster Call</h3>
+<ul>
+<li>Calls go straight between your devices over Tailscale (WebRTC),
+with no server in between. Android rings with the app closed; iPhone
+rings while open.</li>
+<li>Guests can call from any browser with an invite link, and your own
+devices without Tailscale can pair once, through hand-tracker.com’s
+meeting point with Cloudflare’s relay.</li>
+<li>Zoom, Sharp/Smooth switch, a bitrate slider (0.5–10 Mb/s) per
+picture, full screen, and picture-in-picture. The button bar and your
+own picture can be made small or resized.</li>
+</ul>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">15</span><span class="title">
+<h2>Extras</h2>
+<small>Sign Reader, Plant &amp; Fungus Namer, and theremin</small>
+</span></summary>
+<div class="content">
+<h3>Sign Reader (beta)</h3>
+<p>Reads American Sign Language (ASL) from the camera or a video and
+writes it as captions while it’s signed. Everything is done on the
+device: no picture leaves it.</p>
+<ul>
+<li>It reads 250 everyday signs, words spelled letter by letter, and
+signs you teach it by making each one three times. A word settles about
+a second after it was signed.</li>
+<li>With your hands down at the end, a small model on the device writes
+the words it read as an English sentence (mom, store, go, tomorrow:
+“Mom is going to the store tomorrow.”). Given the right words, 67% of
+599 test sentences came out exactly as the real ones; those words were
+made from English by rules, not signed by people. The words
+themselves are always shown with it, as a misread sign gives a wrong
+sentence.</li>
+<li>On public test recordings it got 91% of single signs and 94% of
+spelled letters right. Read live, one after another, 93% of the signs
+were right with a short pause between them and 88% without one.</li>
+<li>Natural signing is much harder. On 17 short news clips it wrote
+two or three words each, and about three in ten of them were right, mostly
+spelled names and numbers.</li>
+<li>It isn’t a full ASL translation: other signs, and ASL’s own grammar
+(in the face, in the space around the signer), aren’t read. Where a
+mistake could do harm, such as at a doctor’s, ask for an interpreter.</li>
+</ul>
+<h3>Plant &amp; Fungus Namer (beta)</h3>
+<p>Names the plant or fungus in the camera’s picture, a photo or a video,
+and on Hand Tracker’s own cameras once that’s turned on. Its model
+(55.3 MB, downloaded once) covers 25,682 plants and fungi of North
+America. It answers at species, genus or family level depending on
+confidence and shows its five likeliest species. Up to six photos of one
+plant can be named together, and a menu says where you are (the Bay
+Area, California or North America). Counted as often as each kind is
+seen there, its first guess was right 83% of the time in the Bay Area,
+80% in California and 76% in North America. It never says whether
+anything is safe to eat.</p>
+<h3>Theremin mode</h3>
+<p>Your hands play a theremin in front of the camera. Four ways to
+play: like a real theremin, both hands up and down, distance from the
+camera (measured by OAK-D or Kinect), or one hand (height for pitch,
+pinch for volume). Sounds: Classic (default), Ethereal hall, or Choir,
+with optional snap to a scale. Its sound is included in recordings.</p>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">16</span><span class="title">
+<h2>Keyboard shortcuts</h2><small>Recording, overlays, review, and global control</small>
+</span></summary>
+<div class="content">
+<div class="table"><table>
+<thead><tr><th>Key</th><th>Action</th></tr></thead>
+<tbody>
+<tr><td>R</td><td>Start/stop video recording</td></tr>
+<tr><td>M</td><td>Start/stop motion capture</td></tr>
+<tr><td>O</td><td>Toggle skeleton overlay</td></tr>
+<tr><td>Space</td><td>Pause/resume</td></tr>
+<tr><td>T</td><td>Rotate another 90° right</td></tr>
+<tr><td>1–7, F</td><td>Toggle overlay elements and FPS</td></tr>
+<tr><td>8</td><td>Show or hide found objects</td></tr>
+<tr><td>Ctrl+Alt+M</td><td>Global hand mouse toggle</td></tr>
+<tr><td>Ctrl+Alt+K</td><td>Global floating keyboard toggle</td></tr>
+<tr><td>Alt+Shift+M</td><td>Chrome extension hand mouse toggle</td></tr>
+<tr><td>Ctrl+Alt+S</td><td>Show or hide Sentry and baby monitor on the remote recording page</td></tr>
+<tr><td>j / k, a, r, e, , / .</td><td>Annotate review: next/previous step,
+approve, reject, edit, a second back/forward</td></tr>
+</tbody></table></div>
+</div>
+</details>
+
+<details class="part">
+<summary><span class="num">17</span><span class="title">
+<h2>Testing limits</h2>
+<small>What is implemented versus device-tested</small>
+</span></summary>
+<div class="content">
+<div class="note warn">
+<ul>
+<li>Mac builds are checked on GitHub’s Macs, but not yet tried
+on a real Mac.</li>
+<li>iOS remote-rig functionality was checked in the simulator,
+not yet on a real iPhone.</li>
+<li>Bluetooth mouse/keyboard hosting had not yet been paired
+with a real iPhone.</li>
+<li>BLE rig hosting has platform-specific testing gaps:
+the tested Windows PC advertised but could not accept connections;
+Android advertising was seen without a client connection;
+Mac hosting had not been tried.</li>
+<li>The PlayStation 4 camera has not been tried with a real camera
+on Windows (it has on a Pi 5).</li>
+<li>VITURE’s glasses haven’t been tried yet: that part is checked with
+stand-ins for them. The Pro Neckband’s own camera works on a real one
+in Hand Tracker (December 25, neckband software 261116V33). The other
+apps open it the same way, but haven’t been tried there since that
+software came.</li>
+<li>Sign Reader was measured on recordings of single signs, spelled
+phrases and 17 news clips, all played on a computer. It hasn’t been
+tried on a phone yet, nor with somebody signing at the camera live.</li>
+<li>When 3D Models was added, its Kinect and website AR paths had not
+been tried on real hardware.</li>
+<li>Black gloves were tested on photos recoloured as gloves, not on real
+gloves. Finger counts Two, Three and Four were checked on simulated
+hands only.</li>
+<li>Phone control and PC-from-phone were checked with stand-ins for the
+phone’s own parts.</li>
+<li>Webcam distances are estimates, not calibrated measurements.
+Multiple cameras reduce tracking speed.</li>
+</ul>
+</div>
+</div>
+</details>
+</main>
+<footer>
+<p>Updated December 26, 2026, from Hand Tracker’s <a href="https://github.com/alexandermulholland92/hand-tracker">code and README</a>
+and its own tests. What hasn’t been tried on real devices is under Testing limits.</p>
+<p>Google Play and the Google Play logo are trademarks of Google LLC.</p>
+<label title="How the app looks: Auto follows this device's light or dark setting. Remembered on this device.">Appearance <select id="appearanceSelect" data-appearance></select></label>
+</footer>
+
+<div id="files" class="modal" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="filesTitle">
+    <div class="modal-head"><b id="filesTitle"></b><button id="filesClose" aria-label="Close">✕</button></div>
+    <ul id="filesList"></ul>
+    <p class="small">From the <a href="https://github.com/alexandermulholland92/hand-tracker/releases/tag/latest-build" target="_blank" rel="noopener">Latest build</a> release. Section 02 has the steps to install them on each device.</p>
+  </div>
+</div>
+
+<script src="download-menu.js"></script>
+<script src="overview.js"></script>
+</body>
+</html>

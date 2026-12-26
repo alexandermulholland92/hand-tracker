@@ -36,6 +36,10 @@
   h1 { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; margin: 0; color: var(--text-strong); white-space: nowrap; }
   #buildInfo { font-size: 12px; color: var(--text-faint); white-space: nowrap; }
   header .spacer { flex: 1; }
+  /* The website: Hand Tracker on Google Play. Google's own badge, unchanged; its picture has the clear space its rules ask
+     for around it (a quarter of the badge's height), part of which is the gap to what's beside it. */
+  #playBadge { display: block; flex: none; line-height: 0; margin: -7px -6px; border-radius: 12px; }
+  #playBadge img { display: block; height: 60px; width: auto; }
   #fpsBadge {
     font-size: 12px; color: var(--text-dim); font-variant-numeric: tabular-nums; padding: 4px 10px; white-space: nowrap;
     border-radius: var(--radius-pill); background: var(--surface); border: 1px solid var(--card-border);
@@ -428,6 +432,8 @@
   @media (max-width: 600px) {
     body { padding: 12px; }
     header { justify-content: flex-start; gap: 6px 14px; }
+    #playBadge { margin: -4px -6px -4px -11px; } /* (under the name, before the links: in line with the icon) */
+    #playBadge img { height: 68px; }
     #threeContainer { height: 260px; }
     /* (a percentage alone doesn't hold a long camera name inside its label) */
     select { max-width: calc(100vw - 120px); }
@@ -437,6 +443,8 @@
   @media (max-height: 560px) and (min-width: 520px) {
     body { padding: 10px 14px; }
     header { gap: 6px 10px; margin-bottom: 10px; }
+    #playBadge { margin: -4px -5px; }
+    #playBadge img { height: 48px; }
     #wrap { width: min(100%, calc((100vh - 20px) * var(--shape, 1.7778))); margin: 0 auto; }
   }
 </style>
@@ -448,8 +456,14 @@
   <img class="app-icon" src="favicon.png" alt="" />
   <h1>Hand Landmark Tracker</h1>
   <span id="buildInfo"></span>
+  <!-- The website: Hand Tracker on Google Play (the user, 2026-12-26: "Add a "Get it on Google Play" button that's easy to
+       see on phones and computers"), shown by download-menu.js, which puts Google's badge in it: not in the apps. -->
+  <a id="playBadge" href="https://play.google.com/store/apps/details?id=com.handtracker.app" target="_blank" rel="noopener" hidden></a>
   <span class="spacer"></span>
   <span id="fpsBadge">FPS: —</span>
+  <!-- The website: what all of it does (overview.html; the user, 2026-12-26: "Add the hand tracker overview as another page
+       but the first one"), shown by download-menu.js: the apps don't have the page. -->
+  <a id="overviewLink" class="header-link" href="overview.html" target="_blank" rel="noopener" hidden>Overview ↗</a>
   <a class="header-link" href="viewer.html" target="_blank" rel="noopener">Recording Converter ↗</a>
   <!-- 3D models (models.html: the user, 2026-12-01, photogrammetry's and scanning apps' models looked around and
        shown with the live hands): a window of its own in the computer apps, the page in place on the phones. -->

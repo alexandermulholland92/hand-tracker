@@ -252,6 +252,12 @@ freely, subject to the following restrictions:
    distribution.
 ```
 
+## Google Play's badge
+
+`google-play-badge.png` is Google's "Get it on Google Play" badge, unchanged, shown on the website and in the README under
+[Google's rules for it](https://partnermarketinghub.withgoogle.com/brands/google-play/google-play/lockups-icons-badges/).
+Hand Tracker's licence doesn't cover it. Google Play and the Google Play logo are trademarks of Google LLC.
+
 ## Microsoft's Kinect software (not included)
 
 None of Microsoft's Kinect software is part of Hand Tracker. On Windows the Kinects' helpers
