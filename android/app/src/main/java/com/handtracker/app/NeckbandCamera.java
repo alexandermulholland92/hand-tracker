@@ -10,8 +10,6 @@ import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
-import android.graphics.SurfaceTexture;
-import android.hardware.Camera;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
@@ -29,6 +27,7 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.util.Range;
 import android.util.Size;
+import android.view.Surface;
 import android.webkit.WebView;
 
 import androidx.core.content.ContextCompat;
@@ -59,21 +58,24 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 /**
  * NeckbandCamera — the camera of VITURE's Pro Neckband, for every app's pages (the user, 2026-12-24: "when i tried using
  * hand tracker on the neckband the camera wouldn't load", "make a way to bypass the limitations and make the camera usable").
  *
  * The neckband leaves its camera out of the list Android gives any app but VITURE's own, and a page can only open what's
- * listed. Asked for by its number it opens for an app that's allowed the camera, as any does: so it's opened here, and
- * assets/neckband-camera.js, put into each page as it starts, lists it there and hands its pictures over as an ordinary
- * camera's. Android asks the person first, as always. VITURE's hand gestures come before an app: while they use the
- * camera it can't be opened, and it's taken away when they want it. On any other device nothing of this is there.
+ * listed. Asked for by its number, Android's camera service opens it for an app that's allowed the camera, as any does: so
+ * it's opened here, and assets/neckband-camera.js, put into each page as it starts, lists it there and hands its pictures
+ * over as an ordinary camera's. Android asks the person first, as always. VITURE's hand gestures come before an app: while
+ * they use the camera it can't be opened, and it's taken away when they want it. On any other device nothing of this is
+ * there.
  *
  * On a neckband all of this is there, whatever Android says of the camera as the app starts: its software and its WebView
- * update themselves (the user, 2026-12-25, the morning after it had worked: "it still shows no camera in hand tracker"). So
- * it's looked for each time it's opened, in Android's newer way and then in its older one, and when neither opens it the
- * page says what Android answered.
+ * update themselves (the user, 2026-12-25, the morning after it had worked: "it still shows no camera in hand tracker";
+ * its software of November 2026 refuses it in Java, by its number too). So it's looked for each time it's opened, in
+ * Android's native way (NeckbandLens, which asks the camera service itself) and then in its Java one, and when neither
+ * opens it the page says what Android answered.
  *
  * The page asks through its neckbandCamera.postMessage, and hears back in its onmessage:
  *   { who, w, fps, place } the next picture for that opening of it (a number the page made up), w wide or more: an
@@ -162,7 +164,7 @@ public class NeckbandCamera extends Plugin {
         return " (Neckband software " + Build.VERSION.INCREMENTAL + ", WebView " + (web == null ? "unknown" : web.versionName) + ")";
     }
 
-    private static String said(Exception e) {
+    private static String said(Throwable e) {
         return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
     }
 
@@ -174,25 +176,13 @@ public class NeckbandCamera extends Plugin {
         }
     }
 
-    // Its number: 0, or, should its software number it otherwise, the first that's there and isn't listed.
-    private static String number(Context context) {
-        for (int i = 0; i < 10; i++) {
-            String number = String.valueOf(i);
-            try {
-                if (sizes(manager(context).getCameraCharacteristics(number)).length > 0 && (i == 0 || !listed(context, number))) return number;
-            } catch (Exception ignored) {
-                // (none of that number, or not for this app)
-            }
-        }
-        return CAMERA;
-    }
-
     // neckband-camera.js, told which camera it is, and whether Android lists it after all (a page then has it without this).
     private static String script(Context context) throws Exception {
         Size s = new Size(1280, 960);
         try {
-            s = sizeFor(sizes(manager(context).getCameraCharacteristics(number(context))), Integer.MAX_VALUE);
-        } catch (Exception e) {
+            NeckbandLens.load();
+            s = sizeFor(NeckbandLens.about(CAMERA)[0], Integer.MAX_VALUE);
+        } catch (Exception | LinkageError e) {
             Log.w(LOG, "Android doesn't know it now", e);
         }
         JSONObject camera = new JSONObject().put("id", "neckband-" + CAMERA).put("name", "Neckband's camera").put("listed", listed(context, CAMERA))
@@ -216,22 +206,17 @@ public class NeckbandCamera extends Plugin {
 
     // Its opening here, for all of theirs.
     private static final class Opening {
-        CameraCharacteristics about;
-        Size[] sizes; // (all it has)
+        int[] sizes, speeds; // (all it has: a width and a height in turn; pictures a second, from and to in turn)
         Size size;
         int width, fps, asked, refused, last = TRIES; // (how often it's been asked for; the last time that was refused; when that's enough)
-        boolean warm, over;
+        boolean warm, over, lens; // (lens: open in the native way)
         long heard; // (when it last gave a picture)
-        String first; // (why Android's newer way didn't open it: it's tried in the older one)
+        String first; // (why Android's native way didn't open it: it's tried in the Java one)
         CameraDevice device;
         CameraCaptureSession session;
         CaptureRequest.Builder request;
         ImageReader reader;
         Image latest;
-        Camera old; // (the older way, and what it needs: somewhere to show its pictures, and the latest, NV21)
-        SurfaceTexture nowhere;
-        byte[] picture;
-        long at;
     }
 
     private static Handler thread;
@@ -276,7 +261,7 @@ public class NeckbandCamera extends Plugin {
             w.waits = true;
             w.asked = SystemClock.uptimeMillis();
             if (now == null || now.fps < w.fps || (now.size != null && now.size.getWidth() < sizeFor(now.sizes, w.width).getWidth())) open(context);
-            else if (now.latest != null || now.picture != null) give(now);
+            else if (now.latest != null) give(now);
         } catch (JSONException e) {
             Log.w(LOG, "Not a question: " + what);
         }
@@ -301,11 +286,10 @@ public class NeckbandCamera extends Plugin {
             w.had = pictures;
         }
         final int w = o.size.getWidth(), h = o.size.getHeight(), size = w * h * 3 / 2;
-        final long at = o.old == null ? o.latest.getTimestamp() / 1000 : o.at;
+        final long at = o.latest.getTimestamp() / 1000;
         final byte[] out = spare.length == size + TAIL ? spare : new byte[size + TAIL];
         spare = new byte[0];
-        if (o.old == null) pack(o.latest.getPlanes(), w, h, out);
-        else swap(o.picture, w * h, size, out);
+        pack(o.latest.getPlanes(), w, h, out);
         ui.post(() -> {
             for (Want one : to) {
                 ByteBuffer.wrap(out, size, TAIL).putInt(one.who).putInt(w).putInt(h).putLong(at);
@@ -332,15 +316,6 @@ public class NeckbandCamera extends Plugin {
             }
     }
 
-    // The older way's, NV21: the same, with each pair of colours the other way round.
-    private static void swap(byte[] from, int colours, int size, byte[] out) {
-        System.arraycopy(from, 0, out, 0, colours);
-        for (int i = colours; i < size; i += 2) {
-            out[i] = from[i + 1];
-            out[i + 1] = from[i];
-        }
-    }
-
     private static byte[] bytes(Image.Plane p, byte[] had) {
         ByteBuffer b = p.getBuffer().duplicate();
         byte[] to = had.length >= b.remaining() ? had : new byte[b.remaining()];
@@ -348,19 +323,14 @@ public class NeckbandCamera extends Plugin {
         return to;
     }
 
-    private static Size[] sizes(CameraCharacteristics about) {
-        return about.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).getOutputSizes(ImageFormat.YUV_420_888);
-    }
-
     // Its size nearest to that width; of those as wide, the tallest: the most of what it sees.
-    private static Size sizeFor(Size[] all, int width) {
-        Size best = null;
-        for (Size s : all) {
-            if (best == null) best = s;
-            long d = Math.abs((long) s.getWidth() - width) - Math.abs((long) best.getWidth() - width);
-            if (d < 0 || (d == 0 && s.getHeight() > best.getHeight())) best = s;
+    private static Size sizeFor(int[] all, int width) {
+        int best = 0;
+        for (int i = 2; i < all.length; i += 2) {
+            long d = Math.abs((long) all[i] - width) - Math.abs((long) all[best] - width);
+            if (d < 0 || (d == 0 && all[i + 1] > all[best + 1])) best = i;
         }
-        return best;
+        return new Size(all[best], all[best + 1]);
     }
 
     // Opened for all who want it: as wide and as fast as the most any of them asks for.
@@ -376,24 +346,62 @@ public class NeckbandCamera extends Plugin {
         thread().postDelayed(() -> watch(context, o), 1000);
     }
 
-    @SuppressLint("MissingPermission") // (looked at in heard())
     private static void start(Context context, Opening o) {
         if (o.over) return;
         final int nth = ++o.asked;
         if (o.first != null) {
-            startOld(context, o, nth);
+            startJava(context, o, nth);
             return;
         }
         try {
-            String number = number(context);
-            o.about = manager(context).getCameraCharacteristics(number);
-            o.sizes = sizes(o.about);
+            NeckbandLens.load();
+            int no = NeckbandLens.open(CAMERA);
+            if (no == NeckbandLens.IN_USE || no == NeckbandLens.TOO_MANY_IN_USE) taken(context, o, nth);
+            else if (no != 0) failed(context, o, NeckbandLens.said(no));
+            else {
+                o.lens = true;
+                int[][] about = NeckbandLens.about(CAMERA);
+                o.sizes = about[0];
+                o.speeds = about[1];
+                o.size = sizeFor(o.sizes, o.width);
+                roll(context, o, surface(o));
+            }
+        } catch (Exception | LinkageError e) {
+            failed(context, o, said(e));
+        }
+    }
+
+    // It gives no picture so: it's tried in Android's Java way, and after that the pages are told what Android said to both.
+    private static void failed(Context context, Opening o, String why) {
+        if (o.over) return;
+        Log.w(LOG, (o.first == null ? "The native way: " : "The Java way: ") + why);
+        if (o.latest != null) lost(o, 500, "The neckband's camera stopped: " + why + ".");
+        else if (o.first != null) lost(o, 500, "The neckband's camera couldn't be opened: " + o.first + "; in Android's Java way: " + why + ".");
+        else {
+            shut(o);
+            o.first = why;
+            o.last = o.asked + TRIES;
+            o.heard = SystemClock.uptimeMillis();
+            start(context, o);
+        }
+    }
+
+    // Android's Java way: the one its software of March 2026 opened it in.
+    @SuppressLint("MissingPermission") // (looked at in heard())
+    private static void startJava(Context context, Opening o, int nth) {
+        try {
+            CameraCharacteristics about = manager(context).getCameraCharacteristics(CAMERA);
+            // (its software of November 2026 gives one that's plugged in instead)
+            if (Integer.valueOf(CameraCharacteristics.LENS_FACING_EXTERNAL).equals(about.get(CameraCharacteristics.LENS_FACING))) throw new IllegalStateException("another camera");
+            Size[] sizes = about.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).getOutputSizes(ImageFormat.YUV_420_888);
+            Range<Integer>[] speeds = about.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            o.sizes = Arrays.stream(sizes).flatMapToInt((s) -> IntStream.of(s.getWidth(), s.getHeight())).toArray();
+            o.speeds = Arrays.stream(speeds).flatMapToInt((r) -> IntStream.of(r.getLower(), r.getUpper())).toArray();
             o.size = sizeFor(o.sizes, o.width);
-            // (what it's told once it's being tried in the older way is of no use any more: Android says a refusal twice)
-            manager(context).openCamera(number, new CameraDevice.StateCallback() {
+            manager(context).openCamera(CAMERA, new CameraDevice.StateCallback() {
                 @Override
                 public void onOpened(CameraDevice camera) {
-                    if (o.over || o.first != null) {
+                    if (o.over) {
                         camera.close();
                         return;
                     }
@@ -404,100 +412,26 @@ public class NeckbandCamera extends Plugin {
                 @Override
                 public void onDisconnected(CameraDevice camera) {
                     camera.close();
-                    if (o.first == null) lost(o, 409, BUSY);
+                    lost(o, 409, BUSY);
                 }
 
                 @Override
                 public void onError(CameraDevice camera, int error) {
                     camera.close();
-                    if (o.first != null) return;
-                    if (error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE) taken(context, o, nth, null);
+                    if (error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE) taken(context, o, nth);
                     else failed(context, o, "error " + error);
                 }
             }, thread());
         } catch (Exception e) {
             int reason = e instanceof CameraAccessException ? ((CameraAccessException) e).getReason() : 0;
-            if (reason == CameraAccessException.CAMERA_IN_USE || reason == CameraAccessException.MAX_CAMERAS_IN_USE) taken(context, o, nth, null);
+            if (reason == CameraAccessException.CAMERA_IN_USE || reason == CameraAccessException.MAX_CAMERAS_IN_USE) taken(context, o, nth);
             else failed(context, o, said(e));
         }
     }
 
-    // It gives no picture so: it's tried in Android's older way, and after that the pages are told what Android said to both.
-    private static void failed(Context context, Opening o, String why) {
-        if (o.over) return;
-        Log.w(LOG, (o.first == null ? "The newer way: " : "The older way: ") + why);
-        if (o.latest != null || o.picture != null) lost(o, 500, "The neckband's camera stopped: " + why + ".");
-        else if (o.first != null) lost(o, 500, "The neckband's camera couldn't be opened: " + o.first + "; in Android's older way: " + why + ".");
-        else {
-            shut(o);
-            o.first = why;
-            o.last = o.asked + TRIES;
-            o.heard = SystemClock.uptimeMillis();
-            start(context, o);
-        }
-    }
-
-    // Android's older way (android.hardware.Camera): the same camera, by the same number, with the same permission. Not
-    // tried on the neckband yet: with its software of March 2026 the newer way opens it.
-    private static void startOld(Context context, Opening o, int nth) {
-        try {
-            o.old = Camera.open(Integer.parseInt(number(context)));
-        } catch (Exception e) {
-            taken(context, o, nth, said(e)); // (it doesn't say whether it's in use)
-            return;
-        }
-        try {
-            Camera.Parameters p = o.old.getParameters();
-            List<Size> all = new ArrayList<>();
-            for (Camera.Size s : p.getSupportedPreviewSizes()) all.add(new Size(s.width, s.height));
-            Size size = sizeFor(all.toArray(new Size[0]), o.width);
-            p.setPreviewSize(size.getWidth(), size.getHeight());
-            p.setPreviewFormat(ImageFormat.NV21);
-            o.old.setParameters(p);
-            o.sizes = all.toArray(new Size[0]);
-            o.size = size;
-            rollOld(o);
-            o.old.setErrorCallback((error, camera) -> {
-                if (error == Camera.CAMERA_ERROR_EVICTED) lost(o, 409, BUSY);
-                else failed(context, o, "error " + error);
-            });
-            o.old.setPreviewTexture(o.nowhere = new SurfaceTexture(0)); // (it films only with somewhere to show it)
-            for (int i = 0; i < 3; i++) o.old.addCallbackBuffer(new byte[size.getWidth() * size.getHeight() * 3 / 2]);
-            o.old.setPreviewCallbackWithBuffer((picture, camera) -> {
-                if (o.over || picture == null) return;
-                if (o.picture != null) camera.addCallbackBuffer(o.picture);
-                o.picture = picture;
-                o.at = SystemClock.elapsedRealtimeNanos() / 1000;
-                o.heard = SystemClock.uptimeMillis();
-                pictures++;
-                give(o);
-            });
-            o.old.startPreview();
-        } catch (Exception e) {
-            failed(context, o, said(e));
-        }
-    }
-
-    // roll()'s, for the older way.
-    private static void rollOld(Opening o) {
-        try {
-            Camera.Parameters p = o.old.getParameters();
-            int fps = 1000 * (o.warm ? Math.min(o.fps, WARM_FPS) : o.fps);
-            int[] best = null;
-            for (int[] r : p.getSupportedPreviewFpsRange()) {
-                int d = best == null ? -1 : Math.abs(r[1] - fps) - Math.abs(best[1] - fps);
-                if (d < 0 || (d == 0 && r[0] < best[0])) best = r;
-            }
-            p.setPreviewFpsRange(best[0], best[1]);
-            o.old.setParameters(p);
-        } catch (Exception e) {
-            Log.w(LOG, "As many pictures a second as it likes", e);
-        }
-    }
-
     // In use: by an app of ours, it lets go of it or answers with its name; otherwise it's tried again for a moment (one
-    // being closed just now), and then it's VITURE's gestures or an app that isn't ours (or why, where Android said more).
-    private static void taken(Context context, Opening o, int nth, String why) {
+    // being closed just now), and then it's VITURE's gestures or an app that isn't ours.
+    private static void taken(Context context, Opening o, int nth) {
         if (o.over || nth <= o.refused) return; // (Android says so twice)
         o.refused = nth;
         Intent ask = new Intent(LET_GO).addFlags(Intent.FLAG_RECEIVER_FOREGROUND | Intent.FLAG_RECEIVER_REGISTERED_ONLY)
@@ -509,8 +443,7 @@ public class NeckbandCamera extends Plugin {
                 if (nth != o.asked) return;
                 if (has != null) lost(o, 409, has + " is using the neckband's camera. Stop it there, then try again.");
                 else if (nth < o.last) thread().postDelayed(() -> start(context, o), AGAIN_MS);
-                else if (why == null) lost(o, 409, BUSY);
-                else failed(context, o, why);
+                else lost(o, 409, BUSY);
             }
         }, thread(), 0, null, null);
     }
@@ -524,7 +457,7 @@ public class NeckbandCamera extends Plugin {
         ContextCompat.registerReceiver(context, new BroadcastReceiver() {
             @Override
             public void onReceive(Context c, Intent ask) {
-                if (now == null || (now.device == null && now.old == null) || context.getPackageName().equals(ask.getStringExtra("from"))) return;
+                if (now == null || (now.device == null && !now.lens) || context.getPackageName().equals(ask.getStringExtra("from"))) return;
                 if (ask.getIntExtra("place", 0) > place(true)) lost(now, 409, BUSY);
                 else setResultData(context.getApplicationInfo().loadLabel(context.getPackageManager()).toString());
             }
@@ -540,31 +473,37 @@ public class NeckbandCamera extends Plugin {
         return most;
     }
 
+    // Where its pictures go, and what's done with each.
+    private static Surface surface(Opening o) {
+        o.reader = ImageReader.newInstance(o.size.getWidth(), o.size.getHeight(), ImageFormat.YUV_420_888, 3);
+        o.reader.setOnImageAvailableListener((r) -> {
+            Image next = o.over || r != o.reader ? null : r.acquireLatestImage();
+            if (next == null) return;
+            if (o.latest != null) o.latest.close();
+            o.latest = next;
+            o.heard = SystemClock.uptimeMillis();
+            pictures++;
+            give(o);
+        }, thread());
+        return o.reader.getSurface();
+    }
+
     private static void film(Context context, Opening o) {
         try {
-            o.reader = ImageReader.newInstance(o.size.getWidth(), o.size.getHeight(), ImageFormat.YUV_420_888, 3);
-            o.reader.setOnImageAvailableListener((r) -> {
-                Image next = o.over || o.first != null ? null : r.acquireLatestImage();
-                if (next == null) return;
-                if (o.latest != null) o.latest.close();
-                o.latest = next;
-                o.heard = SystemClock.uptimeMillis();
-                pictures++;
-                give(o);
-            }, thread());
+            Surface into = surface(o);
             o.request = o.device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-            o.request.addTarget(o.reader.getSurface());
-            o.device.createCaptureSession(Collections.singletonList(o.reader.getSurface()), new CameraCaptureSession.StateCallback() {
+            o.request.addTarget(into);
+            o.device.createCaptureSession(Collections.singletonList(into), new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession session) {
-                    if (o.over || o.first != null) return;
+                    if (o.over) return;
                     o.session = session;
-                    roll(context, o);
+                    roll(context, o, null);
                 }
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession session) {
-                    if (o.first == null) failed(context, o, "it didn't start");
+                    failed(context, o, "it didn't start");
                 }
             }, thread());
         } catch (Exception e) {
@@ -572,17 +511,21 @@ public class NeckbandCamera extends Plugin {
         }
     }
 
-    // As many pictures a second as asked for (half of 30 once it's too warm), and fewer in the dark if it can, each one brighter.
-    private static void roll(Context context, Opening o) {
-        int fps = o.warm ? Math.min(o.fps, WARM_FPS) : o.fps;
-        Range<Integer>[] all = o.about.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-        Range<Integer> best = null;
-        for (Range<Integer> r : all == null ? new Range[0] : all) {
-            int d = best == null ? -1 : Math.abs(r.getUpper() - fps) - Math.abs(best.getUpper() - fps);
-            if (d < 0 || (d == 0 && r.getLower() < best.getLower())) best = r;
+    // As many pictures a second as asked for (half of 30 once it's too warm), and fewer in the dark if it can, each one
+    // brighter. (into: where to, for the native way to start.)
+    private static void roll(Context context, Opening o, Surface into) {
+        int fps = o.warm ? Math.min(o.fps, WARM_FPS) : o.fps, best = -1;
+        for (int i = 0; i < o.speeds.length; i += 2) {
+            int d = best < 0 ? -1 : Math.abs(o.speeds[i + 1] - fps) - Math.abs(o.speeds[best + 1] - fps);
+            if (d < 0 || (d == 0 && o.speeds[i] < o.speeds[best])) best = i;
         }
         try {
-            if (best != null) o.request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, best);
+            if (o.lens) {
+                int no = best < 0 ? NeckbandLens.film(into, 0, 0) : NeckbandLens.film(into, o.speeds[best], o.speeds[best + 1]);
+                if (no != 0) failed(context, o, "it didn't start: " + NeckbandLens.said(no));
+                return;
+            }
+            if (best >= 0) o.request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(o.speeds[best], o.speeds[best + 1]));
             o.session.setRepeatingRequest(o.request.build(), null, thread());
         } catch (Exception e) {
             failed(context, o, "it didn't start: " + said(e));
@@ -598,17 +541,19 @@ public class NeckbandCamera extends Plugin {
     private static void watch(Context context, Opening o) {
         if (o.over) return;
         long t = SystemClock.uptimeMillis();
-        if (t - o.heard > LATE_MS) failed(context, o, "it gives no picture");
+        int told = o.lens ? NeckbandLens.state() : 0;
+        if (told < 0) lost(o, 409, BUSY);
+        else if (told > 0) failed(context, o, "error " + told);
+        else if (t - o.heard > LATE_MS) failed(context, o, "it gives no picture");
         if (o.over) return;
         wanted.values().removeIf((w) -> !w.waits && t - w.asked > GONE_MS);
         if (wanted.isEmpty()) {
             end(o);
             return;
         }
-        if (!o.warm && (o.session != null || o.old != null) && tooWarm(context)) {
+        if (!o.warm && (o.session != null || o.lens) && tooWarm(context)) {
             o.warm = true;
-            if (o.old == null) roll(context, o);
-            else rollOld(o);
+            roll(context, o, null);
         }
         thread().postDelayed(() -> watch(context, o), 1000);
     }
@@ -628,11 +573,11 @@ public class NeckbandCamera extends Plugin {
     }
 
     private static void shut(Opening o) {
+        if (o.lens) NeckbandLens.close();
         if (o.device != null) o.device.close();
         if (o.latest != null) o.latest.close();
         if (o.reader != null) o.reader.close();
-        if (o.old != null) o.old.release();
-        if (o.nowhere != null) o.nowhere.release();
+        o.lens = false;
         o.device = null;
         o.session = null;
         o.latest = null;

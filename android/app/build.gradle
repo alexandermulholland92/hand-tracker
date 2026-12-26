@@ -158,7 +158,9 @@ android {
         play.manifest.srcFile "src/full/AndroidManifest.xml"
         playDebug.manifest.srcFile "src/play/AndroidManifest.xml"
         playRelease.manifest.srcFile "src/play/AndroidManifest.xml"
-        // (every app's: the neckband's camera for its pages, NeckbandCamera.java's)
+        // (every app's: the neckband's camera for its pages, NeckbandCamera.java's, and its library, NeckbandLens.java's,
+        // which scripts/build-neckband-lens.js builds)
+        main.jniLibs.srcDirs = ["src/neckband/jniLibs"]
         main.assets.srcDirs = ["src/neckband/assets"]
         full.assets.srcDirs = ["src/main/assets"]
         mouse.assets.srcDirs = ["src/mouse/assets"]

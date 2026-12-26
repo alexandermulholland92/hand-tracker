@@ -1158,7 +1158,7 @@ async function checkNeckbandCamera() {
 
     // It can't be opened at all: what Android said is on the page, as it is. And a neckband whose page didn't get the
     // camera says why there.
-    Object.assign(neckband, { status: 500, why: "The neckband's camera couldn't be opened: Unknown camera ID 0; in Android's older way: error 1. (Neckband software 1, WebView 2)" });
+    Object.assign(neckband, { status: 500, why: "The neckband's camera couldn't be opened: disabled (-10012); in Android's Java way: No available camera. (Neckband software 1, WebView 2)" });
     await main.win.loadURL(page("&neckband=1"));
     out.broken = await js(says);
     neckband.status = 0;
@@ -1208,7 +1208,7 @@ async function checkNeckbandCamera() {
   check("...behind another app that wants it, it waits and goes on once it's in view again; out of view for 5 seconds it lets go of it, and is back with it as soon as it's looked at; put out of it, it asks after the other app till it's touched",
     !out.error && out.places.join() === "1,2,0,2" && out.behind === "0,live" && out.back === "live,true" && out.after > 4500 && out.after < 6500 && out.away[0] === 0 && out.away[1] <= 4 && out.found > 0 && out.found < 3000, detail);
   check("...when it can't be opened at all, the page says what Android answered and with which software; a page that didn't get it says so too, not that there's no camera",
-    !out.error && broken[0] === "The neckband's camera couldn't be opened: Unknown camera ID 0; in Android's older way: error 1. (Neckband software 1, WebView 2)" && broken.includes("Retry") &&
+    !out.error && broken[0] === "The neckband's camera couldn't be opened: disabled (-10012); in Android's Java way: No available camera. (Neckband software 1, WebView 2)" && broken.includes("Retry") &&
       without[0] === "The neckband's camera can't be used here. The page didn't take it. (Neckband software 1, WebView 2)" && without.includes("Retry"), detail);
   check("...in a WebView without MediaStreamTrackGenerator it's there all the same, in its own colours, and let go of when stopped; listed by its software after all, it's in the list once",
     !out.error && canvas.made === "undefined" && canvas.tracks && JSON.stringify(canvas.size) === "[640,480]" && canvas.colours.every((c, i) => c.every((v, k) => Math.abs(v - colours[i][k]) <= 8)) &&

@@ -103,6 +103,8 @@ app/src/clustercall/assets
 app/src/cluster/assets
 app/src/play/assets
 app/src/cluster/jniLibs
+# (the Pro Neckband's camera's library: built by scripts/build-neckband-lens.js)
+app/src/neckband/jniLibs
 # (COLMAP + OpenMVS for phones: got by scripts/get-photogrammetry-android.js)
 app/src/photogrammetry/jniLibs
 

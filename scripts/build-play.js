@@ -14,7 +14,7 @@
  * 2. assembles Google Play's web files into android/app/src/play/assets (build-web.js --play), with those settings
  * 3. gets COLMAP and OpenMVS for phones (scripts/get-photogrammetry-android.js)
  * 4. runs Gradle's bundlePlayRelease with Android Studio's JDK and your Android SDK, checks the bundle's native
- *    libraries (COLMAP and OpenMVS for 64- and 32-bit phones, and no Brush), and copies it to dist/
+ *    libraries (COLMAP, OpenMVS and the neckband's camera for 64- and 32-bit phones, and no Brush), and copies it to dist/
  *
  * Build it from what's committed (a clean copy: git worktree), so nothing unfinished in this folder goes to Google Play.
  * Needs Android Studio (or JAVA_HOME + ANDROID_HOME pointing at a JDK 17+ and an Android SDK).
@@ -65,6 +65,8 @@ for (const f of ["remote-core.js", "ops-sessions.js", "rig-live.js"]) {
 
 // (COLMAP + OpenMVS: its 3D models built on the phone)
 run("node scripts/get-photogrammetry-android.js");
+// (and its small library for the Pro Neckband's camera)
+run("node scripts/build-neckband-lens.js");
 
 const gradlew = `"${path.join(ANDROID, isWin ? "gradlew.bat" : "gradlew")}"`;
 run(`${gradlew} bundlePlayRelease`, ANDROID);
@@ -87,7 +89,7 @@ function namesIn(zip) {
 }
 const libs = namesIn(aab).filter((n) => n.startsWith("base/lib/"));
 for (const abi of ["arm64-v8a", "armeabi-v7a"]) {
-  for (const lib of ["libcolmap.so", "libopenmvs.so"]) if (!libs.includes(`base/lib/${abi}/${lib}`)) throw new Error(`The bundle has no ${lib} for ${abi} phones.`);
+  for (const lib of ["libcolmap.so", "libopenmvs.so", "libneckbandlens.so"]) if (!libs.includes(`base/lib/${abi}/${lib}`)) throw new Error(`The bundle has no ${lib} for ${abi} phones.`);
 }
 if (libs.some((n) => n.endsWith("/libbrush.so"))) throw new Error("The bundle has Brush's trainer in it: Google Play's Hand Tracker trains no splats.");
 const out = path.join(ROOT, "dist", `HandTracker-${version}-unsigned.aab`);

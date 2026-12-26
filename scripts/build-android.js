@@ -122,6 +122,8 @@ const fresh = (...flavors) => {
 const gradlew = `"${path.join(ANDROID, isWin ? "gradlew.bat" : "gradlew")}"`;
 // (COLMAP + OpenMVS for Hand Tracker's and 3D Models' own builds on the phone: scripts/get-photogrammetry-android.js)
 run("node scripts/get-photogrammetry-android.js");
+// (every app's own small library for the Pro Neckband's camera, for each kind of chip: scripts/build-neckband-lens.js)
+run("node scripts/build-neckband-lens.js");
 fresh("full", "mouse", "remote", "converter", "models", "plants", "clustercall");
 run(`${gradlew} assembleFullDebug assembleMouseDebug assembleRemoteDebug assembleConverterDebug assembleModelsDebug assemblePlantsDebug assembleClustercallDebug`, ANDROID);
 // (on its own: only the Cluster app has Python, which Gradle adds to every app it builds in the same run; its own
@@ -137,7 +139,8 @@ fs.mkdirSync(path.join(ROOT, "dist"), { recursive: true });
 const copyApk = (flavor, name) => {
   const apk = path.join(ANDROID, "app", "build", "outputs", "apk", flavor, "debug", `app-${flavor}-debug.apk`);
   const out = path.join(ROOT, "dist", `${name}-${version}.apk`);
-  if (!fs.readFileSync(apk).includes("assets/neckband-camera.js")) throw new Error(`${name} lacks the neckband's camera (android/app/src/neckband/assets)`);
+  const made = fs.readFileSync(apk);
+  for (const part of ["assets/neckband-camera.js", "libneckbandlens.so"]) if (!made.includes(part)) throw new Error(`${name} lacks the neckband's camera (${part}: android/app/src/neckband)`);
   fs.copyFileSync(apk, out);
   console.log(`APK ready: ${path.relative(ROOT, out)} (${(fs.statSync(out).size / 1024 / 1024).toFixed(1)} MB)`);
 };
