@@ -22,7 +22,7 @@
  * 5. copies the results to dist/HandTracker-<version>.apk, dist/HandMouse-<version>.apk,
  *    dist/RemoteRecording-<version>.apk, dist/RecordingConverter-<version>.apk,
  *    dist/PlantFungusNamer-<version>.apk (Plant & Fungus Namer: the "plants" flavor, only its own few files,
- *    build-web.js --plants, made as Hand Mouse is),
+ *    build-web.js --plants, made as Hand Mouse is), dist/SignReader-<version>.apk (Sign Reader: "signs", the same way),
  *    dist/Cluster-<version>.apk (Cluster: the "cluster" flavor, only its own few files with
  *    cluster.html as index.html, build-web.js --cluster, made as Hand Mouse is) and
  *    dist/Cluster32-<version>.apk (Cluster for 32-bit Android), dist/HandTracker32-<version>.apk (Hand Tracker for
@@ -72,11 +72,13 @@ const MAIN_ASSETS = path.join(ANDROID, "app", "src", "main", "assets");
 const MOUSE_ASSETS = path.join(ANDROID, "app", "src", "mouse", "assets");
 run(`node scripts/build-web.js --hand-mouse --out "${path.join(MOUSE_ASSETS, "public")}"`);
 for (const f of ["capacitor.config.json", "capacitor.plugins.json"]) fs.copyFileSync(path.join(MAIN_ASSETS, f), path.join(MOUSE_ASSETS, f));
-// Plant & Fungus Namer: its page and the few files it loads (build-web.js --plants).
-const PLANTS_ASSETS = path.join(ANDROID, "app", "src", "plants", "assets");
-fs.rmSync(PLANTS_ASSETS, { recursive: true, force: true });
-run(`node scripts/build-web.js --plants --out "${path.join(PLANTS_ASSETS, "public")}"`);
-for (const f of ["capacitor.config.json", "capacitor.plugins.json"]) fs.copyFileSync(path.join(MAIN_ASSETS, f), path.join(PLANTS_ASSETS, f));
+// Plant & Fungus Namer and Sign Reader: each its page and the few files it loads (build-web.js --plants, --signs).
+for (const flavor of ["plants", "signs"]) {
+  const assets = path.join(ANDROID, "app", "src", flavor, "assets");
+  fs.rmSync(assets, { recursive: true, force: true });
+  run(`node scripts/build-web.js --${flavor} --out "${path.join(assets, "public")}"`);
+  for (const f of ["capacitor.config.json", "capacitor.plugins.json"]) fs.copyFileSync(path.join(MAIN_ASSETS, f), path.join(assets, f));
+}
 // Remote Recording (its rig is Hand Tracker's page) and Recording Converter: all of Hand Tracker's
 // files, each opening on its own page (Capacitor's server.appStartPath).
 // Cluster: its page as index.html and the few files it loads (build-web.js --cluster).
@@ -103,6 +105,8 @@ for (const [flavor, page] of [["remote", "/remote-recording.html"], ["converter"
   const assets = path.join(ANDROID, "app", "src", flavor, "assets");
   fs.rmSync(assets, { recursive: true, force: true });
   fs.cpSync(path.join(MAIN_ASSETS, "public"), path.join(assets, "public"), { recursive: true });
+  // (without Sign Reader's face and body finder, 23 MB: none of these pages opens Sign Reader)
+  for (const f of ["vendor/@mediapipe/tasks-vision", "models/pose_landmarker_lite.task", "models/face_landmarker.task"]) fs.rmSync(path.join(assets, "public", f), { recursive: true, force: true });
   fs.copyFileSync(path.join(MAIN_ASSETS, "capacitor.plugins.json"), path.join(assets, "capacitor.plugins.json"));
   const capConfig = JSON.parse(fs.readFileSync(path.join(MAIN_ASSETS, "capacitor.config.json"), "utf8"));
   capConfig.server = { ...(capConfig.server || {}), appStartPath: page };
@@ -124,8 +128,8 @@ const gradlew = `"${path.join(ANDROID, isWin ? "gradlew.bat" : "gradlew")}"`;
 run("node scripts/get-photogrammetry-android.js");
 // (every app's own small library for the Pro Neckband's camera, for each kind of chip: scripts/build-neckband-lens.js)
 run("node scripts/build-neckband-lens.js");
-fresh("full", "mouse", "remote", "converter", "models", "plants", "clustercall");
-run(`${gradlew} assembleFullDebug assembleMouseDebug assembleRemoteDebug assembleConverterDebug assembleModelsDebug assemblePlantsDebug assembleClustercallDebug`, ANDROID);
+fresh("full", "mouse", "remote", "converter", "models", "plants", "signs", "clustercall");
+run(`${gradlew} assembleFullDebug assembleMouseDebug assembleRemoteDebug assembleConverterDebug assembleModelsDebug assemblePlantsDebug assembleSignsDebug assembleClustercallDebug`, ANDROID);
 // (on its own: only the Cluster app has Python, which Gradle adds to every app it builds in the same run; its own
 // Transmission first, built once: scripts/build-transmission-android.js, the NDK's)
 run("node scripts/build-transmission-android.js");
@@ -153,7 +157,7 @@ run("node scripts/build-libtorrent-android.js --abi armeabi-v7a");
 fresh("cluster");
 run(`${gradlew} assembleClusterDebug -Pcluster32`, ANDROID);
 copyApk("cluster", "Cluster32");
-for (const [flavor, name] of [["full", "HandTracker"], ["mouse", "HandMouse"], ["remote", "RemoteRecording"], ["converter", "RecordingConverter"], ["models", "3DModels"], ["plants", "PlantFungusNamer"], ["clustercall", "ClusterCall"]]) {
+for (const [flavor, name] of [["full", "HandTracker"], ["mouse", "HandMouse"], ["remote", "RemoteRecording"], ["converter", "RecordingConverter"], ["models", "3DModels"], ["plants", "PlantFungusNamer"], ["signs", "SignReader"], ["clustercall", "ClusterCall"]]) {
   copyApk(flavor, name);
 }
 // Hand Tracker for 32-bit ARM phones and tablets (-Pfull32: their native libraries alone; the 64-bit one, copied above,

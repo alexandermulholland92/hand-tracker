@@ -35,13 +35,14 @@ jobs:
 
       - run: npm run dist
 
-      # Hand Mouse, Remote Recording, Recording Converter, 3D Models, Plant & Fungus Namer and Cluster: the same app,
-      # each with its own name, ID and page (scripts/dist.js --app).
+      # Hand Mouse, Remote Recording, Recording Converter, 3D Models, Plant & Fungus Namer, Sign Reader and Cluster: the
+      # same app, each with its own name, ID and page (scripts/dist.js --app).
       - run: node scripts/dist.js portable --app mouse
       - run: node scripts/dist.js portable --app remote
       - run: node scripts/dist.js portable --app converter
       - run: node scripts/dist.js portable --app models
       - run: node scripts/dist.js portable --app plants
+      - run: node scripts/dist.js portable --app signs
       - run: node scripts/dist.js portable --app cluster
       - run: node scripts/dist.js portable --app clustercall
 
@@ -122,6 +123,7 @@ jobs:
       - run: node scripts/dist.js deb --app converter
       - run: node scripts/dist.js deb --app models
       - run: node scripts/dist.js deb --app plants
+      - run: node scripts/dist.js deb --app signs
       - run: node scripts/dist.js deb --app cluster
       - run: node scripts/dist.js deb --app clustercall
 
@@ -133,6 +135,7 @@ jobs:
       - run: node scripts/dist.js deb --arm64 --app converter
       - run: node scripts/dist.js deb --arm64 --app models
       - run: node scripts/dist.js deb --arm64 --app plants
+      - run: node scripts/dist.js deb --arm64 --app signs
       - run: node scripts/dist.js deb --arm64 --app cluster
       - run: node scripts/dist.js deb --arm64 --app clustercall
 
@@ -141,12 +144,13 @@ jobs:
       # can read it and the Kinect's helper (its own check passing where it's installed), Remote
       # Recording and 3D Models with their own OAK and Kinect rules, Hand Mouse with its own virtual
       # mouse rule and no other, and all but Hand Mouse with their own rule for VITURE's glasses (*-viture.sh; Recording
-      # Converter, Plant & Fungus Namer, Cluster and Cluster Call no other); removing those five leaves Hand Tracker's.
+      # Converter, Plant & Fungus Namer, Sign Reader, Cluster and Cluster Call no other); removing those six leaves Hand
+      # Tracker's.
       - name: Install and remove the packages
         run: |
           set -x # (the log's last line: the check that didn't pass)
           sudo apt-get update -q
-          sudo apt-get install -y -q ./dist/hand-tracker_*_amd64.deb ./dist/hand-mouse_*_amd64.deb ./dist/remote-recording_*_amd64.deb ./dist/recording-converter_*_amd64.deb ./dist/3d-models_*_amd64.deb ./dist/plant-fungus-namer_*_amd64.deb ./dist/hand-tracker-cluster_*_amd64.deb ./dist/cluster-call_*_amd64.deb
+          sudo apt-get install -y -q ./dist/hand-tracker_*_amd64.deb ./dist/hand-mouse_*_amd64.deb ./dist/remote-recording_*_amd64.deb ./dist/recording-converter_*_amd64.deb ./dist/3d-models_*_amd64.deb ./dist/plant-fungus-namer_*_amd64.deb ./dist/sign-reader_*_amd64.deb ./dist/hand-tracker-cluster_*_amd64.deb ./dist/cluster-call_*_amd64.deb
           test -L /usr/bin/cluster-call
           test -d "/opt/Cluster Call/resources"
           test "$(ls /lib/udev/rules.d | grep cluster-call)" = 80-cluster-call-viture.rules
@@ -191,9 +195,15 @@ jobs:
           test -d "/opt/Plant & Fungus Namer/resources"
           grep -q '^Exec="/opt/Plant & Fungus Namer/plant-fungus-namer"' /usr/share/applications/plant-fungus-namer.desktop
           test "$(ls /lib/udev/rules.d | grep plant-fungus-namer)" = 80-plant-fungus-namer-viture.rules
-          sudo apt-get remove -y -q hand-mouse remote-recording recording-converter 3d-models plant-fungus-namer
+          test -L /usr/bin/sign-reader
+          test -x "$(readlink -f /usr/bin/sign-reader)"
+          test -d "/opt/Sign Reader/resources"
+          grep -q '^Exec="/opt/Sign Reader/sign-reader"' /usr/share/applications/sign-reader.desktop
+          test "$(ls /lib/udev/rules.d | grep sign-reader)" = 80-sign-reader-viture.rules
+          sudo apt-get remove -y -q hand-mouse remote-recording recording-converter 3d-models plant-fungus-namer sign-reader
           test ! -e "/opt/Recording Converter/resources"
           test ! -e "/opt/Plant & Fungus Namer/resources"
+          test ! -e "/opt/Sign Reader/resources"
           test ! -e "/opt/3D Models/resources"
           test ! -e /lib/udev/rules.d/80-3d-models-oak.rules
           test ! -e /lib/udev/rules.d/80-3d-models-kinect.rules
@@ -272,13 +282,13 @@ jobs:
           : > mac-build.log
           for cpu in "arm64:mac-arm64:arm64" "x64:mac:x86_64"; do
             flag="--${cpu%%:*}"; rest="${cpu#*:}"; dir="${rest%%:*}"; arch="${rest##*:}"
-            for app in ":Hand Tracker:com.handtracker.app" "mouse:Hand Mouse:com.handtracker.mouse" "remote:Remote Recording:com.handtracker.remote" "converter:Recording Converter:com.handtracker.converter" "models:3D Models:com.handtracker.models" "plants:Plant & Fungus Namer:com.handtracker.plants" "cluster:Cluster:com.handtracker.cluster" "clustercall:Cluster Call:com.handtracker.clustercall"; do
+            for app in ":Hand Tracker:com.handtracker.app" "mouse:Hand Mouse:com.handtracker.mouse" "remote:Remote Recording:com.handtracker.remote" "converter:Recording Converter:com.handtracker.converter" "models:3D Models:com.handtracker.models" "plants:Plant & Fungus Namer:com.handtracker.plants" "signs:Sign Reader:com.handtracker.signs" "cluster:Cluster:com.handtracker.cluster" "clustercall:Cluster Call:com.handtracker.clustercall"; do
               kind="${app%%:*}"; rest="${app#*:}"; name="${rest%%:*}"; id="${rest##*:}"
               node scripts/dist.js mac "$flag" ${kind:+--app "$kind"} 2>&1 | tee -a mac-build.log
               check "$dir" "$name" "$arch" "$id" "${cpu%%:*}"
             done
           done
-          echo "The Mac apps (Hand Tracker, Hand Mouse, Remote Recording, Recording Converter, 3D Models, Plant & Fungus Namer, Cluster, Cluster Call; Apple silicon and Intel) are signed, with the input helper and the right ffmpeg"
+          echo "The Mac apps (Hand Tracker, Hand Mouse, Remote Recording, Recording Converter, 3D Models, Plant & Fungus Namer, Sign Reader, Cluster, Cluster Call; Apple silicon and Intel) are signed, with the input helper and the right ffmpeg"
 
       # The end of a failed build's output, as an annotation on the run (anyone can read those;
       # the log needs signing in).
@@ -437,7 +447,9 @@ jobs:
           # converted to every motion format and read back, viewer.js), 3D Models (its own: a box
           # opened from an STL, kept in its library and read back, shown, saved in every format,
           # models.js), Plant & Fungus Namer (its own: a picture opened, full screen and back, and named with
-          # its model, downloaded as the app does, plant-namer-page.js) and Cluster (a Pi
+          # its model, downloaded as the app does, plant-namer-page.js), Sign Reader (its own: a drawn picture as
+          # the camera, full screen and back, a movement made by a formula read by its models, downloaded as the
+          # app does, sign-reader-page.js) and Cluster (a Pi
           # simulated here, cluster/node, reached through the app's Cluster plugin: cluster.js;
           # then this iPhone as a member, with its own Python, ffmpeg, the animal model's tools,
           # Transmission, and its FTP link to the simulated Pi's shared folder, pyftpdlib 2.2.0's).
@@ -449,7 +461,7 @@ jobs:
           PYTHONPATH="$PWD/pyftpdlib-2.2.0" HT_CLUSTER_FTP_FOLDERS="$PWD/ftp-shared/shared" "${{ steps.pi-python.outputs.python-path }}" cluster/node/ht_cluster.py --simulate --port 47830 > cluster-sim.log 2>&1 &
           # (the simulated Pi answering before the app asks it: started in the background, it takes a few seconds)
           for i in $(seq 1 60); do curl -s -m 5 -o /dev/null -H "X-HT-Cluster: 1" http://127.0.0.1:47830/api/node && break; sleep 1; done
-          for kind in mouse remote converter models plants cluster; do
+          for kind in mouse remote converter models plants signs cluster; do
             extra=""; wait=90
             if [ "$kind" = cluster ]; then
               extra="--python python-ios/Python.xcframework --ffmpeg build/ffmpeg-ios --ort build/ort-ios --wheels build/ios-wheels --transmission build/transmission-ios --libtorrent build/libtorrent-ios"; wait=300
@@ -483,8 +495,9 @@ jobs:
           mkdir -p Payload dist
           cp -R "$app" Payload/
           zip -qr "dist/HandTracker-$version-ios-unsigned.ipa" Payload
-          # Hand Mouse, Remote Recording, Recording Converter, 3D Models, Plant & Fungus Namer, Cluster and Cluster Call, made from it.
-          for both in mouse:HandMouse remote:RemoteRecording converter:RecordingConverter models:3DModels plants:PlantFungusNamer cluster:Cluster clustercall:ClusterCall; do
+          # Hand Mouse, Remote Recording, Recording Converter, 3D Models, Plant & Fungus Namer, Sign Reader, Cluster and Cluster Call,
+          # made from it.
+          for both in mouse:HandMouse remote:RemoteRecording converter:RecordingConverter models:3DModels plants:PlantFungusNamer signs:SignReader cluster:Cluster clustercall:ClusterCall; do
             extra=""
             [ "${both%%:*}" = cluster ] && extra="--python python-ios/Python.xcframework --ffmpeg build/ffmpeg-ios --ort build/ort-ios --wheels build/ios-wheels --transmission build/transmission-ios --libtorrent build/libtorrent-ios"
             # shellcheck disable=SC2086
@@ -693,4 +706,4 @@ jobs:
         run: |
           gh release delete latest-build --yes --cleanup-tag || true
           gh release create latest-build dist/* --target "$GITHUB_SHA" --prerelease --title "Latest build" \
-            --notes "Built from $(echo "$GITHUB_SHA" | cut -c1-7) on main.$(tr -d '\n' < kept.txt) Windows: HandTracker-*-portable.exe (no install). Mac: HandTracker-*-mac-arm64.dmg (Apple silicon) or HandTracker-*-mac-x64.dmg (Intel); the first time, open it from System Settings → Privacy & Security → Open Anyway. Linux: hand-tracker_*_amd64.deb (sudo apt install ./hand-tracker_*_amd64.deb). Raspberry Pi 4/5 and other 64-bit ARM Linux: hand-tracker_*_arm64.deb. Android: HandTracker-*.apk (HandTracker32-*.apk for phones and tablets that run only 32-bit apps). iPhone and iPad: HandTracker-*-ios-unsigned.ipa, installed with Sideloadly or AltStore and your Apple ID (re-install every 7 days with a free Apple ID). Chrome (the hand mouse for web pages): HandTracker-*-chrome-extension.zip, unzipped and loaded in chrome://extensions with Developer mode on (Load unpacked). Apps of their own, for each of these the same way: Hand Mouse (the hand mouse alone): HandMouse-*; Remote Recording (controlling camera rigs, or being one): RemoteRecording-*; Recording Converter (opening and converting recordings and videos): RecordingConverter-*; 3D Models (building 3D models of small objects from pictures, looking around them, saving them in other formats): 3DModels-*; Plant & Fungus Namer (a beta: naming plants and fungi of North America with the camera, or in a photo or video): PlantFungusNamer-*; Cluster (your Raspberry Pis in one place: health, camera rigs, updates; each Pi joins with cluster/setup.sh): Cluster-* (Windows, Mac, Linux, Android, iPhone; PiCluster-*.apk and .ipa are the same, for phones whose Cluster app is from before its rename; Cluster32-*.apk for Android phones and tablets that run only 32-bit apps); on Linux hand-mouse_*.deb, remote-recording_*.deb, recording-converter_*.deb, 3d-models_*.deb, plant-fungus-namer_*.deb and hand-tracker-cluster_*.deb."
+            --notes "Built from $(echo "$GITHUB_SHA" | cut -c1-7) on main.$(tr -d '\n' < kept.txt) Windows: HandTracker-*-portable.exe (no install). Mac: HandTracker-*-mac-arm64.dmg (Apple silicon) or HandTracker-*-mac-x64.dmg (Intel); the first time, open it from System Settings → Privacy & Security → Open Anyway. Linux: hand-tracker_*_amd64.deb (sudo apt install ./hand-tracker_*_amd64.deb). Raspberry Pi 4/5 and other 64-bit ARM Linux: hand-tracker_*_arm64.deb. Android: HandTracker-*.apk (HandTracker32-*.apk for phones and tablets that run only 32-bit apps). iPhone and iPad: HandTracker-*-ios-unsigned.ipa, installed with Sideloadly or AltStore and your Apple ID (re-install every 7 days with a free Apple ID). Chrome (the hand mouse for web pages): HandTracker-*-chrome-extension.zip, unzipped and loaded in chrome://extensions with Developer mode on (Load unpacked). Apps of their own, for each of these the same way: Hand Mouse (the hand mouse alone): HandMouse-*; Remote Recording (controlling camera rigs, or being one): RemoteRecording-*; Recording Converter (opening and converting recordings and videos): RecordingConverter-*; 3D Models (building 3D models of small objects from pictures, looking around them, saving them in other formats): 3DModels-*; Plant & Fungus Namer (a beta: naming plants and fungi of North America with the camera, or in a photo or video): PlantFungusNamer-*; Sign Reader (a beta: reading American Sign Language with the camera, or in a video): SignReader-*; Cluster (your Raspberry Pis in one place: health, camera rigs, updates; each Pi joins with cluster/setup.sh): Cluster-* (Windows, Mac, Linux, Android, iPhone; PiCluster-*.apk and .ipa are the same, for phones whose Cluster app is from before its rename; Cluster32-*.apk for Android phones and tablets that run only 32-bit apps); on Linux hand-mouse_*.deb, remote-recording_*.deb, recording-converter_*.deb, 3d-models_*.deb, plant-fungus-namer_*.deb, sign-reader_*.deb and hand-tracker-cluster_*.deb."

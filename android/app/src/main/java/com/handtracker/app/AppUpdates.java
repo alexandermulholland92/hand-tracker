@@ -80,6 +80,7 @@ final class AppUpdates {
             {"com.handtracker.converter", "Recording Converter", "RecordingConverter"},
             {"com.handtracker.models", "3D Models", "3DModels"}, // (2026-12-02: 3D Models' own app)
             {"com.handtracker.plants", "Plant & Fungus Namer", "PlantFungusNamer"}, // (2026-12-23)
+            {"com.handtracker.signs", "Sign Reader", "SignReader"}, // (2026-12-25)
             {"com.handtracker.clustercall", "Cluster Call", "ClusterCall"}, // (2026-11-27: offered to phones without it too)
             // (on a phone or tablet that runs only 32-bit apps, Cluster's own build for it, 2026-12-05: Cluster32-*.apk;
             // "Cluster-" isn't the start of its name, so 64-bit phones never take it)

@@ -699,12 +699,13 @@
   const RigLink = {
     rigRequest: (o) => (calls.push(["riglink.rigRequest", o.rig, o.path]), Remote.rigRequest(o)),
   };
-  // ?fakeapp=mouse | remote | converter | models | plants: the Android app of its own's plugins only
+  // ?fakeapp=mouse | remote | converter | models | plants | signs: the Android app of its own's plugins only
   // (MainActivity.java): Hand Mouse has no remote recording's, Remote Recording no hand mouse's,
   // Recording Converter neither, 3D Models neither, with Cluster's way to your devices (its builds there),
-  // Plant & Fungus Namer neither, with the app's own full screen (Screen: ScreenPlugin.java, every app's, stood in for there).
+  // Plant & Fungus Namer and Sign Reader neither, with the app's own full screen (Screen: ScreenPlugin.java, every app's, stood
+  // in for there).
   // (Kept for later pages too.)
-  const fakeApp = (/[?&]fakeapp=(mouse|remote|converter|models|plants)\b/.exec(location.search) || [])[1] || sessionStorage.getItem("__fakeApp") || "full";
+  const fakeApp = (/[?&]fakeapp=(mouse|remote|converter|models|plants|signs)\b/.exec(location.search) || [])[1] || sessionStorage.getItem("__fakeApp") || "full";
   sessionStorage.setItem("__fakeApp", fakeApp);
   // Capacitor's own web requests (both apps have it): here a file from the checks' model cache (check-android.js puts the
   // plant namer's there, and hands it over as base64, as the app's bridge does: a big file read here, in the page's
@@ -817,9 +818,9 @@
     const script = require("fs").readFileSync(require("path").join(__dirname, "../android/app/src/neckband/assets/neckband-camera.js"), "utf8");
     new Function("camera", script)({ id: "neckband-0", name: "Neckband's camera", listed: neckband === "listed", width: 1280, height: 960, frameRate: 30, software });
   }
-  const androidPlugins = { Filesystem, Share, NatNet, Remote, Udp, PhoneControl, RigServer, SentryWatch, BtHid, BtLink, ...(fakeApp === "full" ? { ClusterCall, Cluster } : fakeApp === "models" ? { Cluster } : fakeApp === "plants" ? { Screen } : {}) };
-  if (["mouse", "converter", "models", "plants"].includes(fakeApp)) for (const k of ["NatNet", "RigServer", "SentryWatch", "BtLink"]) delete androidPlugins[k];
-  if (["remote", "converter", "models", "plants"].includes(fakeApp)) for (const k of ["Udp", "PhoneControl", "BtHid"]) delete androidPlugins[k];
+  const androidPlugins = { Filesystem, Share, NatNet, Remote, Udp, PhoneControl, RigServer, SentryWatch, BtHid, BtLink, ...(fakeApp === "full" ? { ClusterCall, Cluster } : fakeApp === "models" ? { Cluster } : ["plants", "signs"].includes(fakeApp) ? { Screen } : {}) };
+  if (["mouse", "converter", "models", "plants", "signs"].includes(fakeApp)) for (const k of ["NatNet", "RigServer", "SentryWatch", "BtLink"]) delete androidPlugins[k];
+  if (["remote", "converter", "models", "plants", "signs"].includes(fakeApp)) for (const k of ["Udp", "PhoneControl", "BtHid"]) delete androidPlugins[k];
   // (The self-test too: Remote Recording's goes from its first page to its rig, which runs it;
   // Recording Converter's from its first page to the converter.)
   const selfTest = /[?&]selftest=1\b/.test(location.search) || sessionStorage.getItem("__fakeSelfTest") === "1";
@@ -837,5 +838,22 @@
   Object.defineProperty(window.Capacitor.Plugins, "CapacitorHttp", { value: CapacitorHttp, enumerable: false });
   if (!ios) Object.defineProperty(window.Capacitor.Plugins, "Glasses", { value: Glasses, enumerable: false });
   if (!ios) Object.defineProperty(window.Capacitor.Plugins, "NeckbandCamera", { value: NeckbandCamera, enumerable: false });
+  // ?parts=1: Hand Tracker's Android app, whose APK leaves out a few big parts (app-parts.js, AppPartsPlugin.java): each
+  // "downloaded" when it's asked for, and kept where check-android.js serves it from.
+  if (/[?&]parts=1\b/.test(location.search)) {
+    const parts = require(require("path").join(__dirname, "app-parts.json")).parts.map((p) => ({ name: p.name, title: p.title, url: `https://example.com/${p.name}.zip`, sha256: p.sha256, size: p.size, prefixes: p.folders }));
+    const heard = new Set();
+    const AppParts = {
+      list: async () => ({ parts }),
+      addListener: async (_name, cb) => (heard.add(cb), { remove: () => heard.delete(cb) }),
+      get: async ({ name, size }) => {
+        calls.push(["parts.get", name]);
+        for (const got of [size / 2, size]) for (const cb of heard) cb({ name, got, size });
+        return { dir: `/kept/${name}` };
+      },
+    };
+    Object.defineProperty(window.Capacitor.Plugins, "AppParts", { value: AppParts, enumerable: false });
+    window.Capacitor.convertFileSrc = (u) => u.replace(/^file:\/\//, `${location.origin}/_capacitor_file_`);
+  }
   window.__fakeCapacitor = { files, calls, shared, btHidReports: BtHid._reports, stopPhoneControl: () => PhoneControl._stoppedOutside(), setAccessibility: (on) => PhoneControl._setAccessibility(on) };
 })();

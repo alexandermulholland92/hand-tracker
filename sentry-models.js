@@ -13,6 +13,9 @@
  * And the plant namer's (a beta, plant-namer.js), the same way, from the plant-models-4 release, or on the
  * website from its own copy beside the page (site):
  *   plants: the model (plants4, YOLO11s-cls), plantNames: its names (JSON).
+ * And Sign Reader's (sign-reader.js), as the plant namer's, from the sign-models-1 release:
+ *   signs: which of 250 signs a movement is, spelling: fingerspelled letters, sentences: the words read as an English
+ *   sentence, sentencePieces: its word pieces (JSON).
  *
  *   await SentryModels.bytes("finder" | "second" | "plants" | "plantNames")   // its bytes (a Uint8Array), downloaded once
  *   SentryModels.MODELS                             // { finder, second, plants, plantNames: { name, url, size, sha256 } }
@@ -36,6 +39,14 @@
   const PLANT_PARTS = [1, 2, 3, 4, 5, 6, 7].map((i) => "plants4.onnx.part" + i);
   MODELS.plants = { name: "plants4.onnx", url: PLANT_BASE + "plants4.onnx", size: 55312631, sha256: "46b522eb4a4af733da9e2929bd09b67ce640bc19b7357aeafdfa110cd087806a", site: "plant-models/plants4.onnx", parts: PLANT_PARTS, partBytes: 8388608 };
   MODELS.plantNames = { name: "plants4-names.json", url: PLANT_BASE + "plants4-names.json", size: 1793135, sha256: "6fe0f84722d0a1988159cc966f989e69750c40af2be7d28b969da815797193cc", site: "plant-models/plants4-names.json" };
+  // Sign Reader's (a beta: sign-reader.js), from the sign-models-1 release: Hoyeol Sohn's networks from Google's two sign
+  // language contests (2023; whose data and licences: THIRD_PARTY_NOTICES.md), put into ONNX files for this app.
+  const SIGN_BASE = RELEASES + "sign-models-1/";
+  MODELS.signs = { name: "signs1.onnx", url: SIGN_BASE + "signs1.onnx", size: 11011245, sha256: "f40b5da60c019a2e5118c4b11108bdbdedd4038940ecc6167093369e973cac65", site: "sign-models/signs1.onnx" };
+  MODELS.spelling = { name: "spelling1.onnx", url: SIGN_BASE + "spelling1.onnx", size: 11738119, sha256: "998cbccf60f4b5be2d519c66be9938db2a1157cbfb093127203b81846f99655f", site: "sign-models/spelling1.onnx" };
+  // Its sentences: a small T5 trained for this app on Tatoeba's sentences (2026-12-25; in 8 bits), and its word pieces.
+  MODELS.sentences = { name: "sentences1.onnx", url: SIGN_BASE + "sentences1.onnx", size: 30250752, sha256: "34dd2ed517cf367fbb648a09364f0a02ab09b74413524984d5de3f46831be29f", site: "sign-models/sentences1.onnx", parts: ["sentences1.onnx.part1", "sentences1.onnx.part2", "sentences1.onnx.part3", "sentences1.onnx.part4"], partBytes: 8388608 };
+  MODELS.sentencePieces = { name: "sentences1.json", url: SIGN_BASE + "sentences1.json", size: 370878, sha256: "c8c75e6266d9584b93135df30db40b770a4410c3be75c3d5fd20ff4995032006", site: "sign-models/sentences1.json" };
   const OLD = ["yolov8n_coco.onnx", "animals7.onnx", "nightlook5.onnx", "animals8.onnx", "nightlook6.onnx", "animals10.onnx", "nightlook8.onnx", "plants1.onnx", "plants1-names.json", "plants2.onnx", "plants2-names.json", "plants3.onnx", "plants3-names.json"]; // (sentry-models-1's second look, run 7's: sentry-models-2, run 8's: sentry-models-3, run 10's two: sentry-models-4, plant run 1's: plant-models-1, plant run 2's: plant-models-2, plant run 3's: plant-models-3)
   const DB = "hand-tracker-models"; // (a phone's IndexedDB: each model, by its name)
 

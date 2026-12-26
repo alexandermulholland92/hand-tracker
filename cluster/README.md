@@ -509,8 +509,8 @@ for that Pi.
     see **Its turtle** above.
 
 - **Hand Tracker's apps** (`modules/installs.py`): which of the project's apps are on the device (Hand
-  Tracker, Hand Mouse, Remote Recording, Recording Converter, 3D Models, Plant & Fungus Namer, Cluster
-  and Cluster Call), and which version. On a Pi, **Install** puts one in: the latest build's `.deb` for its processor,
+  Tracker, Hand Mouse, Remote Recording, Recording Converter, 3D Models, Plant & Fungus Namer, Sign Reader,
+  Cluster and Cluster Call), and which version. On a Pi, **Install** puts one in: the latest build's `.deb` for its processor,
   checked against GitHub's size and SHA-256 and put in by the root helper, one at a time, waiting
   while Hand Tracker records. A Windows PC can't put them in for you (its apps are single files, run
   where they're saved), so it lists the ones not seen on it, to get from hand-tracker.com's Download

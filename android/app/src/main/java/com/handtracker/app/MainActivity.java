@@ -34,7 +34,9 @@ public class MainActivity extends BridgeActivity {
         boolean models = getResources().getBoolean(R.bool.models_app);
         // Plant & Fungus Namer has none of those: only what every app has (its model's download, full screen).
         boolean plants = getResources().getBoolean(R.bool.plants_app);
-        boolean converter = getResources().getBoolean(R.bool.recording_converter) || cluster || call || models || plants;
+        // Sign Reader neither.
+        boolean signs = getResources().getBoolean(R.bool.signs_app);
+        boolean converter = getResources().getBoolean(R.bool.recording_converter) || cluster || call || models || plants || signs;
         // (Hand Tracker itself: none of the apps of its own)
         boolean full = !converter && !getResources().getBoolean(R.bool.remote_recording) && !getResources().getBoolean(R.bool.hand_mouse);
         registerPlugin(RemotePlugin.class);

@@ -536,8 +536,8 @@ async function poseFrame(m, img, time) {
 // are followed than are wanted (a find then taking the place of what was followed where they overlap); where only
 // one is wanted, its points smoothed from picture to picture.
 
-const POSE_BUNDLE = "models/pose_landmarker_lite.task";
-const FACE_BUNDLE = "models/face_landmarker.task";
+const TASKS = { pose: "models/pose_landmarker_lite.task", face: "models/face_landmarker.task" };
+let tasksAt = TASKS; // (load's at: where they are, when they aren't in the app: body-tracker.js)
 // (the landmarkers' detectors merge finds overlapping more than half: their own default, which the web's
 // landmarkers keep)
 const TASK_BODIES = { ...BODIES, overlap: 0.5 };
@@ -591,7 +591,7 @@ function bodyModels(which) {
   if (!sessions[key]) {
     sessions[key] = (async () => {
       await runtime();
-      const files = unzip(await bytesOf(which === "poses" ? POSE_BUNDLE : FACE_BUNDLE));
+      const files = unzip(await bytesOf(which === "poses" ? tasksAt.pose : tasksAt.face));
       const file = (name) => {
         if (!files[name]) throw new Error(`MediaPipe's ${which === "poses" ? "pose" : "face"} landmarker has no ${name}`);
         return files[name];
@@ -911,7 +911,7 @@ function poseMatrix(g, lm, W, H) {
 
 // The faces (at most n): each one's square from the last picture, and the face detector's where fewer than n were
 // followed; as body-finder-worker.js gives them (its box, five points, direction and expression scores).
-async function facesIn(m, img, n, time) {
+async function facesIn(m, img, n, time, mesh) {
   const { W, H } = img;
   let squares = followedFaces;
   if (squares.length < n) squares = associate(squares, (await detect(m.detector, FACES, img, SURE)).slice(0, n).map((d) => faceSquare(d, W, H)));
@@ -946,12 +946,13 @@ async function facesIn(m, img, n, time) {
       points: { rightEye: pt(468), leftEye: pt(473), nose: pt(1), mouthRight: pt(61), mouthLeft: pt(291) },
       rotation: [deg(Math.atan2(R(0, 2), R(2, 2))), deg(Math.asin(Math.max(-1, Math.min(1, -R(1, 2))))), deg(Math.atan2(R(1, 0), R(1, 1)))],
       shapes: (await shapesOf(m.shapes, lm, W, H)).map((v) => round(v, 1000)),
+      ...(mesh ? { mesh: lm.slice(0, 468 * 3) } : {}), // (every point, as body-finder-worker.js gives them to Sign Reader)
     });
   }
   return out;
 }
 
-async function bodiesFrame(img, time, { people, poses, faces }) {
+async function bodiesFrame(img, time, { people, poses, faces, mesh }) {
   const n = Math.max(1, Math.min(6, Number(people) || 1)), nFaces = Math.max(0, Math.min(6, Number(faces) || 0));
   // (each picture later than the one before, by a millisecond at least, as body-finder-worker.js gives them)
   lastMs = Math.max(lastMs + 1, Math.round(time * 1000));
@@ -962,7 +963,7 @@ async function bodiesFrame(img, time, { people, poses, faces }) {
   const out = { poses: [], faces: [], shapeNames: null };
   if (poses !== false) out.poses = await bodiesIn(await bodyModels("poses"), img, time, n);
   if (nFaces) {
-    out.faces = await facesIn(await bodyModels("faces"), img, nFaces, time);
+    out.faces = await facesIn(await bodyModels("faces"), img, nFaces, time, mesh);
     if (out.faces.length) out.shapeNames = SHAPE_NAMES;
   }
   return out;
@@ -992,7 +993,9 @@ async function handle(msg) {
     return { out: Object.fromEntries(Object.entries(out).map(([k, t]) => [k, { data: t.data }])) };
   }
   if (msg.type === "load") {
+    if (msg.at) tasksAt = msg.at;
     await (kind === "bodies" ? bodyModels("poses") : models());
+    if (kind === "bodies" && msg.faces) await bodyModels("faces");
     return {};
   }
   if (msg.type === "reset") {

@@ -60,6 +60,8 @@ const APPS = {
   models: { name: "3D Models", page: "3d-models.html", id: "com.handtracker.models", slug: "3d-models", size: { width: 1240, height: 900 } },
   // (Plant & Fungus Namer: its page alone, 2026-12-23; plant-fungus-namer.html marks it as the app's and opens plant-namer.html)
   plants: { name: "Plant & Fungus Namer", page: "plant-fungus-namer.html", id: "com.handtracker.plants", slug: "plant-fungus-namer", size: { width: 940, height: 960 } },
+  // (Sign Reader: its page alone, 2026-12-25; sign-reader-app.html marks it as the app's and opens sign-reader.html)
+  signs: { name: "Sign Reader", page: "sign-reader-app.html", id: "com.handtracker.signs", slug: "sign-reader", size: { width: 940, height: 960 } },
   // (Cluster: the Raspberry Pis running Cluster's service, cluster/node: cluster.html)
   cluster: { name: "Cluster", page: "cluster.html", id: "com.handtracker.cluster", slug: "hand-tracker-cluster", size: { width: 1080, height: 920 } },
   // (Cluster Call: calls between your own devices over Tailscale: cluster-call.html, electron/cluster-call.js)
@@ -96,6 +98,7 @@ const PAGES = new Map([
   ["remote.html", { width: 760, height: 820 }],
   ["models.html", { width: 1240, height: 900 }], // (3D Models: 2026-12-01)
   ["plant-namer.html", { width: 940, height: 960 }], // (Plant & Fungus Namer: 2026-12-23)
+  ["sign-reader.html", { width: 940, height: 960 }], // (Sign Reader: 2026-12-25)
 ]);
 // Keys that work even while the app is minimized: the hand mouse and the floating keyboard on/off.
 const SHORTCUTS = { mouse: "CommandOrControl+Alt+M", keyboard: "CommandOrControl+Alt+K" };
@@ -379,7 +382,7 @@ function buildMenu() {
       submenu: [
         {
           label: "Open Recording Converter",
-          visible: !["mouse", "converter", "cluster", "models", "plants"].includes(APP.kind), // (the converter's own app is it; 3D Models and Plant & Fungus Namer are their page alone)
+          visible: !["mouse", "converter", "cluster", "models", "plants", "signs"].includes(APP.kind), // (the converter's own app is it; 3D Models, Plant & Fungus Namer and Sign Reader are their page alone)
           accelerator: "CmdOrCtrl+Shift+O",
           click: () => createWindow("viewer.html", { width: 920, height: 960 }),
         },
@@ -456,6 +459,7 @@ const OUR_APPS = [
   { kind: "converter", name: "Recording Converter", file: "RecordingConverter", deb: "recording-converter" },
   { kind: "models", name: "3D Models", file: "3DModels", deb: "3d-models" },
   { kind: "plants", name: "Plant & Fungus Namer", file: "PlantFungusNamer", deb: "plant-fungus-namer" },
+  { kind: "signs", name: "Sign Reader", file: "SignReader", deb: "sign-reader" },
   { kind: "cluster", name: "Cluster", file: "Cluster", deb: "hand-tracker-cluster" },
   { kind: "clustercall", name: "Cluster Call", file: "ClusterCall", deb: "cluster-call" },
 ];
@@ -2395,11 +2399,11 @@ function registerIpc() {
     const res = await net.fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
     return { ok: res.ok, status: res.status };
   });
-  // Sentry's models (electron/sentry-models.js: "finder" or "second"), and the plant namer's ("plants" and
-  // "plantNames", a beta: plant-namer.js): its bytes, downloaded the first time.
+  // Sentry's models (electron/sentry-models.js: "finder" or "second"), the plant namer's ("plants" and "plantNames", a
+  // beta: plant-namer.js) and Sign Reader's (sign-reader.js): its bytes, downloaded the first time.
   handle("sentry:model", async (event, which) => {
     const { sentryModel } = require("./sentry-models");
-    if (!["finder", "second", "plants", "plantNames"].includes(which)) throw new Error("Which model?");
+    if (!["finder", "second", "plants", "plantNames", "signs", "spelling", "sentences", "sentencePieces"].includes(which)) throw new Error("Which model?");
     return new Uint8Array(await sentryModel(app.getPath("userData"), (url) => net.fetch(url), which));
   });
   handle("remote:choose-folder", async (event) => {

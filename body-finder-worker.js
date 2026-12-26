@@ -5,36 +5,46 @@
  * (each brings a WebAssembly runtime that expects to be the only one), and here they're off the
  * page's thread too.
  *
- * Messages in: { id, load: true, people } (just get ready) or { id, bitmap, t, people, poses,
+ * Messages in: { id, load: true, people, faces, at } (just get ready; at: where its files are, { tasks, pose, face },
+ * where they aren't in the app: body-tracker.js) or { id, bitmap, t, people, poses,
  * faces } (an ImageBitmap, given over; t: its time in ms, rising; poses: false to skip the bodies;
- * faces: how many faces to look for, 0 for none). Out: { id, ok, poses: [{ landmarks: [[x, y, z,
+ * faces: how many faces to look for, 0 for none; mesh: true for every point of each face too, as
+ * Sign Reader reads signs with). Out: { id, ok, poses: [{ landmarks: [[x, y, z,
  * visibility] × 33] (0-1 of the picture), world: [[x, y, z] × 33] (metres, about the hips) }],
  * faces: [{ box: [x0, y0, x1, y1], points: { leftEye, rightEye, nose, mouthLeft, mouthRight }
  * ([x, y], 0-1; left and right the person's), rotation: [yaw, pitch, roll] (degrees, 0 facing the
- * camera), shapes: [52 scores, 0-1] }], shapeNames: the scores' names (MediaPipe's blendshapes) } or
- * { id, ok: false, error }.
+ * camera), shapes: [52 scores, 0-1], mesh (when asked for): Float32Array(468 × x, y, z), 0-1 }],
+ * shapeNames: the scores' names (MediaPipe's blendshapes) } or { id, ok: false, error }.
  */
 
 /* global Vision */
 // MediaPipe's runtime writes its "INFO: …" lines (like the XNNPACK one) as errors; they're news.
 const logError = console.error.bind(console);
 console.error = (...args) => (typeof args[0] === "string" && args[0].startsWith("INFO:") ? console.info(...args) : logError(...args));
-importScripts("wasm-memory.js", "node_modules/@mediapipe/tasks-vision/vision_bundle.js");
+importScripts("wasm-memory.js");
 
 let files = null;
 let landmarker = null, loading = null, people = 1;
 let faceFinder = null, faceLoading = null, facesWanted = 0;
 let lastT = -1;
+let at = { tasks: "node_modules/@mediapipe/tasks-vision/", pose: "models/pose_landmarker_lite.task", face: "models/face_landmarker.task" };
 const here = (p) => new URL(p, self.location.href).href;
-const fileset = async () => (files = files || (await Vision.FilesetResolver.forVisionTasks(here("node_modules/@mediapipe/tasks-vision/wasm"))));
+function library() {
+  if (typeof Vision === "undefined") importScripts(here(`${at.tasks}vision_bundle.js`));
+}
+const fileset = async () => {
+  library();
+  return (files = files || (await Vision.FilesetResolver.forVisionTasks(here(`${at.tasks}wasm`))));
+};
 
 function load(n) {
   if (landmarker) return Promise.resolve(landmarker);
   if (!loading) {
     loading = (async () => {
       people = n;
-      landmarker = await Vision.PoseLandmarker.createFromOptions(await fileset(), {
-        baseOptions: { modelAssetPath: here("models/pose_landmarker_lite.task"), delegate: "CPU" },
+      const from = await fileset();
+      landmarker = await Vision.PoseLandmarker.createFromOptions(from, {
+        baseOptions: { modelAssetPath: here(at.pose), delegate: "CPU" },
         runningMode: "VIDEO",
         numPoses: n,
         minPoseDetectionConfidence: 0.5,
@@ -55,8 +65,9 @@ function loadFaces(n) {
   if (!faceLoading) {
     faceLoading = (async () => {
       facesWanted = n;
-      faceFinder = await Vision.FaceLandmarker.createFromOptions(await fileset(), {
-        baseOptions: { modelAssetPath: here("models/face_landmarker.task"), delegate: "CPU" },
+      const from = await fileset();
+      faceFinder = await Vision.FaceLandmarker.createFromOptions(from, {
+        baseOptions: { modelAssetPath: here(at.face), delegate: "CPU" },
         runningMode: "VIDEO",
         numFaces: n,
         outputFaceBlendshapes: true,
@@ -100,11 +111,19 @@ function face(lm, matrix, shapes) {
   };
 }
 
+// Every point of a face (its mesh, without the irises).
+function meshOf(lm) {
+  const out = new Float32Array(468 * 3);
+  for (let i = 0; i < 468; i++) out.set([lm[i].x, lm[i].y, lm[i].z], 3 * i);
+  return out;
+}
+
 self.onmessage = async (e) => {
-  const { id, bitmap, t } = e.data || {};
+  const { id, bitmap, t, mesh } = e.data || {};
   const n = Math.max(1, Math.min(6, Number(e.data && e.data.people) || 1));
   const nFaces = Math.max(0, Math.min(6, Number(e.data && e.data.faces) || 0));
   const wantPoses = !(e.data && e.data.poses === false);
+  if (e.data && e.data.at) at = e.data.at;
   try {
     const p = wantPoses ? await load(n) : null;
     if (p && n !== people) {
@@ -131,6 +150,7 @@ self.onmessage = async (e) => {
     if (f) {
       const res = f.detectForVideo(bitmap, at);
       faces = (res.faceLandmarks || []).map((lm, i) => face(lm, (res.facialTransformationMatrixes || [])[i], (res.faceBlendshapes || [])[i]));
+      if (mesh) faces.forEach((one, i) => (one.mesh = meshOf(res.faceLandmarks[i])));
       const first = (res.faceBlendshapes || [])[0];
       if (first && first.categories) shapeNames = first.categories.map((c) => c.categoryName);
     }

@@ -8,10 +8,13 @@
  * through), the same models run on the processor instead (hands-cpu-worker.js, kind "bodies"), with the
  * same results.
  *
- *   const bt = BodyTracker.create({ people: 1 });       // the worker starts loading the model
- *   await bt.detect(image, t, { people, faces, poses }) // -> { poses, faces } (MediaPipe's) or null (busy);
+ *   const bt = BodyTracker.create({ people: 1, faces: 0, onProgress }); // the worker starts loading the model (faces: the
+ *                                                       //    faces' too); onProgress: as app-parts.js, where it's downloaded
+ *   await bt.ready;                                     // loaded (it needn't be waited for: detect does)
+ *   await bt.detect(image, t, { people, faces, poses, mesh }) // -> { poses, faces } (MediaPipe's) or null (busy);
  *                                                       //    faces: how many faces to look for (0: none);
- *                                                       //    poses: false for none (the Kinect's own bodies)
+ *                                                       //    poses: false for none (the Kinect's own bodies);
+ *                                                       //    mesh: true for every point of each face (Sign Reader)
  *   BodyTracker.fromPoses(poses, { at3d, hands, previous, faces }) -> bodies
  *   BodyTracker.attachFaces(bodies, faces, previous)    // each face to the body whose head it's at
  *     at3d(u, v) -> [x, y, z] mm from the camera (x right, y down, z ahead) or null;
@@ -102,13 +105,23 @@
     }
   }
 
+  // What it loads, all in the app; Hand Tracker's Android app alone leaves them out of its APK and downloads them the first
+  // time (app-parts.js): then their addresses, else null.
+  const FILES = { tasks: "node_modules/@mediapipe/tasks-vision/", pose: "models/pose_landmarker_lite.task", face: "models/face_landmarker.task" };
+  async function kept(onProgress) {
+    if (!global.AppParts) return null;
+    const at = {};
+    for (const [k, file] of Object.entries(FILES)) at[k] = await global.AppParts.path(file, onProgress);
+    return at.tasks === FILES.tasks ? null : at;
+  }
+
   function create(opts = {}) {
-    let worker = null, busy = false, nextId = 0, failed = "";
+    let worker = null, busy = false, nextId = 0, failed = "", closed = false;
     const waiting = new Map();
-    const cpu = !hasWebGL();
+    let cpu = !hasWebGL();
     // (the processor's worker takes the same messages with a type and kind)
     const send = (msg, transfer) => worker.postMessage(cpu ? { ...msg, type: msg.load ? "load" : "frame", kind: "bodies", time: msg.t } : msg, transfer || []);
-    const start = () => {
+    const start = (at) => {
       worker = new Worker(cpu ? "hands-cpu-worker.js" : "body-finder-worker.js");
       worker.onmessage = (e) => {
         const { id, ok, poses, faces, shapeNames, error } = e.data || {};
@@ -118,20 +131,44 @@
         if (shapeNames) SHAPES = shapeNames;
         if (done) done(ok ? { poses: poses || [], faces: faces || [] } : null);
       };
-      worker.onerror = (e) => (failed = (e && e.message) || "the body model stopped");
-      send({ id: nextId++, load: true, people: opts.people || 1 });
+      worker.onerror = (e) => {
+        failed = (e && e.message) || "the body model stopped";
+        for (const done of waiting.values()) done(null);
+        waiting.clear();
+      };
+      const id = nextId++;
+      return new Promise((resolve, reject) => {
+        waiting.set(id, (r) => (r ? resolve() : reject(new Error(failed || "closed"))));
+        send({ id, load: true, people: opts.people || 1, faces: opts.faces || 0, at });
+      });
     };
-    start();
+    const ready = kept(opts.onProgress).then(async (at) => {
+      if (closed) return;
+      try {
+        await start(at);
+      } catch (err) {
+        // (MediaPipe's tasks want WebGL in the worker too, which an older iPhone hasn't: the same models on the processor)
+        if (cpu || closed) throw err;
+        worker.terminate();
+        cpu = true;
+        failed = "";
+        await start(at);
+      }
+    });
+    ready.catch((err) => (failed = failed || (err && err.message) || String(err)));
     return {
+      ready,
       // One picture (an ImageBitmap of it is made here); null while the last one's still going.
-      async detect(image, t, { people = opts.people || 1, faces = 0, poses = true } = {}) {
+      async detect(image, t, { people = opts.people || 1, faces = 0, poses = true, mesh = false } = {}) {
         if (busy) return null;
         busy = true;
         try {
           const bitmap = await createImageBitmap(image);
+          await ready.catch(() => {});
+          if (!worker) return null;
           const id = nextId++;
           const got = new Promise((r) => waiting.set(id, r));
-          send({ id, bitmap, t, people, faces, poses }, [bitmap]);
+          send({ id, bitmap, t, people, faces, poses, mesh }, [bitmap]);
           return await got;
         } finally {
           busy = false;
@@ -140,6 +177,7 @@
       error: () => failed,
       onProcessor: () => cpu,
       close() {
+        closed = true;
         if (worker) worker.terminate();
         worker = null;
         for (const done of waiting.values()) done(null);

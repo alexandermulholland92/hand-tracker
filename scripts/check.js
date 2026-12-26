@@ -88,6 +88,7 @@ const { verifyExports } = require("./video-validators.js");
 const { startNatNetSim } = require("./natnet-sim.js");
 const fleetSim = require("./fleet-sim.js");
 const { PAGE_SIMULATION, gesturePoses, rigSimulation, TAG_HEIGHTS } = require("./simulated-hands.js");
+const { checkSignSums, SIGN_PAGE, SIGN_PAGE_AGAIN } = require("./check-signs.js");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -180,6 +181,7 @@ const STEPS = [
   ["sentry-second-look", ["sentry-math"], () => checkSentrySecondLook()],
   ["sentry-models", [], ({ js }) => checkSentryModels(js)],
   ["plant-namer", [], ({ js }) => checkPlantNamer(js)],
+  ["sign-reader", [], ({ js }) => checkSignReader(js)],
   ["ntfy", [], () => checkNtfy()],
   ["sentry", [], ({ js }) => checkSentry(js)],
   ["web-link", [], () => checkWebLink()],
@@ -1384,15 +1386,15 @@ async function checkSentryModels(js) {
     JSON.stringify(out));
 }
 
-// The plant namer's model and names, from the checks' cache (filled once from their release, plant-models-4, each file
-// checked), served from here as the apps' HAND_TRACKER_SENTRY_MODELS_URL.
-async function servePlantModels() {
+// The models the website has copies of (the plant namer's and its names, Sign Reader's), from the checks' cache (filled
+// once from their releases, each file checked), served from here as the apps' HAND_TRACKER_SENTRY_MODELS_URL.
+async function serveModels() {
   const crypto = require("crypto");
   const http = require("http");
   const { MODELS } = require("../sentry-models.js");
   const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
   const cache = path.join(os.tmpdir(), "hand-tracker-check-cache");
-  for (const m of [MODELS.plants, MODELS.plantNames]) {
+  for (const m of Object.values(MODELS).filter((m) => m.site)) {
     const file = path.join(cache, m.name);
     const have = fs.existsSync(file) ? fs.readFileSync(file) : null;
     if (have && sha(have) === m.sha256) continue;
@@ -1411,6 +1413,28 @@ async function servePlantModels() {
   process.env.HAND_TRACKER_SENTRY_MODELS_URL = `http://127.0.0.1:${server.address().port}/`;
   return { cache, close: () => (server.close(), delete process.env.HAND_TRACKER_SENTRY_MODELS_URL) };
 }
+// The website, built with its own copies of those models (build-web.js --website), served from here: { url, top (its first
+// page), asked (which of the models' files were), close }. Built once for the checks that look at it.
+let builtSite = null;
+async function serveSite(cache) {
+  if (!builtSite) {
+    const site = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-check-site-"));
+    const built = spawnSync(process.execPath, [path.join(__dirname, "build-web.js"), "--out", site, "--website", cache], { encoding: "utf8", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } });
+    if (built.status !== 0) throw new Error(`the website's build: ${(built.stderr || built.stdout || "").slice(-400)}`);
+    builtSite = site;
+  }
+  const site = builtSite, asked = [];
+  const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css", ".json": "application/json", ".wasm": "application/wasm" };
+  const server = require("http").createServer((req, res) => {
+    const rel = decodeURIComponent(new URL(req.url, "http://site").pathname);
+    const file = path.normalize(path.join(site, rel === "/" ? "index.html" : rel));
+    if (!file.startsWith(site + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return res.writeHead(404).end();
+    if (/^\/(plant|sign)-models\//.test(rel)) asked.push(rel);
+    res.writeHead(200, { "Content-Type": types[path.extname(file)] || "application/octet-stream" }).end(fs.readFileSync(file));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${server.address().port}/`, top: fs.readFileSync(path.join(site, "index.html"), "utf8"), asked, close: () => server.close() };
+}
 // (a window's page: full screen there stays inside the window, which is hidden)
 const OWN_PAGE = { preload: path.join(__dirname, "..", "electron", "preload.js"), contextIsolation: true, sandbox: true, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true };
 
@@ -1420,7 +1444,7 @@ async function checkPlantSums() {
   const vm = require("vm");
   const { MODELS } = require("../sentry-models.js");
   const out = {};
-  const models = await servePlantModels();
+  const models = await serveModels();
   try {
     const names = JSON.parse(fs.readFileSync(path.join(models.cache, MODELS.plantNames.name), "utf8")), K = names.kinds.length;
     const read = (f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
@@ -1498,15 +1522,13 @@ async function checkPlantSums() {
 //  - The website: the page there, with the site's own copy of the model.
 async function checkPlantNamer(js) {
   await checkPlantSums();
-  const http = require("http");
   const { MODELS } = require("../sentry-models.js");
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const out = {};
-  let models = null, win = null, own = null, base = "", key = "", wasOn = true, siteServer = null, siteWin = null;
-  const siteAsked = [];
+  let models = null, win = null, own = null, base = "", key = "", wasOn = true, site = null, siteWin = null;
   const post = (body) => fetch(base + "/api/command", { method: "POST", headers: { "X-Key": key, "Content-Type": "application/json" }, body: JSON.stringify(body) });
   try {
-    models = await servePlantModels();
+    models = await serveModels();
     const cache = models.cache;
     const fixture = path.join(__dirname, "fixtures", "poison-oak-cc0.jpg");
     const photo = fs.readFileSync(fixture).toString("base64");
@@ -1768,21 +1790,9 @@ async function checkPlantNamer(js) {
     })()`);
     // The website (the user: "Website too"): built with its own copy of the model beside the page (build-web.js --website,
     // in parts), served from here, without the app's bridge: its page linked at the top, the model from the site, the photo named.
-    const site = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-check-site-"));
-    const built = spawnSync(process.execPath, [path.join(__dirname, "build-web.js"), "--out", site, "--website", cache], { encoding: "utf8", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } });
-    if (built.status !== 0) throw new Error(`the website's build: ${(built.stderr || built.stdout || "").slice(-400)}`);
-    const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css", ".json": "application/json", ".wasm": "application/wasm" };
-    siteServer = http.createServer((req, res) => {
-      const rel = decodeURIComponent(new URL(req.url, "http://site").pathname);
-      const file = path.normalize(path.join(site, rel === "/" ? "index.html" : rel));
-      if (!file.startsWith(site + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return res.writeHead(404).end();
-      if (rel.startsWith("/plant-models/")) siteAsked.push(rel);
-      res.writeHead(200, { "Content-Type": types[path.extname(file)] || "application/octet-stream" }).end(fs.readFileSync(file));
-    });
-    await new Promise((r) => siteServer.listen(0, "127.0.0.1", r));
+    site = await serveSite(cache);
     siteWin = new BrowserWindow({ show: false, width: 1100, height: 800, webPreferences: { partition: "check-plant-site", backgroundThrottling: false } });
-    const top = fs.readFileSync(path.join(site, "index.html"), "utf8");
-    await siteWin.loadURL(`http://127.0.0.1:${siteServer.address().port}/plant-namer.html`);
+    await siteWin.loadURL(site.url + "plant-namer.html");
     out.site = await withLimit(siteWin.webContents.executeJavaScript(`(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const $ = (id) => document.getElementById(id);
@@ -1794,15 +1804,15 @@ async function checkPlantNamer(js) {
       out.state = PlantNamer.state();
       return out;
     })()`), "the website, the plant namer");
-    out.site.linked = /<a id="plantsLink" class="header-link" href="plant-namer.html"/.test(top);
-    out.site.asked = siteAsked.slice();
+    out.site.linked = /<a id="plantsLink" class="header-link" href="plant-namer.html"/.test(site.top);
+    out.site.asked = site.asked.slice();
   } catch (err) {
     out.error = String((err && err.stack) || err);
   } finally {
     if (win) win.destroy();
     if (own) own.destroy();
     if (siteWin) siteWin.destroy();
-    if (siteServer) siteServer.close();
+    if (site) site.close();
     if (base) await post({ action: "close" }).catch(() => {});
     if (models) models.close();
     await js(`(async () => {
@@ -1843,6 +1853,70 @@ async function checkPlantNamer(js) {
     !out.error && w.website && w.linked && !w.back && w.start && w.state && w.state.state === "ready" && /Pacific poison oak/.test(w.answer || "") &&
       [...MODELS.plants.parts.map((n) => "/plant-models/" + n), "/plant-models/" + MODELS.plantNames.name].every((u) => (w.asked || []).includes(u)),
     JSON.stringify(w.asked ? w : { error: out.error }));
+}
+
+// Sign Reader (sign-reader.html; the user, 2026-12-25: "a mode to understand ASL and that prints out the translation in
+// real-time, make it it's own page like the other apps"): its sums and its live reader by themselves, then its page with its
+// networks as they are, and with the simulated hand (check-signs.js says what each does); what it was taught kept for the
+// next time; the website's page with the site's own copies of the models.
+async function checkSignReader(js) {
+  await checkSignSums(check);
+  const { MODELS } = require("../sentry-models.js");
+  const out = {}, errors = [];
+  let models = null, own = null, site = null, siteWin = null;
+  try {
+    models = await serveModels();
+    const clip = path.join(outDir, "sign-clip.webm");
+    const made = spawnSync(exporter.ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=1080x1920:rate=30:duration=3", "-pix_fmt", "yuv420p", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "1500k", clip], { encoding: "utf8" });
+    if (made.status !== 0) throw new Error(`the test video: ${(made.stderr || "").slice(-300)}`);
+    out.link = await js(`(() => { const a = document.getElementById("signsLink"); return { shown: !!(a && a.offsetParent), href: a && a.getAttribute("href"), text: a && a.textContent }; })()`);
+    own = new BrowserWindow({ show: false, width: 940, height: 960, webPreferences: OWN_PAGE });
+    own.webContents.on("console-message", (...args) => {
+      const d = args[0] && typeof args[0].message === "string" ? args[0] : { level: args[1], message: args[2] };
+      if (d.level === "error" || d.level === 3) errors.push(d.message.slice(0, 200));
+    });
+    await own.loadURL("app://hand-tracker/sign-reader.html");
+    out.page = await withLimit(own.webContents.executeJavaScript(SIGN_PAGE({ clip: fs.readFileSync(clip).toString("base64") }), true), "Sign Reader's page");
+    await own.loadURL("app://hand-tracker/sign-reader.html");
+    out.again = await withLimit(own.webContents.executeJavaScript(SIGN_PAGE_AGAIN, true), "Sign Reader's page, again");
+    site = await serveSite(models.cache);
+    siteWin = new BrowserWindow({ show: false, width: 1100, height: 800, webPreferences: { partition: "check-sign-site", backgroundThrottling: false } });
+    await siteWin.loadURL(site.url + "sign-reader.html");
+    out.site = await withLimit(siteWin.webContents.executeJavaScript(`(async () => {
+      await SignReader.prepare(true);
+      const out = { website: !window.desktop && !window.mobile, back: !!document.querySelector("a.back-link"), state: SignReader.state() };
+      for (let i = 0; i < 300 && SignReader.state().sentences === "loading"; i++) await new Promise((r) => setTimeout(r, 200));
+      if (out.state.state === "ready") out.read = await SignReader.check();
+      return out;
+    })()`), "the website, Sign Reader");
+    out.site.linked = /<a id="signsLink" class="header-link" href="sign-reader.html"/.test(site.top);
+    out.site.asked = site.asked.slice();
+  } catch (err) {
+    out.error = String((err && err.stack) || err);
+  } finally {
+    for (const w of [own, siteWin]) if (w && !w.isDestroyed()) w.destroy();
+    if (site) site.close();
+    if (models) models.close();
+  }
+  const p = out.page || {}, c = p.camera || {}, f = p.full || {}, [a, b] = p.taught || [], v = p.video || {}, w = out.site || {}, two = p.both || { log: [], looks: [] };
+  // (a movement made by a formula, read by the networks: the same on every computer, to the thousandth)
+  const had = (r) => !!r && r.sign === 73 && Math.abs(r.sure - 0.1404) < 0.002 && Math.abs(r.letters - 0.6004) < 0.002 && (!MODELS.sentences || /\bmom\b.*\bstore\b/i.test(r.sentence || ""));
+  const steps = (t) => t && t.stop === "Stop" && t.go === "Record it 3 times" && ["1 of 3: Now make the sign", "1 of 3: Recording", "2 of 3: Now make", "3 of 3: Recording"].every((s) => t.told.some((x) => x.startsWith(s)));
+  check("Sign Reader's page: linked at the top; the camera opens in its tall window; a click opens it full screen, ✕ and Escape go back to the window, whose own ✕ lets the camera go; a camera that stops by itself is opened again, and told if it stops again; its two networks and the face and body finder get ready and read a movement made by a formula as they should; the 250 signs listed",
+    !out.error && out.link && out.link.shown && out.link.href === "sign-reader.html" && out.link.text === "Sign Reader ↗" && p.title === "Sign Reader" && !p.back && p.ownApp === false && p.start && p.known === 250 && /\d+ MB/.test(p.size || "") &&
+      c.mode === "camera" && c.on && c.tall > 0.6 && !c.scrolls && c.tools && c.start && c.last === "camera" && f.on && f.fills && f.back && p.window && p.escape && p.closed && p.stopped && p.stopped.again && p.stopped.first === "ended" && !p.stopped.said && /^The camera stopped/.test(p.stopped.told || "") && p.stopped.refused === "Cluster Call has the camera." && p.state && p.state.state === "ready" && had(p.read) && !errors.length,
+    JSON.stringify(out.error ? { error: out.error } : { link: out.link, ...p, taught: undefined, both: undefined, video: undefined, errors }));
+  check("Signs you teach it: a word asked for first, then three recordings, said step by step over the picture; made one after the other, two taught signs are read as their words, in the captions as they come and then in the list (and as a sentence, once that model's there); another movement isn't taken for them; both still there the next time, taken out only after a yes",
+    !out.error && p.noWord === "Type what the sign means first." && steps(a) && steps(b) && /^It knows “mom” now/.test(a.said) && p.list === "mom,store" && two.log.length === 1 && two.log[0].words === "mom store" && two.looks.some((l) => /\?/.test(l)) && two.looks.includes("mom store") &&
+      two.shown && two.logBox && (!MODELS.sentences || (/\bmom\b.*\bstore\b/i.test(two.sentence) && two.li.includes(two.sentence))) && !/mom|store/.test(p.other || "") &&
+      out.again && out.again.log === 0 && out.again.kept === "mom,store" && out.again.said === "mom,store" && out.again.one === "store" && out.again.none && out.again.asked.length === 3 && /Take out the sign “mom”\?/.test(out.again.asked[0]),
+    JSON.stringify(out.error ? { error: out.error } : { noWord: p.noWord, taught: p.taught, list: p.list, both: p.both, other: p.other, again: out.again }));
+  check("Sign Reader's videos: played at their own speed with a smaller copy of a big one looked at, the time and a pause beside it, what's signed at its end read before it closes, flipped with a tick; a file that isn't a video is said",
+    !out.error && v.mode === "video" && v.row && /^0:0\d \/ 0:03/.test(v.time || "") && v.pause === "❚❚ Pause" && v.copy === "720x1280" && v.speed > 0.6 && v.ended === "▶ Play" && v.read === "mom" && v.closed && /couldn't be opened here/.test(p.broken || ""),
+    JSON.stringify(out.error ? { error: out.error } : { video: v, broken: p.broken }));
+  check("Sign Reader on the website: linked at the top, its page there gets ready with the site's own copies of the models and reads the same",
+    !out.error && w.website && w.linked && !w.back && w.state && w.state.state === "ready" && had(w.read) && ["signs", "spelling"].every((k) => (w.asked || []).includes("/" + MODELS[k].site)),
+    JSON.stringify(out.error ? { error: out.error } : w));
 }
 
 // Sentry mode's alerts through ntfy (electron/ntfy.js), to a stand-in server: what the page asks
@@ -2923,7 +2997,7 @@ async function checkWebsiteDownloads(js) {
         return shown;
       };
       return { unversioned, apps, files, android: await pick("Hand Tracker", "Android"), pi: await pick("Remote Recording", "Raspberry Pi"), iphone: await pick("Hand Mouse", "iPhone"),
-        converter: await pick("Recording Converter", "Android"), models: await pick("3D Models", "Linux"), plants: await pick("Plant & Fungus Namer", "Raspberry Pi"), chrome: await pick("Chrome extension", "Chrome, Edge"),
+        converter: await pick("Recording Converter", "Android"), models: await pick("3D Models", "Linux"), plants: await pick("Plant & Fungus Namer", "Raspberry Pi"), signs: await pick("Sign Reader", "Mac (Apple chip)"), chrome: await pick("Chrome extension", "Chrome, Edge"),
         cluster32: await pick("Cluster", "Android (32-bit)") };
     })()`, true), "the website's Download menu");
   } catch (err) {
@@ -2937,17 +3011,18 @@ async function checkWebsiteDownloads(js) {
   const with32 = (list, file) => (list.splice(list.indexOf(`Android=${file}-1.2.3.apk`) + 1, 0, `Android (32-bit)=${file}32-1.2.3.apk`), list);
   const cluster = with32(each("Cluster", "hand-tracker-cluster"), "Cluster");
   const files = [...with32(each("HandTracker", "hand-tracker"), "HandTracker"), ...each("HandMouse", "hand-mouse"), ...each("RemoteRecording", "remote-recording"), ...each("RecordingConverter", "recording-converter"),
-    ...each("3DModels", "3d-models"), ...each("PlantFungusNamer", "plant-fungus-namer"), ...cluster, ...each("ClusterCall", "cluster-call"), "Chrome, Edge=HandTracker-1.2.3-chrome-extension.zip"];
+    ...each("3DModels", "3d-models"), ...each("PlantFungusNamer", "plant-fungus-namer"), ...each("SignReader", "sign-reader"), ...cluster, ...each("ClusterCall", "cluster-call"), "Chrome, Edge=HandTracker-1.2.3-chrome-extension.zip"];
   const shown = (p, title, again, words) => p && p.open && p.menuClosed && p.dialog && p.closed && p.title === title && p.again === again && words.every((w) => p.steps.includes(w));
   check("The website's Download menu (not in the app): each app's file for each device on the Latest build release, named with the website's version (just the release's page without one); picking one shows how to install it on that device",
     !out.error && out.inApp === true && (s.unversioned || []).join() === "https://github.com/alexandermulholland92/hand-tracker/releases/tag/latest-build" &&
-      (s.apps || []).join() === "Hand Tracker,Hand Mouse,Remote Recording,Recording Converter,3D Models,Plant & Fungus Namer,Cluster,Cluster Call,Chrome extension" && (s.files || []).join() === files.join() &&
+      (s.apps || []).join() === "Hand Tracker,Hand Mouse,Remote Recording,Recording Converter,3D Models,Plant & Fungus Namer,Sign Reader,Cluster,Cluster Call,Chrome extension" && (s.files || []).join() === files.join() &&
       shown(s.android, "Hand Tracker for Android", "HandTracker-1.2.3.apk", ["HandTracker-1.2.3.apk", "install unknown apps", "Allow restricted settings"]) &&
       shown(s.pi, "Remote Recording for Raspberry Pi", "remote-recording_1.2.3_arm64.deb", ["sudo apt install ./remote-recording_1.2.3_arm64.deb", "Open Remote Recording from the app menu"]) &&
       shown(s.iphone, "Hand Mouse for iPhone and iPad", "HandMouse-1.2.3-ios-unsigned.ipa", ["Sideloadly", "VPN & Device Management", "7 days"]) &&
       shown(s.converter, "Recording Converter for Android", "RecordingConverter-1.2.3.apk", ["RecordingConverter-1.2.3.apk", "install unknown apps"]) && !/camera/i.test(s.converter.steps) &&
       shown(s.models, "3D Models for Linux", "3d-models_1.2.3_amd64.deb", ["sudo apt install ./3d-models_1.2.3_amd64.deb", "Open 3D Models from the app menu"]) &&
       shown(s.plants, "Plant & Fungus Namer for Raspberry Pi", "plant-fungus-namer_1.2.3_arm64.deb", ["sudo apt install ./plant-fungus-namer_1.2.3_arm64.deb", "Open Plant & Fungus Namer from the app menu"]) &&
+      shown(s.signs, "Sign Reader for Mac", "SignReader-1.2.3-mac-arm64.dmg", ["drag Sign Reader into Applications", "Allow the camera"]) &&
       shown(s.chrome, "Hand Tracker Chrome extension", "HandTracker-1.2.3-chrome-extension.zip", ["Load unpacked", "Developer mode"]) &&
       shown(s.cluster32, "Cluster for Android (32-bit)", "Cluster32-1.2.3.apk", ["Cluster32-1.2.3.apk", "install unknown apps"]),
     JSON.stringify(out));
@@ -3222,7 +3297,9 @@ async function checkDuplicateHands({ js }) {
 }
 
 // Tracking carries on with the window minimized (for the hand mouse).
-async function checkMinimized({ win, framesIn }) {
+async function checkMinimized({ win, js, framesIn }) {
+  // (the real tracking back, if simulated hands ran before this: no picture is counted while they're on)
+  await js("if (window.__realSend) Hands.prototype.send = window.__realSend; true");
   const shownFrames = await framesIn(3000);
   win.minimize();
   await new Promise((r) => setTimeout(r, 800));
@@ -3237,6 +3314,7 @@ async function checkMinimized({ win, framesIn }) {
   // it used to find nothing from then on, and abort for good on its next reset.
 async function checkWebGLLoss({ js, consoleErrors, framesIn }) {
   const mediaPipe = () => js("HandTracker._mediaPipe()");
+  await js("if (window.__realSend) Hands.prototype.send = window.__realSend; true"); // (as in checkMinimized)
   const mpBefore = await mediaPipe();
   const errorsBefore = consoleErrors.length;
   await js("HandTracker._loseMediaPipeContext(); true");
@@ -8693,7 +8771,7 @@ async function checkOwnApps() {
     const win = new BrowserWindow({ show: false, width: 940, height: 960, webPreferences: OWN_PAGE });
     let models = null;
     try {
-      models = await servePlantModels();
+      models = await serveModels();
       const landed = new Promise((resolve) => win.webContents.on("did-finish-load", () => win.webContents.getURL().endsWith("/plant-namer.html") && resolve(true)));
       win.loadURL("app://hand-tracker/plant-fungus-namer.html").catch(() => {}); // (its own load is cut short by the next page's)
       out.plants = { landed: await Promise.race([landed, sleep(15000).then(() => false)]) };
@@ -8707,6 +8785,32 @@ async function checkOwnApps() {
       out.plants.canGoBack = (win.webContents.navigationHistory || win.webContents).canGoBack();
     } catch (err) {
       out.plants = { ...(out.plants || {}), error: String((err && err.message) || err) };
+    } finally {
+      win.destroy();
+      if (models) models.close();
+    }
+  }
+
+  // Sign Reader (its own app, 2026-12-25): the same, and its own check: a drawn picture as its camera, full screen and back,
+  // and what its networks read of a movement made by a formula.
+  {
+    const win = new BrowserWindow({ show: false, width: 940, height: 960, webPreferences: OWN_PAGE });
+    let models = null;
+    try {
+      models = await serveModels();
+      const landed = new Promise((resolve) => win.webContents.on("did-finish-load", () => win.webContents.getURL().endsWith("/sign-reader.html") && resolve(true)));
+      win.loadURL("app://hand-tracker/sign-reader-app.html").catch(() => {});
+      out.signs = { landed: await Promise.race([landed, sleep(15000).then(() => false)]) };
+      Object.assign(out.signs, await win.webContents.executeJavaScript(`(async () => {
+        ${UNTIL}
+        await until(() => window.SignsPage);
+        const r = { title: document.title, heading: document.querySelector("h1").textContent, back: !!document.querySelector("a.back-link") };
+        r.selfTest = await SignsPage.selfTest();
+        return r;
+      })()`, true));
+      out.signs.canGoBack = (win.webContents.navigationHistory || win.webContents).canGoBack();
+    } catch (err) {
+      out.signs = { ...(out.signs || {}), error: String((err && err.message) || err) };
     } finally {
       win.destroy();
       if (models) models.close();
@@ -8836,6 +8940,11 @@ async function checkOwnApps() {
     !pl.error && pl.landed && pl.title === "Plant & Fungus Namer" && pl.heading === "Plant & Fungus Namer" && !pl.back &&
       pl.selfTest && pl.selfTest.ok === true && pl.selfTest.ownApp === true && pl.selfTest.model === "ready" && pl.selfTest.guesses === 5 && pl.selfTest.full && pl.selfTest.window,
     JSON.stringify(pl));
+  const sg = out.signs || {};
+  check("Sign Reader (Windows, Mac, Linux): its first page opens its page as the app's (no way back to a tracker); its own check: a drawn picture in the tall window, full screen and back, its models ready and reading a movement made by a formula as they should",
+    !sg.error && sg.landed && sg.title === "Sign Reader" && sg.heading === "Sign Reader" && !sg.back &&
+      sg.selfTest && sg.selfTest.ok === true && sg.selfTest.ownApp === true && sg.selfTest.models === "ready" && sg.selfTest.full && sg.selfTest.window && sg.selfTest.read && sg.selfTest.read.sign === 73,
+    JSON.stringify(sg));
   const md = out.models || {}, ss = out.sharedStore || {}, sp = out.sharedPage || {};
   check("3D Models (Windows, Mac, Linux): its first page opens the 3D Models page as the app's (no way back to a tracker), with its computers and Cluster's devices (each a window of its own), the library it shares; its own check: a box from an STL kept, read back, shown, saved in every format and taken out",
     !md.error && md.landed && md.title === "3D Models" && !md.back && md.menu && md.computers === "remote.html _blank" && md.cluster === "cluster.html?in=3d-models _blank" && md.shared === true &&

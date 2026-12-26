@@ -2,7 +2,7 @@
  * ios-variant.js — the iPhone and iPad apps of their own, made from the built iPhone app (on a
  * Mac: GitHub's iPhone job, .github/workflows/build-apps.yml): the same app, with its own pages,
  * ID and name, so each installs beside Hand Tracker.
- *   node scripts/ios-variant.js <App.app> mouse|remote|converter|models|plants|cluster|clustercall <out folder>
+ *   node scripts/ios-variant.js <App.app> mouse|remote|converter|models|plants|signs|cluster|clustercall <out folder>
  *     mouse:     Hand Mouse — only the hand mouse's files (build-web.js --hand-mouse), its page first
  *     remote:    Remote Recording — all of Hand Tracker's files (its rig is Hand Tracker's page),
  *                opening on remote-recording.html (Capacitor's server.appStartPath)
@@ -12,6 +12,8 @@
  *                models.html, on its own; 2026-12-02)
  *     plants:    Plant & Fungus Namer — only its page's files (build-web.js --plants), its first page
  *                (plant-fungus-namer.html) as index.html (2026-12-23)
+ *     signs:     Sign Reader — only its page's files (build-web.js --signs), its first page (sign-reader-app.html)
+ *                as index.html (2026-12-25)
  *     clustercall: Cluster Call — all of Hand Tracker's files, opening on cluster-call.html
  *     cluster:   Cluster — only its own few files (build-web.js --cluster: cluster.html as its
  *                page), for the Raspberry Pis running Cluster's service (RemoteLink.swift's
@@ -40,6 +42,8 @@ const APPS = {
   models: { id: "com.handtracker.models", name: "3D Models", camera: "3D Models films an object with the camera to build its model, and sees your hands to turn the model.", start: "3d-models.html" },
   // (Plant & Fungus Namer: its page alone, 2026-12-23)
   plants: { id: "com.handtracker.plants", name: "Plant & Fungus Namer", camera: "Plant & Fungus Namer looks at plants and fungi with the camera to name them." },
+  // (Sign Reader: its page alone, 2026-12-25)
+  signs: { id: "com.handtracker.signs", name: "Sign Reader", camera: "Sign Reader watches the signs you or someone else makes, to write them down." },
   // (Cluster: its Call tab, all of Cluster Call, 2026-11-29: the camera and microphone for a call)
   cluster: { id: "com.handtracker.cluster", name: "Cluster", camera: "Cluster's Call tab sends your camera's picture to the device you're calling.",
     microphone: "Cluster's Call tab sends your voice to the device you're calling." },
@@ -50,7 +54,7 @@ const APPS = {
 const [from, kind, outDir] = process.argv.slice(2);
 const own = APPS[kind];
 if (!from || !own || !outDir) {
-  console.error("node scripts/ios-variant.js <App.app> mouse|remote|converter|models|plants|cluster|clustercall <out folder>");
+  console.error("node scripts/ios-variant.js <App.app> mouse|remote|converter|models|plants|signs|cluster|clustercall <out folder>");
   process.exit(1);
 }
 
@@ -61,7 +65,7 @@ fs.mkdirSync(path.dirname(app), { recursive: true });
 execFileSync("ditto", [path.resolve(from), app]); // (keeps the bundle as it is: links, permissions)
 
 const pub = path.join(app, "public");
-const SMALL = { mouse: "--hand-mouse", plants: "--plants", cluster: "--cluster" }; // (build-web.js's small builds)
+const SMALL = { mouse: "--hand-mouse", plants: "--plants", signs: "--signs", cluster: "--cluster" }; // (build-web.js's small builds)
 if (SMALL[kind]) {
   // Only its own files, with Capacitor's own scripts the built app has (cordova*.js).
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hand-mouse-www-"));
@@ -75,6 +79,8 @@ if (SMALL[kind]) {
   const config = JSON.parse(fs.readFileSync(file, "utf8"));
   config.server = { ...(config.server || {}), appStartPath: own.start };
   fs.writeFileSync(file, JSON.stringify(config, null, "\t"));
+  // (without Sign Reader's face and body finder, 23 MB: none of these pages opens Sign Reader)
+  for (const f of ["vendor/@mediapipe/tasks-vision", "models/pose_landmarker_lite.task", "models/face_landmarker.task"]) fs.rmSync(path.join(pub, f), { recursive: true, force: true });
 }
 
 // Cluster's own Python and service, for this iPhone as a member of the cluster (ClusterMember.swift), with

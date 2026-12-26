@@ -1965,9 +1965,9 @@
 
   // ---------- Startup ----------
   async function main() {
-    // (Cluster Call, Cluster, 3D Models and Plant & Fungus Namer at the top: Hand Tracker's, not Remote Recording's rig,
-    // which shows this page too)
-    if (/[?&]rig=1(&|$)/.test(location.search)) for (const id of ["clusterCallLink", "clusterLink", "modelsLink", "plantsLink"]) if (document.getElementById(id)) document.getElementById(id).hidden = true;
+    // (Cluster Call, Cluster, 3D Models, Plant & Fungus Namer and Sign Reader at the top: Hand Tracker's, not Remote
+    // Recording's rig, which shows this page too)
+    if (/[?&]rig=1(&|$)/.test(location.search)) for (const id of ["clusterCallLink", "clusterLink", "modelsLink", "plantsLink", "signsLink"]) if (document.getElementById(id)) document.getElementById(id).hidden = true;
     videoFileInput.accept = VideoFormats.IMPORT_ACCEPT;
     setToggle(overlayToggle, overlayOn, "Overlay");
     setToggle(mirrorToggle, mirrorOn, "Mirror");
@@ -1987,8 +1987,8 @@
         viewerLink.removeAttribute("target");
         viewerLink.textContent = "Recording Converter";
       }
-      // (3D Models and Plant & Fungus Namer too: each has its own way back)
-      for (const [id, name] of [["modelsLink", "3D Models"], ["plantsLink", "Plant & Fungus Namer"]]) {
+      // (3D Models, Plant & Fungus Namer and Sign Reader too: each has its own way back)
+      for (const [id, name] of [["modelsLink", "3D Models"], ["plantsLink", "Plant & Fungus Namer"], ["signsLink", "Sign Reader"]]) {
         const link = document.getElementById(id);
         if (!link) continue;
         link.removeAttribute("target");

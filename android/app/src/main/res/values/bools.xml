@@ -10,6 +10,8 @@
     <bool name="models_app">false</bool>
     <!-- Plant & Fungus Namer (the "plants" flavor, src/plants) is its page alone. -->
     <bool name="plants_app">false</bool>
+    <!-- Sign Reader (the "signs" flavor, src/signs) is its page alone. -->
+    <bool name="signs_app">false</bool>
     <!-- Cluster (the "cluster" flavor, src/cluster) is the app for the Raspberry Pis running Cluster's service. -->
     <bool name="cluster_app">false</bool>
     <!-- Cluster Call (the "clustercall" flavor, src/clustercall) is the app for video calls between your own devices. -->

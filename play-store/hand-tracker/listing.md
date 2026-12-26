@@ -51,6 +51,7 @@ CAMERA RIGS AND YOUR DEVICES
 AND MORE
 • Theremin mode: play music by moving your hands.
 • Plant namer (beta): names the plant or fungus in the picture.
+• Sign Reader (beta): reads everyday signs and fingerspelling of American Sign Language and writes them as captions.
 
 PRIVATE BY DESIGN
 • Hand tracking runs on your phone. Your camera's pictures aren't sent anywhere unless you use a feature that sends them to your own devices or a call.

@@ -52,6 +52,25 @@
     "vendor/@mediapipe/pose/pose_solution_wasm_bin.wasm": "a5589369289e1f1e007c106e8ffb26e85a5be762c6db9551ed36213f8f58378d",
     "vendor/@mediapipe/pose/pose_web.binarypb": "dc8efd1c2d62007b34278467407fda5f70847f41310e0e39f0f59fc17b1d01f7"
    }
+  },
+  {
+   "name": "face-body",
+   "title": "the face and body finder",
+   "folders": [
+    "vendor/@mediapipe/tasks-vision/",
+    "models/pose_landmarker_lite.task",
+    "models/face_landmarker.task"
+   ],
+   "release": "app-parts-2",
+   "size": 12286681,
+   "sha256": "1a7d20634814824ca36f3ca1163c4eea2d93b99bdc4b6183fab7203330a17a23",
+   "files": {
+    "vendor/@mediapipe/tasks-vision/vision_bundle.js": "022cbbfcdb74bae18e4bbc722e429e046d5fdd35f6183f1359c56b652b8b87f7",
+    "vendor/@mediapipe/tasks-vision/wasm/vision_wasm_internal.js": "7c652617b5bef832f42878ce8c5f752b0724bca6054e4bc1013a37d4b1949723",
+    "vendor/@mediapipe/tasks-vision/wasm/vision_wasm_internal.wasm": "782eda3ec1f414fdb4f1d66a8b59093eb4d5ab437e06117796abf05962d68eef",
+    "models/pose_landmarker_lite.task": "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a",
+    "models/face_landmarker.task": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"
+   }
   }
  ]
 }

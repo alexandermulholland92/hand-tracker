@@ -9,13 +9,15 @@
  *   node scripts/build-web.js --cluster --out <dir>      # Cluster on a phone: cluster.html as
  *                                                       # index.html, and only the files it loads
  *   node scripts/build-web.js --website <dir>           # the website's: with its own copies of the models a
- *                                                       # page can't download from GitHub (the plant namer's),
+ *                                                       # page can't download from GitHub (the plant namer's,
+ *                                                       # Sign Reader's),
  *                                                       # kept in <dir> (fetched from their release once)
  *   node scripts/build-web.js --hand-mouse --out <dir>   # Hand Mouse (the app with only the hand
  *                                                       # mouse): its page as index.html, and only
  *                                                       # its files
  *   node scripts/build-web.js --plants --out <dir>       # Plant & Fungus Namer on a phone: its first page as
  *                                                       # index.html, and only its files
+ *   node scripts/build-web.js --signs --out <dir>        # Sign Reader on a phone, the same way
  *   node scripts/build-web.js --play --out <dir>         # Hand Tracker for Google Play (the Android
  *                                                       # "play" flavor, scripts/build-play.js): all of
  *                                                       # it but the hidden dashboard features
@@ -49,6 +51,9 @@ const APP_FILES = [
   "sentry.js", "camera-video.js", "sentry-models.js", "models/kinds.js", "object-finder.js", "object-finder-worker.js", "second-look.js", "second-look-worker.js", "web-pc.js", "hid-core.js",
   "plant-namer.js", "plant-namer-worker.js", "plant-places.js", "plant-namer-ui.js", // (the plant namer, a beta: 2026-11-29; its model's downloaded, or the website's own copy)
   "plant-namer.html", "plant-namer-page.js", "plant-fungus-namer.html", "plant-fungus-namer.js", // (Plant & Fungus Namer: its page, and its own app's first page; 2026-12-23)
+  // (Sign Reader: its page, its own app's first page, and the face and body finder it reads signs with; 2026-12-25)
+  "sign-reader.html", "sign-reader-page.js", "sign-reader.js", "sign-reader-worker.js", "sign-stream.js", "sign-points.js", "sign-words.js", "sign-sentences.js",
+  "sign-reader-app.html", "sign-reader-app.js", "body-finder-worker.js", "models/pose_landmarker_lite.task", "models/face_landmarker.task",
   "remote-recording.html", "remote-recording.js", "recording-converter.html", "recording-converter.js",
   "3d-models.html", "3d-models.js", // (3D Models' own app: its first page, 2026-12-02)
   "cluster.html", "cluster.js", // (Cluster's own app, on phones too)
@@ -87,6 +92,13 @@ const CLUSTER_FILES = ["favicon.png", "apple-touch-icon.png", "cluster.js", "vid
 const PLANTS = process.argv.includes("--plants");
 const PLANTS_FILES = ["favicon.png", "apple-touch-icon.png", "plant-fungus-namer.js", "plant-namer.html", "plant-namer-page.js", "plant-namer.js", "plant-namer-worker.js", "wasm-memory.js", "plant-places.js", "plant-namer-ui.js",
   "sentry-models.js", "mobile-bridge.js", "screen-modes.js", "glasses.js", "glasses-view.js", "theme.css", "appearance.js"];
+// Sign Reader on a phone (the Android app's "signs" flavor, the iPhone's ios-variant.js signs): the same way, with the hand
+// tracker, the face and body finder, and ONNX Runtime for its models.
+const SIGNS = process.argv.includes("--signs");
+const SIGNS_FILES = ["favicon.png", "apple-touch-icon.png", "sign-reader-app.js", "sign-reader.html", "sign-reader-page.js", "sign-reader.js", "sign-reader-worker.js", "sign-stream.js", "sign-points.js", "sign-words.js", "sign-sentences.js",
+  "hand-tracker.js", "hands-cpu-worker.js", "tflite-onnx.js", "wasm-memory.js", "app-parts.js", "body-tracker.js", "body-finder-worker.js", "models/pose_landmarker_lite.task", "models/face_landmarker.task",
+  "sentry-models.js", "mobile-bridge.js", "screen-modes.js", "glasses.js", "glasses-view.js", "theme.css", "appearance.js"];
+const SIGNS_LIBRARIES = (list) => [...HAND_MOUSE_LIBRARIES(list), ...list.filter((rel) => rel.startsWith("node_modules/@mediapipe/tasks-vision/"))];
 const PLANTS_LIBRARIES = (list) => list.filter((rel) => rel.startsWith("node_modules/onnxruntime-web/dist/"));
 // (with ONNX Runtime's WebAssembly build: the hands found on the processor where there's no WebGL, hands-cpu-worker.js)
 const HAND_MOUSE_LIBRARIES = (list) => list.filter((rel) => rel.startsWith("node_modules/@mediapipe/hands/") || rel === "node_modules/@mediapipe/drawing_utils/drawing_utils.js" ||
@@ -125,6 +137,10 @@ const LIBRARY_FILES = [
   "node_modules/onnxruntime-web/dist/ort.wasm.min.js",
   "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs",
   "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm",
+  // Sign Reader's face and body finder (body-finder-worker.js): MediaPipe's vision tasks, their SIMD build only.
+  "node_modules/@mediapipe/tasks-vision/vision_bundle.js",
+  "node_modules/@mediapipe/tasks-vision/wasm/vision_wasm_internal.js",
+  "node_modules/@mediapipe/tasks-vision/wasm/vision_wasm_internal.wasm",
   // The baby monitor's crying only (sound-classifier-worker.js, loaded only when it's wanted): MediaPipe's audio
   // tasks, their SIMD build only. Its model (YAMNet) is downloaded the first time.
   "node_modules/@mediapipe/tasks-audio/audio_bundle.js",
@@ -179,6 +195,7 @@ fs.rmSync(OUT, { recursive: true, force: true });
 const pages = HAND_MOUSE ? [["hand-mouse.html", "index.html"], ...HAND_MOUSE_FILES.map((f) => [f, f])]
   : CLUSTER ? [["cluster.html", "index.html"], ...CLUSTER_FILES.map((f) => [f, f])]
   : PLANTS ? [["plant-fungus-namer.html", "index.html"], ...PLANTS_FILES.map((f) => [f, f])]
+  : SIGNS ? [["sign-reader-app.html", "index.html"], ...SIGNS_FILES.map((f) => [f, f])]
   : APP_FILES.filter((f) => !(PLAY && PLAY_LEFT_OUT.includes(f))).map((f) => [f, f]);
 for (const [from, rel] of pages) {
   // Pictures byte for byte: read as text, every byte over 127 became three (U+FFFD), which broke the
@@ -199,7 +216,7 @@ for (const [from, rel] of pages) {
   }
   write(rel, Buffer.from(text, "utf8"));
 }
-for (const rel of HAND_MOUSE ? HAND_MOUSE_LIBRARIES(LIBRARY_FILES) : PLANTS ? PLANTS_LIBRARIES(LIBRARY_FILES) : CLUSTER ? [] : LIBRARY_FILES) write(vendorPath(rel), read(rel));
+for (const rel of HAND_MOUSE ? HAND_MOUSE_LIBRARIES(LIBRARY_FILES) : PLANTS ? PLANTS_LIBRARIES(LIBRARY_FILES) : SIGNS ? SIGNS_LIBRARIES(LIBRARY_FILES) : CLUSTER ? [] : LIBRARY_FILES) write(vendorPath(rel), read(rel));
 
 // The website's pages name their scripts and stylesheets with a version ("?v=" and the start of the file's checksum),
 // and its scripts their workers and what those load: Cloudflare keeps a .js or .css file in a visitor's browser for 4
@@ -243,8 +260,8 @@ function versionNames() {
 }
 if (arg("--website")) versionNames();
 
-if (HAND_MOUSE || CLUSTER || PLANTS) {
-  console.log(`${path.relative(ROOT, OUT)}/ ready (${HAND_MOUSE ? "Hand Mouse" : PLANTS ? "Plant & Fungus Namer" : "Cluster"}): ${count} files, ${(bytes / 1024 / 1024).toFixed(1)} MB`);
+if (HAND_MOUSE || CLUSTER || PLANTS || SIGNS) {
+  console.log(`${path.relative(ROOT, OUT)}/ ready (${HAND_MOUSE ? "Hand Mouse" : PLANTS ? "Plant & Fungus Namer" : SIGNS ? "Sign Reader" : "Cluster"}): ${count} files, ${(bytes / 1024 / 1024).toFixed(1)} MB`);
   process.exit(0);
 }
 // The website's own copies of the models a page can't download from GitHub (sentry-models.js's with a site: the plant

@@ -11,8 +11,8 @@
  * There each gets what it takes, with some to spare. On any other page nothing changes.
  *
  * Loaded before them: by the pages with MediaPipe's hand tracker, by body-finder-worker.js and sound-classifier-worker.js,
- * by ONNX Runtime's workers (hands-cpu-worker.js, object-finder-worker.js, plant-namer-worker.js, second-look-worker.js),
- * which say how much their models take (self.ORT_MB), and by readable-text-worker.js (self.WASM_MB).
+ * by ONNX Runtime's workers (hands-cpu-worker.js, object-finder-worker.js, plant-namer-worker.js, second-look-worker.js,
+ * sign-reader-worker.js), which say how much their models take (self.ORT_MB), and by readable-text-worker.js (self.WASM_MB).
  */
 (function (global) {
   "use strict";

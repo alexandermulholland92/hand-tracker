@@ -68,12 +68,19 @@ async function picture(win) {
 // A page of the app in a window nobody sees, stand-in glasses in reach of it. (Drawn off the screen, 60 times a second as
 // if it was on it: a window that's only hidden draws 3 times a second. real: a window of its own all the same, seen
 // through and clicked through, which goes full screen with its page.)
-async function open(url, { w = 1024, h = 768, web = OWN_PAGE, real = false } = {}) {
+// (first: a script run before the page's own.)
+async function open(url, { w = 1024, h = 768, web = OWN_PAGE, real = false, first = "" } = {}) {
   const win = new BrowserWindow({ show: false, width: w, height: h, useContentSize: true, skipTaskbar: true, webPreferences: { ...web, offscreen: !real, disableHtmlFullscreenWindowResize: !real } });
   if (!real) win.webContents.setFrameRate(60);
   else {
     win.setOpacity(0);
     win.setIgnoreMouseEvents(true);
+  }
+  if (first) {
+    await win.loadURL("about:blank"); // (it answers nothing before there's a page)
+    win.webContents.debugger.attach("1.3");
+    await win.webContents.debugger.sendCommand("Page.enable");
+    await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: first });
   }
   await win.loadURL(/^https?:/.test(url) ? url : `app://hand-tracker/${url}`);
   const js = (code, gesture = false) => {
@@ -128,6 +135,7 @@ const PARTS = [
   ["no-webgl", checkNoWebgl],
   ["video", checkVideo],
   ["plants", checkPlants],
+  ["signs", checkSigns],
   ["rig", checkRig],
   ["window", checkWindow],
   ["phone", checkPhone],
@@ -842,6 +850,76 @@ async function checkPlants() {
     out.button && out.state.open && out.state.kind === "picture" && near(out.green.x, 0, 0.01) && near(out.green.y, 0, 0.01) && out.words.white > 300 && out.words.dark > 3000 && out.closed.mode === "photo" && !out.closed.wrong.length, out);
 }
 
+// ---------- Sign Reader ----------
+async function checkSigns() {
+  // (what's read stood in for: no networks here)
+  const p = await open("sign-reader.html", { first: `(() => { let api; Object.defineProperty(window, "SignReader", { get: () => api, set: (v) => {
+    const on = v.onRead;
+    api = Object.assign(v, { prepare: async () => {}, start: () => {}, onRead: (cb) => ((window.reads = window.reads || []).push(cb), on(cb)) });
+  } }); })()` });
+  const out = await p.js(`(async () => {
+    SignsPage.openFile(new File([Uint8Array.from(atob("${testVideo()}"), (c) => c.charCodeAt(0))], "test.mp4", { type: "video/mp4" }));
+    await until(() => SignsPage.state().mode === "video" && HandTracker.file.time() > 0.1);
+    const item = (w) => ({ kind: "sign", word: SignWords.LIST.indexOf(w), sure: 0.9, from: 0, to: 1 });
+    const tell = (now) => reads.forEach((cb) => cb(now));
+    const said = (items, maybe, over) => ({ items: items.map(item), maybe: maybe.map(item), over, words: items.join(" "), sentence: null });
+    // (as sign-reader.js tells it: the words, and once they're a whole sentence, the same again with it)
+    const read = (items, maybe, sentence = null) => {
+      const now = said(items, maybe, !!sentence);
+      tell(now);
+      if (sentence) tell({ ...now, sentence });
+    };
+    // (what's written in white on the right half of the picture's foot, where the video itself has none: in 10,000ths of it)
+    const white = () => {
+      const c = document.querySelector(".gv-pic"), d = c.getContext("2d").getImageData(c.width / 2, Math.round(c.height * 0.72), c.width / 2, Math.floor(c.height * 0.28)).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] > 230 && d[i + 1] > 230 && d[i + 2] > 230) n++;
+      return Math.round((1e4 * n) / (d.length / 4));
+    };
+    const out = (window.step = { button: !$("signGlasses").hidden });
+    FakeGlasses.plug({ productId: 0x1121 });
+    $("signGlasses").click();
+    await until(() => Glasses.state().live, 5000);
+    await lookAhead();
+    GlassesView.say("");
+    await sleep(500);
+    out.state = GlassesView.state();
+    out.none = white();
+    read(["mom", "store"], ["go"]);
+    await sleep(400);
+    out.words = white();
+    read(["mom", "store", "go"], [], "Mom is going to the store.");
+    await sleep(400);
+    out.sentence = white();
+    // A sentence that's only written as the next one is being signed goes in the list, not over the new words; one that
+    // was cleared meanwhile doesn't come back.
+    const list = () => [...$("signLog").children].map((li) => li.firstChild.textContent).join("|"), late = said(["mom", "go"], [], true), gone = said(["dad", "go"], [], true);
+    tell(late);
+    read(["book"], []);
+    tell({ ...late, sentence: "Mom is going." });
+    out.late = [$("signWords").textContent, $("signSentence").hidden, list()].join();
+    tell(gone);
+    $("signClear").click();
+    tell({ ...gone, sentence: "Dad is going." });
+    out.cleared = [$("signSentence").textContent, $("signLogBox").hidden, list()].join();
+    return out;
+  })()`);
+  const s = await p.look("signs");
+  out.green = s.find(GREEN, 0, 1, 60);
+  Object.assign(out, await p.js(`(async () => {
+    const press = async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "p", bubbles: true })); await sleep(400); return $("signPause").textContent; };
+    const pause = [await press(), await press()];
+    GlassesView.close();
+    await sleep(400);
+    return { pause, closed: { mode: SignsPage.state().mode, open: GlassesView.isOpen(), wrong } };
+  })()`));
+  p.close();
+  check("Sign Reader's picture in the glasses, with its captions on it: the words as they're read, then the sentence, larger; one written late stays out of the next one's way; paused and played from there",
+    out.button && out.state.open && out.state.kind === "picture" && near(out.green.x, 0, 0.01) && near(out.green.y, 0, 0.01) && out.none === 0 && out.words > 40 && out.sentence > out.words * 1.2 &&
+      out.late === "book,true,Mom is going to the store.|Mom is going." && out.cleared === "Dad is going.,true," &&
+      JSON.stringify(out.pause) === '["▶ Play","❚❚ Pause"]' && out.closed.mode === "video" && !out.closed.open && !out.closed.wrong.length, out);
+}
+
 // ---------- a rig's camera (Remote Recording's page) ----------
 async function checkRig() {
   const { RemoteRecordServer } = require("../electron/remote-record.js");
@@ -985,6 +1063,7 @@ async function checkNeckband() {
     "Recording Converter": ["viewer.html?fakeapp=converter&nocamera=1"],
     "3D Models": ["models.html?fakeapp=models&nocamera=1", "#viewWrap"],
     "Plant & Fungus Namer": ["plant-namer.html?fakeapp=plants&nocamera=1", "#plantBox", "#plantStart", "#plantStart [data-plant=camera]"],
+    "Sign Reader": ["sign-reader.html?fakeapp=signs&nocamera=1", "#signBox", "#signStart", "#signStart [data-sign=camera]"],
     Cluster: ["cluster.html?fakeapp=full&nocamera=1"],
     "Cluster Call": ["cluster-call.html?fakeapp=full&nocamera=1", ".preview", "#previewOff"],
   };
@@ -1021,11 +1100,11 @@ async function checkNeckband() {
     if (SHOTS) await p.look(`neckband-${name.replace(/\W+/g, "-")}`);
     p.close();
   }));
-  check("On VITURE's Pro Neckband (windows of 960 × 540, 853 × 480 and 640 × 360): nothing of any of the eight apps is out of reach to the side, and each one's picture fits in the window whole",
-    Object.keys(out).length === 8 && Object.values(out).every((o) => !o.wide.length && !o.cut.length && !o.wrong.length), out);
+  check("On VITURE's Pro Neckband (windows of 960 × 540, 853 × 480 and 640 × 360): nothing of any of the nine apps is out of reach to the side, and each one's picture fits in the window whole",
+    Object.keys(out).length === 9 && Object.values(out).every((o) => !o.wide.length && !o.cut.length && !o.wrong.length), out);
   const v = out["Hand Tracker"].video || {};
   check("...on a device without a camera each app says so, and Hand Tracker tracks a video",
-    ["Hand Tracker", "Hand Mouse", "Plant & Fungus Namer", "Cluster Call"].every((n) => out[n].says) && JSON.stringify(v.buttons) === '["Retry","Open a video…"]' && v.ok && v.source === "file" && v.fps > 0 && !v.message && v.bar && v.shapes.every(([shape, whole]) => near(shape, 0.5625, 0.02) && whole), out);
+    ["Hand Tracker", "Hand Mouse", "Plant & Fungus Namer", "Sign Reader", "Cluster Call"].every((n) => out[n].says) && JSON.stringify(v.buttons) === '["Retry","Open a video…"]' && v.ok && v.source === "file" && v.fps > 0 && !v.message && v.bar && v.shapes.every(([shape, whole]) => near(shape, 0.5625, 0.02) && whole), out);
 }
 
 let started = false, resting = false;

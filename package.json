@@ -100,6 +100,8 @@
       "3d-models.html",
       "plant-namer.html",
       "plant-fungus-namer.html",
+      "sign-reader.html",
+      "sign-reader-app.html",
       "favicon.png",
       "apple-touch-icon.png",
       "build/icon.png",

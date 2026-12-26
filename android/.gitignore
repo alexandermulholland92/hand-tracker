@@ -99,6 +99,7 @@ app/src/remote/assets
 app/src/converter/assets
 app/src/models/assets
 app/src/plants/assets
+app/src/signs/assets
 app/src/clustercall/assets
 app/src/cluster/assets
 app/src/play/assets

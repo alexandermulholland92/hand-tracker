@@ -20,10 +20,12 @@
  *                                         // optionally just crop = { x, y, w, h } (fractions of it)
  *   HandTracker.setCamera({ stream, streamName }); // track a picture stream the page supplies (e.g. a
  *                                         // canvas's captureStream); it's the page's to stop
- *   await HandTracker.useVideoFile(url, { name, mirrored }); // track a video file instead of the camera;
- *                                         // mirrored: it was recorded mirrored (see "Mirrored videos")
+ *   await HandTracker.useVideoFile(url, { name, mirrored, live }); // track a video file instead of the camera;
+ *                                         // mirrored: it was recorded mirrored (see "Mirrored videos");
+ *                                         // live: played at its own speed, tracked as a camera is (Sign Reader),
+ *                                         // not every picture of it one after the other
  *   await HandTracker.setFileMirrored(true/false);         // change that for the open video
- *   HandTracker.file.play() / pause() / seek(s) / setRate(r) / time() / duration() / fps() / playing()
+ *   HandTracker.file.play() / pause() / seek(s) / setRate(r) / time() / duration() / fps() / playing() / speed()
  *   HandTracker.onVideoEnded(() => { ... });               // the video file reached its end
  *   await HandTracker.useCamera();                         // back to the live camera
  *   HandTracker.onCameraStatus((status) => { ... });      // "stalled" while reconnecting, then "ok"
@@ -846,6 +848,7 @@
     const c = cropPixels();
     const flip = source === "file" && fileMirrored;
     const filter = source === "camera" ? pictureFilter : "";
+    if (source === "file" && file && file.live && !c && !rotation) return liveImage(flip);
     if (!c && !flip && !rotation && !filter) return videoEl;
     const sw = c ? c.w : videoEl.videoWidth; // the picture before turning
     const sh = c ? c.h : videoEl.videoHeight;
@@ -866,6 +869,24 @@
     if (c) fctx.drawImage(videoEl, c.x, c.y, c.w, c.h, 0, 0, sw, sh);
     else fctx.drawImage(videoEl, 0, 0, sw, sh);
     fctx.restore();
+    return frameCanvas;
+  }
+
+  // A video played live (startLiveFileLoop): a copy of the picture it's at, for it plays on while this one is looked at;
+  // no bigger than it's looked at anyway (a phone's 4K video takes longer to hand over than to find the hands in).
+  const LIVE_MOST = 1280;
+  function liveImage(flip) {
+    const by = Math.min(1, LIVE_MOST / Math.max(videoEl.videoWidth, videoEl.videoHeight));
+    const w = Math.round(videoEl.videoWidth * by), h = Math.round(videoEl.videoHeight * by);
+    if (!frameCanvas) frameCanvas = document.createElement("canvas");
+    if (frameCanvas.width !== w || frameCanvas.height !== h) {
+      frameCanvas.width = w;
+      frameCanvas.height = h;
+    }
+    const fctx = frameCanvas.getContext("2d");
+    fctx.setTransform(flip ? -1 : 1, 0, 0, 1, flip ? w : 0, 0);
+    fctx.drawImage(videoEl, 0, 0, w, h);
+    fctx.setTransform(1, 0, 0, 1, 0, 0);
     return frameCanvas;
   }
 
@@ -1613,6 +1634,39 @@
     });
   }
 
+  // A video file played live (Sign Reader, 2026-12-25: its captions keep up with the video): at its own speed, the picture
+  // it's at tracked whenever the last one's done, those in between left out, as a camera's are. On a device that sees fewer
+  // than about 15 of them for each second of it, it plays slower (a quarter of its speed at the least), so enough are seen.
+  const LIVE_GAP = 1 / 15;
+  function startLiveFileLoop() {
+    const id = ++loopId;
+    const track = async (t) => {
+      const gap = file.lastMediaTime === null ? 0 : t - file.lastMediaTime;
+      if (gap < 0) resetHands(); // seeked backwards / restarted
+      file.lastMediaTime = t;
+      if (gap > 0 && gap < 1 && ++file.looks > 5) { // (the first ones take longer: things load)
+        file.gap = file.gap ? file.gap * 0.85 + gap * 0.15 : gap;
+        const slow = Math.max(0.25, Math.min(1, (file.slow * LIVE_GAP * 1.1) / file.gap));
+        if (slow < file.slow * 0.87 || slow > file.slow * 1.15 || (slow === 1 && file.slow > 0.9)) {
+          file.gap *= slow / file.slow;
+          file.slow = slow;
+          videoEl.playbackRate = file.rate * slow;
+        }
+      }
+      frameTime = t * 1000;
+      await sendFrame();
+      frameTime = null;
+    };
+    const onFrame = async (now, meta) => {
+      if (id !== loopId || source !== "file") return;
+      if (file.lastMediaTime === null || Math.abs(meta.mediaTime - file.lastMediaTime) > 0.002) await track(meta.mediaTime);
+      if (id === loopId) videoEl.requestVideoFrameCallback(onFrame);
+    };
+    return track(videoEl.currentTime).then(() => {
+      if (id === loopId) videoEl.requestVideoFrameCallback(onFrame);
+    });
+  }
+
   // The video itself is never looked at: the stage shows what's tracked. But a video nobody can see hands over its
   // pictures by a slow clock on Android, about 4 a second, and skips some on the way, each fetched again: on VITURE's
   // Pro Neckband (2026-12-24) one went through at 2 to 3 pictures a second, and at 11 this way. So there, while a file is
@@ -1623,7 +1677,7 @@
     if (HIDDEN_IS_SLOW) for (const [name, value] of Object.entries(ONE_PIXEL)) videoEl.style[name] = on ? value : "";
   }
 
-  async function useVideoFile(url, { name = "video", mirrored = false } = {}) {
+  async function useVideoFile(url, { name = "video", mirrored = false, live = false } = {}) {
     if (!hands) throw new Error("The tracker isn't ready yet.");
     if (!videoEl.requestVideoFrameCallback) throw new Error("This browser can't step through video frames (it needs requestVideoFrameCallback).");
     // Check the browser can show it before touching the camera, which keeps running if not.
@@ -1640,14 +1694,14 @@
     source = "file";
     putOnPage(true);
     external = null;
-    file = { name, playing: true, rate: 1, lastMediaTime: null, intervals: [], seeking: false, refilling: 0, tries: 0 };
+    file = { name, playing: true, rate: 1, lastMediaTime: null, intervals: [], seeking: false, refilling: 0, tries: 0, live: !!live, slow: 1, gap: 0, looks: 0 };
     fileMirrored = !!mirrored;
     notifySource();
-    videoEl.playbackRate = 0.25; // warm-up, see startFileLoop
+    videoEl.playbackRate = live ? 1 : 0.25; // warm-up, see startFileLoop
     resetHands();
     restartTracking = true;
     setStalled(false);
-    await startFileLoop();
+    await (live ? startLiveFileLoop() : startFileLoop());
     await videoEl.play();
   }
 
@@ -1707,8 +1761,9 @@
     setRate(rate) {
       if (!file) return;
       file.rate = rate;
-      if (file.intervals.length >= 3) videoEl.playbackRate = rate;
+      if (file.live || file.intervals.length >= 3) videoEl.playbackRate = rate * file.slow;
     },
+    speed: () => (file ? file.slow : 1), // (a live one's: how much of its speed the device keeps up with)
     time: () => (file ? videoEl.currentTime : 0),
     duration: () => (file && Number.isFinite(videoEl.duration) ? videoEl.duration : 0),
     playing: () => !!(file && file.playing && !videoEl.ended),

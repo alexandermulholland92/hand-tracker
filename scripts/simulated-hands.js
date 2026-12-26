@@ -204,4 +204,4 @@ const DRAWN_HAND = `function drawHand(g, w, h) {
   g.beginPath(); g.moveTo(P[2][0] + 30 * s, P[2][1]); g.quadraticCurveTo(cx - 10 * s, cy - 110 * s, cx - 10 * s, cy - 20 * s); g.stroke();
 }`;
 
-module.exports = { PAGE_SIMULATION, gesturePoses, rigSimulation, TAG_HEIGHTS, DRAWN_HAND };
+module.exports = { PAGE_SIMULATION, gesturePoses, rigSimulation, TAG_HEIGHTS, DRAWN_HAND, TEMPLATE };

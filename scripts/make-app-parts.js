@@ -5,6 +5,7 @@
  *   video-converter   the video converter's engine (ffmpeg.wasm's core)
  *   readable-text     readable text's reader (Tesseract's engine and its English)
  *   far-hands         far-away hands' body model (MediaPipe Pose)
+ *   face-body         Sign Reader's face and body finder (MediaPipe's tasks and two models; 2026-12-25)
  *
  *   node scripts/make-app-parts.js
  *        builds the website's files (build-web.js, into a folder of its own), zips each part's files from them into
@@ -27,17 +28,19 @@ const MANIFEST = path.join(__dirname, "app-parts.json");
 const RELEASE = "app-parts-1";
 const DOWNLOAD = `https://github.com/alexandermulholland92/hand-tracker/releases/download/${RELEASE}`;
 // Each part: its name (its zip's), what it is (said while it downloads), and the folders it's all of (as the app's
-// files have them: build-web.js's vendor/).
+// files have them: build-web.js's vendor/), or single files; and the release its zip is on, where that's another.
 const PARTS = [
   { name: "video-converter", title: "the video converter", folders: ["vendor/@ffmpeg/core/dist/umd/"] },
   { name: "readable-text", title: "readable text's reader", folders: ["vendor/tesseract.js-core/", "vendor/@tesseract.js-data/eng/4.0.0_best_int/"] },
   { name: "far-hands", title: "far-away hands' body model", folders: ["vendor/@mediapipe/pose/"] },
+  { name: "face-body", title: "the face and body finder", folders: ["vendor/@mediapipe/tasks-vision/", "models/pose_landmarker_lite.task", "models/face_landmarker.task"], release: "app-parts-2" },
 ];
 
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 
-// Every file under the folder (its path from the app's files, with "/").
+// Every file under the folder (its path from the app's files, with "/"), or the one file.
 function filesUnder(publicDir, folder) {
+  if (!folder.endsWith("/")) return fs.existsSync(path.join(publicDir, folder)) ? [folder] : [];
   const out = [];
   const walk = (rel) => {
     const abs = path.join(publicDir, rel);
@@ -123,11 +126,11 @@ function leaveOut(publicDir) {
     const here = part.folders.flatMap((f) => filesUnder(publicDir, f));
     const same = here.length === Object.keys(part.files).length && here.every((f) => part.files[f] === sha256(fs.readFileSync(path.join(publicDir, f))));
     if (!same) {
-      console.warn(`The app keeps ${part.title} in: its files aren't those in ${manifest.release}'s ${part.name}.zip (run node scripts/make-app-parts.js, and publish its zips as a new release).`);
+      console.warn(`The app keeps ${part.title} in: its files aren't those in ${part.release || manifest.release}'s ${part.name}.zip (run node scripts/make-app-parts.js, and publish its zips as a new release).`);
       continue;
     }
     for (const f of here) fs.rmSync(path.join(publicDir, f));
-    out.push({ name: part.name, title: part.title, url: `https://github.com/alexandermulholland92/hand-tracker/releases/download/${manifest.release}/${part.name}.zip`, sha256: part.sha256, size: part.size, prefixes: part.folders });
+    out.push({ name: part.name, title: part.title, url: `https://github.com/alexandermulholland92/hand-tracker/releases/download/${part.release || manifest.release}/${part.name}.zip`, sha256: part.sha256, size: part.size, prefixes: part.folders });
     console.log(`Left out of the APK, downloaded the first time it's wanted: ${part.title} (${(part.size / 1048576).toFixed(1)} MB).`);
   }
   fs.writeFileSync(path.join(publicDir, "app-parts.json"), JSON.stringify({ parts: out }, null, 1));
@@ -151,7 +154,7 @@ function make() {
   }
   fs.rmSync(web, { recursive: true, force: true });
   fs.writeFileSync(MANIFEST, JSON.stringify({ release: RELEASE, parts }, null, 1) + "\n");
-  console.log(`Written: scripts/app-parts.json. Publish dist/app-parts/*.zip on the ${RELEASE} pre-release (${DOWNLOAD}/).`);
+  console.log(`Written: scripts/app-parts.json. Publish dist/app-parts/*.zip on the ${RELEASE} pre-release (${DOWNLOAD}/), or the one its part names.`);
 }
 
 module.exports = { leaveOut, PARTS };

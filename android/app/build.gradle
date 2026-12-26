@@ -97,6 +97,12 @@ android {
             dimension "app"
             applicationId "com.handtracker.plants"
         }
+        // Sign Reader (signs: sign-reader-app.html as its index.html, 2026-12-25): its page alone, with only its own files
+        // (build-web.js --signs).
+        signs {
+            dimension "app"
+            applicationId "com.handtracker.signs"
+        }
         // Cluster Call (clustercall: cluster-call.html first): video calls between your own devices over Tailscale.
         clustercall {
             dimension "app"
@@ -160,14 +166,15 @@ android {
         playRelease.manifest.srcFile "src/play/AndroidManifest.xml"
         // (every app's: the neckband's camera for its pages, NeckbandCamera.java's, and its library, NeckbandLens.java's,
         // which scripts/build-neckband-lens.js builds)
-        main.jniLibs.srcDirs = ["src/neckband/jniLibs"]
         main.assets.srcDirs = ["src/neckband/assets"]
+        main.jniLibs.srcDirs = ["src/neckband/jniLibs"]
         full.assets.srcDirs = ["src/main/assets"]
         mouse.assets.srcDirs = ["src/mouse/assets"]
         remote.assets.srcDirs = ["src/remote/assets"]
         converter.assets.srcDirs = ["src/converter/assets"]
         models.assets.srcDirs = ["src/models/assets"]
         plants.assets.srcDirs = ["src/plants/assets"]
+        signs.assets.srcDirs = ["src/signs/assets"]
         cluster.assets.srcDirs = ["src/cluster/assets"]
         play.assets.srcDirs = ["src/play/assets"]
     }

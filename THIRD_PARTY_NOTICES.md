@@ -82,6 +82,32 @@ photographer, licence and sighting are listed in `plants4-credits.csv.gz` on the
 species' scientific and common names, genera and families are iNaturalist's. Neither the photos
 nor the model are part of the apps. ONNX Runtime Web runs it (below).
 
+## Sign Reader's two networks, and the signing they learned from
+
+Sign Reader's networks (`signs1.onnx`, `spelling1.onnx`, on this project's sign-models-1 release,
+downloaded with a checksum the first time they're wanted) are by Hoyeol Sohn (hoyso48), rebuilt from
+the published TensorFlow Lite files as ONNX with the same weights:
+
+- the signs': 1st place in "Google - Isolated Sign Language Recognition" (Kaggle, 2023), from
+  <https://huggingface.co/sign/kaggle-asl-signs-1st-place>, under the MIT License;
+- the spelling's: 2nd place in "Google - American Sign Language Fingerspelling Recognition"
+  (Kaggle, 2023), from <https://www.kaggle.com/code/hoyso48/2nd-place-solution-inference>, under the
+  Apache License 2.0.
+
+They were trained on Google's data for those contests, under CC BY 4.0
+(<https://creativecommons.org/licenses/by/4.0/>): signs recorded for the PopSign ASL v1.0 dataset
+(Georgia Institute of Technology and the Deaf Professional Arts Network,
+<https://signdata.cc.gatech.edu>), and fingerspelling by Deaf signers, published since as FSboard
+(<https://www.kaggle.com/datasets/googleai/fsboard>). How well Sign Reader reads was measured on
+recordings from those two datasets' test sets; none of them, nor anything made from them, is in this
+project. ONNX Runtime Web runs the networks (below).
+
+Its sentences' model (`sentences1.onnx`, `sentences1.json`, on the same release) is T5-Efficient mini by
+Google (<https://huggingface.co/google/t5-efficient-mini>, Apache License 2.0), modified: trained
+further for this app on English sentences from Tatoeba (<https://tatoeba.org>), by its contributors,
+under CC BY 2.0 FR (<https://creativecommons.org/licenses/by/2.0/fr/>), cut down to the word pieces
+those use, and put into 8 bits as ONNX.
+
 ## MediaPipe
 
 MediaPipe Hands and MediaPipe Pose (`@mediapipe/hands`, `@mediapipe/pose`, installed from npm),
@@ -98,7 +124,7 @@ from its packed assets, and `pose_landmark_lite.tflite`), are converted to ONNX 
 (`tflite-onnx.js`: the same weights, their float16 values made float32) and run by ONNX Runtime Web
 (below), in MediaPipe Hands' and Pose's own steps (`hands-cpu-worker.js`).
 
-A Kinect's bodies use MediaPipe Tasks Vision (`@mediapipe/tasks-vision`, installed from npm) and
+A Kinect's bodies and Sign Reader use MediaPipe Tasks Vision (`@mediapipe/tasks-vision`, installed from npm) and
 its pose and face landmarkers (`models/pose_landmarker_lite.task`, `models/face_landmarker.task`,
 as published by Google), both by Google under the Apache License 2.0.
 
@@ -112,7 +138,8 @@ the first time an OAK camera starts) are MediaPipe's palm detection (v0.8.5) and
 
 `onnxruntime-web` (installed from npm; its WebAssembly build: `ort.wasm.min.js`,
 `ort-wasm-simd-threaded.mjs` and `.wasm`), by Microsoft, runs Sentry mode's object finder and second look,
-and MediaPipe Hands' and Pose's models where there's no WebGL. MIT licence.
+the plant namer, Sign Reader's networks, and MediaPipe Hands' and Pose's models where there's no WebGL.
+MIT licence.
 
 ```
 MIT License

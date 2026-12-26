@@ -62,6 +62,7 @@ const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-android-check
 const MOUSE_WWW = path.join(outDir, "hand-mouse-www");
 const PLAY_WWW = path.join(outDir, "play-www"); // (Hand Tracker for Google Play's: app://play/, checkPlayApp)
 const PLANTS_WWW = path.join(outDir, "plants-www"); // (Plant & Fungus Namer's, its own app: app://plants/, checkOwnApps)
+const SIGNS_WWW = path.join(outDir, "signs-www"); // (Sign Reader's, its own app: app://signs/, checkOwnApps)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 function check(name, ok, detail = "") {
@@ -282,8 +283,9 @@ async function run() {
   execSync("node scripts/build-web.js", { cwd: ROOT, stdio: "inherit" });
   // Hand Mouse's files (its own app), served as app://hand-mouse/.
   execSync(`node scripts/build-web.js --hand-mouse --out "${MOUSE_WWW}"`, { cwd: ROOT, stdio: "inherit" });
-  // ...and Plant & Fungus Namer's, as app://plants/.
+  // ...Plant & Fungus Namer's, as app://plants/, and Sign Reader's, as app://signs/.
   execSync(`node scripts/build-web.js --plants --out "${PLANTS_WWW}"`, { cwd: ROOT, stdio: "inherit" });
+  execSync(`node scripts/build-web.js --signs --out "${SIGNS_WWW}"`, { cwd: ROOT, stdio: "inherit" });
   // Capacitor's web requests (fake-capacitor.js's CapacitorHttp): a file from the checks' model cache by its name, as
   // base64 (a model's part cut from the whole one kept, sentry-models.js saying where); null: not found.
   ipcMain.handle("fake-http:get", (_event, name) => {
@@ -297,6 +299,9 @@ async function run() {
   // The phone's /__fleet/<rig>/<camera> (RemotePlugin.java serveFleet): the fake Remote
   // plugin (fake-capacitor.js) says which dashboard and which cookie, as the WebView's would be.
   const fleet = { site: null, cookie: "" };
+  // (Sign Reader's face and body finder, which Hand Tracker's APK leaves out: where the phone keeps it once it's downloaded,
+  // AppPartsPlugin.java; its own place empty meanwhile)
+  const LEFT_OUT = /^\/(vendor\/@mediapipe\/tasks-vision\/|models\/(pose|face)_landmarker)/;
   ipcMain.on("fake-remote:fleet", (_event, info) => Object.assign(fleet, info));
   protocol.handle("app", async (request) => {
     const url = new URL(request.url);
@@ -312,10 +317,13 @@ async function run() {
       for (const h of ["x-codec-string", "x-frame-stale", "x-frame-age-ms", "x-frame-unix-ns"]) if (res.headers.get(h)) headers[h] = res.headers.get(h);
       return new Response(await res.arrayBuffer(), { status: res.status, headers });
     }
-    const rel = decodeURIComponent(url.pathname) === "/" ? "/index.html" : decodeURIComponent(url.pathname);
-    const root = { "hand-mouse": MOUSE_WWW, play: PLAY_WWW, plants: PLANTS_WWW }[url.host] || WWW;
+    const part = /^\/_capacitor_file_\/kept\/[a-z-]+(\/.+)$/.exec(decodeURIComponent(url.pathname));
+    const rel = part ? part[1] : decodeURIComponent(url.pathname) === "/" ? "/index.html" : decodeURIComponent(url.pathname);
+    if (partsKept && (part || LEFT_OUT.test(rel))) partsKept.push((part ? "" : "not ") + rel);
+    if (partsKept && !part && LEFT_OUT.test(rel)) return new Response("Not found", { status: 404 });
+    const root = { "hand-mouse": MOUSE_WWW, play: PLAY_WWW, plants: PLANTS_WWW, signs: SIGNS_WWW }[url.host] || WWW;
     const file = path.normalize(path.join(root, rel));
-    if (![HOST, "hand-mouse", "play", "plants"].includes(url.host) || !file.startsWith(root + path.sep) || !fs.existsSync(file)) return new Response("Not found", { status: 404 });
+    if (![HOST, "hand-mouse", "play", "plants", "signs"].includes(url.host) || !file.startsWith(root + path.sep) || !fs.existsSync(file)) return new Response("Not found", { status: 404 });
     return new Response(fs.readFileSync(file), { headers: { "Content-Type": MIME[path.extname(file)] || "application/octet-stream" } });
   });
   ipcMain.handle("fake-neckband", (_event, text) => neckbandCamera(JSON.parse(text)));
@@ -369,12 +377,15 @@ async function run() {
   }
   // npm run check:android -- --only plant: just the plant namer on a phone (once the app's up).
   if (/plant/i.test(only)) return checkPlantNamerPhone(js);
+  // (... -- --only sign: just Sign Reader on a phone)
+  if (/sign/i.test(only)) return checkSignReaderPhone(js);
   // (... -- --only picture: just Picture in picture)
   if (/picture/i.test(only)) return checkSmallPicturePhone(win, js);
   // (... -- --only memory: just the models' memory on a 32-bit page)
   if (/memory/i.test(only)) return check32BitMemory(js);
   await check32BitMemory(js);
   await checkPlantNamerPhone(js);
+  await checkSignReaderPhone(js);
   check("Converter link opens in place and buttons say Save",
     await js("!document.querySelector('a[href=\"viewer.html\"]').hasAttribute('target') && exportBtn.textContent.startsWith('Save') && motionExportBtn.textContent.startsWith('Save')"));
   const build = await js("document.getElementById('buildInfo').textContent");
@@ -1192,7 +1203,8 @@ async function checkNeckbandCamera() {
       p.win.destroy();
       return got;
     };
-    [out.plants, out.call] = await Promise.all([other("plant-namer.html?fakeapp=plants", "#plantStart [data-plant=camera]", "#plantBox video"), other("cluster-call.html?fakeapp=full", null, ".preview video")]);
+    [out.plants, out.call, out.signs] = await Promise.all([other("plant-namer.html?fakeapp=plants", "#plantStart [data-plant=camera]", "#plantBox video"), other("cluster-call.html?fakeapp=full", null, ".preview video"),
+      other("sign-reader.html?fakeapp=signs", "#signStart [data-sign=camera]", "#signVideo")]);
   } catch (err) {
     out.error = String((err && err.stack) || err).slice(0, 600);
   } finally {
@@ -1214,8 +1226,8 @@ async function checkNeckbandCamera() {
     !out.error && canvas.made === "undefined" && canvas.tracks && JSON.stringify(canvas.size) === "[640,480]" && canvas.colours.every((c, i) => c.every((v, k) => Math.abs(v - colours[i][k]) <= 8)) &&
       canvas.label === "Neckband's camera" && canvas.settings.width === 640 && canvas.rate >= 10 && canvas.hand && canvas.stopped === "ended" && canvas.left === 0 &&
       out.listed.length >= 1 && !out.listed.includes(true) && JSON.stringify(out.unseen) === "[true]", detail);
-  check("...the plant namer and Cluster Call open it too; on any other device nothing of it is there",
-    !out.error && out.plants === "640,480,Neckband's camera" && out.call === "640,480,Neckband's camera" && other.asked === 0 && /No camera/.test(other.says), detail);
+  check("...the plant namer, Sign Reader and Cluster Call open it too; on any other device nothing of it is there",
+    !out.error && out.plants === "640,480,Neckband's camera" && /^\d+,\d+,Neckband's camera$/.test(out.signs || "") && out.call === "640,480,Neckband's camera" && other.asked === 0 && /No camera/.test(other.says), detail);
 }
 
 // The models on a 32-bit page (wasm-memory.js; found on VITURE's Pro Neckband, 2026-12-24). First ONNX Runtime itself, in a
@@ -1296,22 +1308,25 @@ async function check32BitMemory(js) {
       reader === 256 && kept.reader > 238 && kept.reader <= 256, JSON.stringify(kept));
   const first = { "index.html": 0, "hand-mouse.html": 0, "camera-tile.html": 0, "phone-control.html": 0, "body-finder-worker.js": 0, "sound-classifier-worker.js": 0, "readable-text-worker.js": 0 };
   for (const f of Object.keys(first)) first[f] = /(src="wasm-memory\.js"><\/script>\r?\n<script src="node_modules\/@mediapipe\/hands\/hands\.js"|importScripts\("wasm-memory\.js", "node_modules\/(@mediapipe|tesseract\.js)\/)/.test(fs.readFileSync(path.join(ROOT, f), "utf8"));
+  // (the bodies' and faces' worker loads MediaPipe's library when it's first wanted, from where the app keeps it: app-parts.js)
+  const bodies = fs.readFileSync(path.join(ROOT, "body-finder-worker.js"), "utf8").split(/^importScripts\("wasm-memory\.js"\);/m);
+  first["body-finder-worker.js"] = bodies.length === 2 && !/importScripts\(/.test(bodies[0]) && bodies[1].includes("importScripts(here(`${at.tasks}vision_bundle.js`))");
   check("...it's loaded before MediaPipe by each page with its hand tracker, and by the workers with its bodies, faces and sounds, and before the text reader", Object.values(first).every(Boolean), JSON.stringify(first));
   // Each worker says how much, and loads it before ONNX Runtime.
-  const workers = ["hands-cpu-worker.js", "object-finder-worker.js", "plant-namer-worker.js", "second-look-worker.js"];
+  const workers = ["hands-cpu-worker.js", "object-finder-worker.js", "plant-namer-worker.js", "second-look-worker.js", "sign-reader-worker.js"];
   const asks = workers.map((f) => (fs.readFileSync(path.join(ROOT, f), "utf8").match(/self\.ORT_MB = (\d+);.*\r?\nimportScripts\("wasm-memory\.js", "node_modules\/onnxruntime-web\/dist\/ort\.wasm\.min\.js"/) || [])[1]);
-  const lists = [path.join(ROOT, "www"), MOUSE_WWW, PLANTS_WWW].map((dir) => fs.existsSync(path.join(dir, "wasm-memory.js")));
+  const lists = [path.join(ROOT, "www"), MOUSE_WWW, PLANTS_WWW, SIGNS_WWW].map((dir) => fs.existsSync(path.join(dir, "wasm-memory.js")));
   check("...each of their workers asks for what its model takes, in every app that has one", asks.every((mb) => Number(mb) >= 64) && Number(asks[2]) >= 176 && lists.every(Boolean), JSON.stringify({ asks, lists }));
 }
 
-// The plant namer's model and names, in the checks' cache (filled once from their release, plant-models-4, each file
-// checked), where fake-capacitor.js's CapacitorHttp finds them.
-async function cachePlantModels() {
+// The plant namer's model and names and Sign Reader's models, in the checks' cache (filled once from their releases, each
+// file checked), where fake-capacitor.js's CapacitorHttp finds them.
+async function cacheModels() {
   const crypto = require("crypto");
   const { MODELS } = require("../sentry-models.js");
   const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
   const cache = path.join(os.tmpdir(), "hand-tracker-check-cache");
-  for (const m of [MODELS.plants, MODELS.plantNames]) {
+  for (const m of Object.values(MODELS).filter((m) => m.site)) {
     const file = path.join(cache, m.name);
     const have = fs.existsSync(file) ? fs.readFileSync(file) : null;
     if (have && sha(have) === m.sha256) continue;
@@ -1445,7 +1460,7 @@ async function checkPlantNamerPhone(js) {
   let out = {}, win = null, MODELS = null;
   const limit = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`${what} didn't answer in ${ms / 1000} s`)), ms))]);
   try {
-    MODELS = await cachePlantModels();
+    MODELS = await cacheModels();
     const photo = fs.readFileSync(path.join(__dirname, "fixtures", "poison-oak-cc0.jpg")).toString("base64");
     win = new BrowserWindow({
       show: false, width: 412, height: 915, useContentSize: true,
@@ -1615,6 +1630,83 @@ async function checkPlantNamerPhone(js) {
     JSON.stringify(out.error ? { error: out.error, step: out.step } : { together: tg, where: wh }));
 }
 
+// Sign Reader (sign-reader.html, 2026-12-25) on a phone, from Hand Tracker's app: linked at the top of its page and opened
+// in place, with the way back to the tracker; the back camera in its tall window, then the front one (a mirror); a tap opens
+// it full screen, Back goes back to the window, ✕ lets the camera go. Its models are downloaded by the app's own request,
+// and its face and body finder, which Hand Tracker's APK leaves out, as the part the phone keeps (app-parts.js): the
+// movement made by a formula is read as on a computer. The next time it's all there.
+let partsKept = null; // (what was asked for of that part, while it's looked at)
+async function checkSignReaderPhone(js) {
+  const { MODELS } = await cacheModels().then((m) => ({ MODELS: m }));
+  const limit = (p, ms, what) => Promise.race([p, sleep(ms).then(() => Promise.reject(new Error(`${what}: no answer in ${ms / 1000} s`)))]);
+  const out = {};
+  const win = new BrowserWindow({
+    show: false, width: 412, height: 915, useContentSize: true,
+    webPreferences: { preload: path.join(__dirname, "fake-capacitor.js"), contextIsolation: false, sandbox: false, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true },
+  });
+  const sjs = (code) => win.webContents.executeJavaScript(code, true);
+  const HELP = `const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), $ = (id) => document.getElementById(id);
+    const until = async (fn, ms = 20000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) { const v = await fn(); if (v) return v; } return null; };`;
+  partsKept = [];
+  try {
+    out.link = await js(`(() => { const a = document.getElementById("signsLink"); return a && a.offsetParent ? [a.getAttribute("href"), a.target, a.textContent].join("|") : null; })()`);
+    await win.loadURL(`app://${HOST}/sign-reader.html?parts=1`);
+    Object.assign(out, await limit(sjs(`(async () => {
+      ${HELP}
+      await until(() => window.SignsPage);
+      const wants = [], gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices), st = () => SignsPage.state();
+      navigator.mediaDevices.getUserMedia = (c) => (wants.push(((c.video || {}).facingMode || {}).ideal), gum(c));
+      const back = document.querySelector("a.back-link"), box = () => $("signBox").getBoundingClientRect();
+      const bar = () => [...document.querySelectorAll("#signBar button")].filter((b) => b.offsetParent).map((b) => b.textContent).join();
+      const out = { title: document.title, back: back && back.getAttribute("href"), ownApp: SignsPage.ownApp, start: !!$("signStart").offsetParent, size: await until(() => /[3-7]\\d MB/.test($("signSize").textContent) && $("signSize").textContent, 3000), wide: document.documentElement.scrollWidth <= innerWidth };
+      document.querySelector('#signStart [data-sign="camera"]').click();
+      await until(() => st().camera && st().mode === "camera");
+      out.camera = { on: st().camera, bar: bar(), share: box().height / innerHeight, wide: document.documentElement.scrollWidth <= innerWidth, tools: [...document.querySelectorAll(".toolbar button, .toolbar select")].filter((b) => b.offsetParent && !b.closest("details")).every((b) => b.getBoundingClientRect().right <= innerWidth) };
+      $("signStage").click();
+      const f = box();
+      out.full = { on: st().full, bar: bar(), fills: Math.round(f.width) === innerWidth && Math.round(f.height) >= innerHeight - 1 };
+      history.back();
+      out.window = !!(await until(() => !st().full && st().mode === "camera", 4000));
+      $("signSide").click();
+      out.other = !!(await until(() => wants.length === 2 && st().camera && /Back camera/.test(bar())));
+      out.wants = wants.join();
+      await SignReader.prepare(true);
+      out.state = SignReader.state();
+      if (SentryModels.MODELS.sentences) await until(() => !["off", "loading"].includes(SignReader.state().sentences), 60000);
+      if (out.state.state === "ready") out.read = await SignReader.check();
+      const track = $("signVideo").srcObject.getVideoTracks()[0];
+      $("signClose").click();
+      out.closed = !!(await until(() => !st().mode && !st().camera && track.readyState === "ended", 4000));
+      out.asked = __fakeCapacitor.calls.filter((c) => /^(http|parts)\\./.test(c[0])).map((c) => String(c[0] === "parts.get" ? c[1] : c[2]).split("/").pop());
+      return out;
+    })()`), 90000, "Sign Reader's page"));
+    out.kept = [...new Set(partsKept.splice(0))];
+    // The next time: opened from what's kept.
+    await win.loadURL(`app://${HOST}/sign-reader.html?parts=1`);
+    out.again = await limit(sjs(`(async () => {
+      ${HELP}
+      await until(() => window.SignsPage);
+      const ready = !!(await until(() => SignReader.state().state === "ready", 30000)); // (by itself: its models are here)
+      return { ready, asked: __fakeCapacitor.calls.filter((c) => /^http\\./.test(c[0])).map((c) => String(c[2]).split("/").pop()) };
+    })()`), 40000, "Sign Reader's page, again");
+  } catch (err) {
+    out.error = String((err && err.stack) || err);
+  } finally {
+    partsKept = null;
+    win.destroy();
+  }
+  const cam = out.camera || {}, full = out.full || {}, r = out.read || {}, again = out.again || {}, kept = out.kept || [];
+  check("Sign Reader on a phone, from Hand Tracker's app: linked at its top and opened in place, with the way back; the back camera in its tall window, nothing wider than the screen; a tap opens it full screen, Back goes back to the window; the front camera; ✕ lets it go",
+    !out.error && out.link === "sign-reader.html||Sign Reader" && out.title === "Sign Reader" && out.back === "index.html" && out.ownApp === false && out.start && out.wide &&
+      cam.on && cam.share > 0.7 && cam.wide && cam.tools && cam.bar === "⛶ Full screen,Front camera,✕" && full.on && full.fills && full.bar === "Front camera,✕" && out.window && out.other && out.wants === "environment,user" && out.closed,
+    JSON.stringify(out));
+  check("...its models downloaded by the app's own request, and its face and body finder, which Hand Tracker's APK leaves out, as the part the phone keeps (all of it said before): a movement made by a formula is read as on a computer; the next time it's all there, and ready by itself",
+    !out.error && out.state && out.state.state === "ready" && r.sign === 73 && Math.abs(r.sure - 0.1404) < 0.002 && Math.abs(r.letters - 0.6004) < 0.002 && /[3-7]\d MB/.test(out.size || "") &&
+      (!MODELS.sentences || /\bmom\b.*\bstore\b/i.test(r.sentence || "")) &&
+      ["signs", "spelling", "sentences", "sentencePieces"].filter((k) => MODELS[k]).flatMap((k) => MODELS[k].parts || [MODELS[k].name]).every((n) => (out.asked || []).includes(n)) && (out.asked || []).includes("face-body") && kept.length === 5 && !kept.some((k) => /^not /.test(k)) && again.ready && !again.asked.length,
+    JSON.stringify(out.error ? { error: out.error } : { size: out.size, state: out.state, read: r, asked: out.asked, kept, again }));
+}
+
 // Hand Mouse, Remote Recording and Recording Converter, the apps of their own, as the phone apps
 // open them (Capacitor stood in for, with only each Android app's plugins: ?fakeapp=;
 // ?fakeplatform=ios for the iPhone's):
@@ -1632,8 +1724,8 @@ async function checkPlantNamerPhone(js) {
 //    (Back leaves the app), without the remote recording's or the hand mouse's plugins, without
 //    a "Back to tracker", and its own check passes (a recording converted to every motion format
 //    and read back). On an iPhone that check is its self-test, run by itself.
-//  - 3D Models and Plant & Fungus Namer the same way, each its page alone; Plant & Fungus Namer with only its own files
-//    (build-web.js --plants), none of them missing.
+//  - 3D Models, Plant & Fungus Namer and Sign Reader the same way, each its page alone; the last two with only their own
+//    files (build-web.js --plants, --signs), none of them missing.
 async function checkOwnApps() {
   // (landsOn: the page a first page opens straight away in its place, which it waits for.)
   const open = async (url, landsOn = null) => {
@@ -1858,8 +1950,8 @@ async function checkOwnApps() {
   // Plant & Fungus Namer (2026-12-23), Android: its first page, then its page in its place; full screen the app's own;
   // its own check, the model downloaded as the app does. Then the iPhone's: its self-test, run by itself.
   const missing = [];
-  session.defaultSession.webRequest.onCompleted({ urls: ["app://plants/*"] }, (d) => d.statusCode === 404 && missing.push(d.url));
-  await cachePlantModels();
+  session.defaultSession.webRequest.onCompleted({ urls: ["app://plants/*", "app://signs/*"] }, (d) => d.statusCode === 404 && missing.push(d.url));
+  await cacheModels();
   w = await open(`app://plants/index.html?fakeapp=plants`, "/plant-namer.html");
   try {
     out.plantsAndroid = { url: w.win.webContents.getURL().replace(/^app:\/\/[^/]+/, ""), ...(await w.js(`(async () => {
@@ -1881,6 +1973,32 @@ async function checkOwnApps() {
     out.plantsIos = { url: w.win.webContents.getURL().replace(/^app:\/\/[^/]+/, ""), selfTest: await w.selfTest() };
   } catch (err) {
     out.plantsIos = { error: String((err && err.message) || err) };
+  } finally {
+    w.win.destroy();
+  }
+
+  // Sign Reader (2026-12-25), the same way: its models downloaded as the app does, the face and body finder its own.
+  w = await open(`app://signs/index.html?fakeapp=signs`, "/sign-reader.html");
+  try {
+    out.signsAndroid = { url: w.win.webContents.getURL().replace(/^app:\/\/[^/]+/, ""), ...(await w.js(`(async () => {
+      ${UNTIL}
+      await until(() => window.SignsPage);
+      const r = { title: document.title, back: !!document.querySelector("a.back-link"), plugins: Object.keys(Capacitor.Plugins).sort().join() };
+      r.selfTest = await SignsPage.selfTest();
+      r.screen = __fakeCapacitor.calls.filter((c) => c[0] === "screen.fullScreen").map((c) => c[1]).join();
+      return r;
+    })()`)) };
+    out.signsAndroid.canGoBack = (w.win.webContents.navigationHistory || w.win.webContents).canGoBack();
+  } catch (err) {
+    out.signsAndroid = { ...(out.signsAndroid || {}), error: String((err && err.message) || err) };
+  } finally {
+    w.win.destroy();
+  }
+  w = await open(`app://signs/index.html?fakeplatform=ios&selftest=1`, "/sign-reader.html");
+  try {
+    out.signsIos = { url: w.win.webContents.getURL().replace(/^app:\/\/[^/]+/, ""), selfTest: await w.selfTest() };
+  } catch (err) {
+    out.signsIos = { error: String((err && err.message) || err) };
   } finally {
     w.win.destroy();
     session.defaultSession.webRequest.onCompleted(null);
@@ -1927,6 +2045,13 @@ async function checkOwnApps() {
     JSON.stringify({ ...pa, missing }));
   check("Plant & Fungus Namer (iPhone): its self-test runs by itself on its page and passes",
     !pi.error && pi.url === "/plant-namer.html" && pi.selfTest && pi.selfTest.ok === true && pi.selfTest.ownApp === true && pi.selfTest.back === false && pi.selfTest.model === "ready", JSON.stringify(pi));
+  const sa = out.signsAndroid || {}, si = out.signsIos || {}, sst = sa.selfTest || {};
+  check("Sign Reader (Android): with only its own files (none missing), its first page opens its page in its place (Back leaves the app), with only its own plugins and no Back to tracker; its own check: a drawn picture in the tall window, the app's own full screen and back, its models and its face and body finder ready, a movement made by a formula read as it should be",
+    !sa.error && sa.url === "/sign-reader.html" && !sa.canGoBack && sa.title === "Sign Reader" && !sa.back && sa.plugins === "Filesystem,Remote,Screen,Share" && sa.screen === "true,false" &&
+      sst.ok === true && sst.ownApp === true && sst.models === "ready" && !!sst.read && !missing.length,
+    JSON.stringify({ ...sa, missing }));
+  check("Sign Reader (iPhone): its self-test runs by itself on its page and passes",
+    !si.error && si.url === "/sign-reader.html" && si.selfTest && si.selfTest.ok === true && si.selfTest.ownApp === true && si.selfTest.back === false && si.selfTest.models === "ready", JSON.stringify(si));
 }
 
 // The iPhone app (ios/: the same bundle, with Capacitor's iOS bridge, stood in for here with
