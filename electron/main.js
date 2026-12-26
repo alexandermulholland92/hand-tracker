@@ -1703,14 +1703,37 @@ const RIG_ANSWER_BYTES = 4 << 20;
 // The COLMAP + OpenMVS builder (photogrammetry.js), one for this app: 3D Models' builds here, and those for other
 // devices through remote recording's server (/api/model/...).
 let photoBuilder = null;
+// Sign Reader's full translation done here for another of the user's devices (sign-host.js): in a window of its own that's
+// never shown, gone once it's done.
+let signHost = null;
+const SIGN_PIECES = ["signEyes", "signRow", "signRead1", "signRead2", "signWrite"]; // (sentry-models.js's)
+function newSignHost() {
+  const { hasModel } = require("./sentry-models");
+  return new (require("./sign-host").SignHost)({
+    open: () => {
+      const win = new BrowserWindow({
+        show: false,
+        width: 320,
+        height: 200,
+        skipTaskbar: true,
+        webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
+      });
+      win.webContents.on("will-navigate", (event) => event.preventDefault());
+      win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      win.loadURL(`${SCHEME}://${HOST}/sign-host.html`);
+      return win;
+    },
+    ready: async () => (await Promise.all(SIGN_PIECES.map((which) => hasModel(app.getPath("userData"), which)))).every(Boolean),
+  });
+}
 function sharedPhotogrammetry() {
   return (photoBuilder = photoBuilder || new (require("./photogrammetry").Photogrammetry)({ dataDir: app.getPath("userData") }));
 }
 
-// (a 3D model built on another computer: its requests that send something, the pictures and depth among them as
+// (a 3D model built on another computer, or a video's signs translated: the requests that send something, the pictures and depth among them as
 // bytes, MODEL_UPLOAD most; slower than the others)
-const MODEL_POST = /^\/api\/model\/(start|add|depth|build|cancel|finish)\b/;
-const MODEL_UPLOAD = /^\/api\/model\/(add|depth)\b/;
+const MODEL_POST = /^\/api\/(model\/(start|add|depth|build|cancel|finish)|signs\/(start|add|read|finish))\b/;
+const MODEL_UPLOAD = /^\/api\/(model\/(add|depth)|signs\/add)\b/;
 const MODEL_UPLOAD_MOST = 16 << 20;
 
 // (connectMs: how long to wait for an answer, 10 s at most: a 3D model's requests that send or build wait a minute)
@@ -1728,7 +1751,7 @@ function rigRequest({ rig, path: where, method = "GET", body = null, key = "", c
   if (upload) body = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
   if (body) Object.assign(headers, { "Content-Type": upload ? "application/octet-stream" : "application/json", "Content-Length": Buffer.byteLength(body) });
   return new Promise((resolve, reject) => {
-    const slow = /^\/api\/model\/(?!tools)/.test(where);
+    const slow = /^\/api\/(model|signs)\/(?!tools)/.test(where);
     const req = http.request({ host: m[1].replace(/^\[|\]$/g, ""), port, path: where, method, headers, timeout: slow ? 60000 : Math.max(500, Math.min(10000, Number(connectMs) || 10000)) }, (res) => {
       const chunks = [];
       let size = 0;
@@ -1814,7 +1837,10 @@ function registerRemoteIpc() {
     },
     // (3D models built here from another device's pictures: this computer's COLMAP + OpenMVS, photogrammetry.js)
     model: () => sharedPhotogrammetry(),
+    // (a video's signs translated here for another device: Sign Reader's full translation, sign-host.js)
+    signs: (signHost = signHost || newSignHost()),
   });
+  ipcMain.on("signs:answer", (event, { id, answer } = {}) => fromApp(event) && signHost.answered(event.sender, id, answer));
   // CPU, GPU, memory and space read every second for those graphs (the last hour of seconds, a week of
   // minutes: kept while the app runs); the Space line's CPU, GPU and memory are the latest reading.
   let lastRoom = null;
@@ -2400,12 +2426,16 @@ function registerIpc() {
     return { ok: res.ok, status: res.status };
   });
   // Sentry's models (electron/sentry-models.js: "finder" or "second"), the plant namer's ("plants" and "plantNames", a
-  // beta: plant-namer.js) and Sign Reader's (sign-reader.js): its bytes, downloaded the first time.
+  // beta: plant-namer.js) and Sign Reader's (sign-reader.js, and its full translation's: sign-translator.js): its bytes,
+  // downloaded the first time (how many are here so far is told as they come). Its full translation can be taken off again.
   handle("sentry:model", async (event, which) => {
     const { sentryModel } = require("./sentry-models");
-    if (!["finder", "second", "plants", "plantNames", "signs", "spelling", "sentences", "sentencePieces"].includes(which)) throw new Error("Which model?");
-    return new Uint8Array(await sentryModel(app.getPath("userData"), (url) => net.fetch(url), which));
+    if (!["finder", "second", "plants", "plantNames", "signs", "spelling", "sentences", "sentencePieces", ...SIGN_PIECES].includes(which)) throw new Error("Which model?");
+    const told = (n) => event.sender.isDestroyed() || event.sender.send("sentry:model-bytes", which, n);
+    return new Uint8Array(await sentryModel(app.getPath("userData"), (url) => net.fetch(url), which, undefined, told));
   });
+  handle("sentry:has-model", (event, which) => require("./sentry-models").hasModel(app.getPath("userData"), String(which)));
+  handle("sentry:remove-model", (event, which) => SIGN_PIECES.includes(which) && require("./sentry-models").removeModel(app.getPath("userData"), which));
   handle("remote:choose-folder", async (event) => {
     const dir = await chooseFolder(event, "Choose a folder for remote recordings");
     if (dir) writeSettings({ remoteDir: dir });
@@ -3084,6 +3114,7 @@ function openMainWindow() {
   mainWindow.on("closed", () => {
     mainWindow = null;
     closeKeyboard();
+    if (signHost) signHost.finish();
   });
   if (CALLS) mainWindowForCalls(mainWindow);
   if (clusterCall && clusterCall.host) clusterCall.host.look();
@@ -3171,6 +3202,7 @@ app.whenReady().then(() => {
     mainWindow.on("closed", () => {
       mainWindow = null;
       closeKeyboard(); // the keyboard types for the hand mouse, which lives in the main window
+      if (signHost) signHost.finish(); // (a translation for another device: its hidden window would keep the app open)
     });
   }
   if (CALLS) clusterCallWindow(); // (Cluster and Hand Tracker too)

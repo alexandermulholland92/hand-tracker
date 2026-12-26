@@ -545,9 +545,25 @@ contextBridge.exposeInMainWorld("desktop", {
   sentry: {
     ntfy: (req) => ipcRenderer.invoke("sentry:ntfy", req),
     model: (which) => ipcRenderer.invoke("sentry:model", which),
+    // (Sign Reader's full translation, an extra: here already? taken off again; onModelBytes(cb): cb(which, n), so many of
+    // a file's bytes have come)
+    hasModel: (which) => ipcRenderer.invoke("sentry:has-model", which),
+    removeModel: (which) => ipcRenderer.invoke("sentry:remove-model", which),
+    onModelBytes: (cb) => {
+      const listener = (_event, which, n) => cb(which, n);
+      ipcRenderer.on("sentry:model-bytes", listener);
+      return () => ipcRenderer.removeListener("sentry:model-bytes", listener);
+    },
     // An alert (Sentry's, the baby monitor's) to Home Assistant's webhook: { url, payload, files: { photo, video,
     // sound } (their names) } -> { ok, status }; each file's signed link added (remote-record.js's haLink).
     homeAssistant: (job) => ipcRenderer.invoke("ha:webhook", job),
+  },
+
+  // A video's signs translated here for another of the user's devices (sign-host.html alone, in its hidden window):
+  // onAsk(cb): cb({ id, what, data }); answer(id, answer).
+  signs: {
+    onAsk: (cb) => ipcRenderer.on("signs:ask", (_event, asked) => cb(asked)),
+    answer: (id, answer) => ipcRenderer.send("signs:answer", { id, answer }),
   },
 
   // Cluster's own app (electron/cluster.js): the Pis running Cluster's service.

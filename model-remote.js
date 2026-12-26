@@ -156,5 +156,6 @@
     }
   }
 
-  global.ModelRemote = { canReach, computers, build, forget: () => (known = null) };
+  // (ask, answer, saved, address: the link itself, for sign-remote.js too)
+  global.ModelRemote = { canReach, computers, build, forget: () => (known = null), ask, answer, saved: savedComputers, address: rigAddress };
 })(window);

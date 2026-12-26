@@ -17,7 +17,12 @@
  *   signs: which of 250 signs a movement is, spelling: fingerspelled letters, sentences: the words read as an English
  *   sentence, sentencePieces: its word pieces (JSON).
  *
- *   await SentryModels.bytes("finder" | "second" | "plants" | "plantNames")   // its bytes (a Uint8Array), downloaded once
+ *   signEyes, signRow, signRead1, signRead2, signWrite: its full translation (an add-on: sign-translator.js), in pieces.
+ *
+ *   await SentryModels.bytes("finder" | "second" | "plants" | "plantNames" | …, onBytes)   // its bytes (a Uint8Array),
+ *                                                   // downloaded once; onBytes(n): so many of them are here so far
+ *   await SentryModels.has(which)                   // here already? (by its name and size: it's checked as it's used)
+ *   await SentryModels.remove(which)                // let go of again
  *   SentryModels.MODELS                             // { finder, second, plants, plantNames: { name, url, size, sha256 } }
  *   SentryModels.OLD                                // the ones before, deleted where they're kept
  *   await SentryModels.patiently(get)               // get() again by itself over a gap in the connection (PATIENCE)
@@ -47,6 +52,18 @@
   // Its sentences: a small T5 trained for this app on Tatoeba's sentences (2026-12-25; in 8 bits), and its word pieces.
   MODELS.sentences = { name: "sentences1.onnx", url: SIGN_BASE + "sentences1.onnx", size: 30250752, sha256: "34dd2ed517cf367fbb648a09364f0a02ab09b74413524984d5de3f46831be29f", site: "sign-models/sentences1.onnx", parts: ["sentences1.onnx.part1", "sentences1.onnx.part2", "sentences1.onnx.part3", "sentences1.onnx.part4"], partBytes: 8388608 };
   MODELS.sentencePieces = { name: "sentences1.json", url: SIGN_BASE + "sentences1.json", size: 370878, sha256: "c8c75e6266d9584b93135df30db40b770a4410c3be75c3d5fd20ff4995032006", site: "sign-models/sentences1.json" };
+  // Its full translation, an add-on (sign-translator.js), from the sign-translator-1 release: SHuBERT's translator (MIT) made
+  // smaller and taught further for this app on FLEURS-ASL (CC BY-SA 4.0, and so are these files), in five pieces.
+  for (const [key, [name, size, sha256]] of Object.entries({
+    signEyes: ["translator1-eyes.bin", 13982355, "b4d18f938ed5b5342de3ca6b51130af3c3832cc6cbf8bbfdf12e8a5792db4062"],
+    signRow: ["translator1-signs.bin", 25301018, "dc0df54cdc2d1440ed5da10bb33b7d8ddbfbc4e001e41a1a64a3bd207aa29d68"],
+    signRead1: ["translator1-read1.bin", 17655917, "dde433f1d7191a784aee5cdd26080846b9b47641b63c4769c2e2996e7eeac85f"],
+    signRead2: ["translator1-read2.bin", 52473306, "19829043e5db8b06bfecaabd8d492c61940d2ae530cbbe4184a3085ab3087d39"],
+    signWrite: ["translator1-write.bin", 41943321, "89d7dc0d7a65a3593afa1aeb4d0e6342eaa16cefd292e75ad75908888d5b885c"],
+  })) {
+    const parts = Array.from({ length: Math.ceil(size / 8388608) }, (_, i) => `${name}.part${i + 1}`);
+    MODELS[key] = { name, url: RELEASES + "sign-translator-1/" + name, size, sha256, site: "sign-models/" + name, parts, partBytes: 8388608 };
+  }
   const OLD = ["yolov8n_coco.onnx", "animals7.onnx", "nightlook5.onnx", "animals8.onnx", "nightlook6.onnx", "animals10.onnx", "nightlook8.onnx", "plants1.onnx", "plants1-names.json", "plants2.onnx", "plants2-names.json", "plants3.onnx", "plants3-names.json"]; // (sentry-models-1's second look, run 7's: sentry-models-2, run 8's: sentry-models-3, run 10's two: sentry-models-4, plant run 1's: plant-models-1, plant run 2's: plant-models-2, plant run 3's: plant-models-3)
   const DB = "hand-tracker-models"; // (a phone's IndexedDB: each model, by its name)
 
@@ -119,7 +136,7 @@
 
   // A model in pieces (its parts, beside where it is), each got by get(address), joined. (A piece that fails is got
   // again: the ones before it are kept.)
-  async function joined(model, base, get) {
+  async function joined(model, base, get, onBytes = () => {}) {
     const out = new Uint8Array(model.size);
     let n = 0;
     for (const part of model.parts) {
@@ -127,26 +144,32 @@
       if (n + b.length > out.length) throw new Error("its model didn't download whole (its parts are too long)");
       out.set(b, n);
       n += b.length;
+      onBytes(n);
     }
     return out.subarray(0, n);
   }
   // The website's own copy (a model with a site: a page can't fetch GitHub's release files), in its parts where it
   // has them (Cloudflare Pages takes files up to 25 MiB).
-  async function fromSite(model) {
+  async function fromSite(model, onBytes) {
     const at = new URL(model.site, global.location.href);
     const get = async (url) => {
       const res = await fetch(url);
       if (!res.ok) throw Object.assign(new Error(`its download failed (${res.status})`), { status: res.status });
       return new Uint8Array(await res.arrayBuffer());
     };
-    return model.parts ? joined(model, at, get) : patiently(() => get(at.href));
+    return model.parts ? joined(model, at, get, onBytes) : patiently(() => get(at.href));
   }
 
   const fetching = {}; // (one download of each at a time)
-  async function bytes(which) {
+  const onDesktop = () => (global.desktop && desktop.sentry && desktop.sentry.model ? desktop.sentry : null);
+  async function bytes(which, onBytes = null) {
     const model = MODELS[which];
     if (!model) throw new Error(`no such model (${which})`);
-    if (global.desktop && desktop.sentry && desktop.sentry.model) return desktop.sentry.model(which);
+    const desk = onDesktop();
+    if (desk) {
+      const undo = onBytes && desk.onModelBytes ? desk.onModelBytes((name, n) => name === which && onBytes(n)) : null;
+      return desk.model(which).finally(() => undo && undo());
+    }
     const app = !!(global.mobile && mobile.fetchBytes);
     if (!app && !model.site) throw new Error("it needs the Hand Tracker app");
     if (!fetching[which]) {
@@ -154,7 +177,7 @@
         tidy().catch(() => {});
         const here = await kept(model.name).catch(() => null);
         if (await whole(here, model)) return here;
-        const got = !app ? await fromSite(model) : model.parts ? await joined(model, model.url, (u) => mobile.fetchBytes(u)) : await patiently(() => mobile.fetchBytes(model.url));
+        const got = !app ? await fromSite(model, onBytes || undefined) : model.parts ? await joined(model, model.url, (u) => mobile.fetchBytes(u), onBytes || undefined) : await patiently(() => mobile.fetchBytes(model.url));
         if (!(await whole(got, model))) throw new Error("its model didn't download whole (it didn't match its checksum)");
         await keep(model.name, got).catch(() => {}); // (used this time either way)
         return got;
@@ -163,7 +186,20 @@
     return fetching[which];
   }
 
-  const api = { bytes, MODELS, OLD, patiently, PATIENCE };
+  async function has(which) {
+    const model = MODELS[which], desk = onDesktop();
+    if (!model) return false;
+    if (desk) return !!desk.hasModel && desk.hasModel(which);
+    return stored((s) => s.count(model.name)).then((n) => n > 0, () => false);
+  }
+  async function remove(which) {
+    const desk = onDesktop();
+    if (!MODELS[which]) return;
+    if (desk) await (desk.removeModel && desk.removeModel(which));
+    else await stored((s) => s.delete(MODELS[which].name), "readwrite");
+  }
+
+  const api = { bytes, has, remove, MODELS, OLD, patiently, PATIENCE };
   if (typeof module === "object" && module.exports) module.exports = api;
   global.SentryModels = api;
 })(typeof window !== "undefined" ? window : globalThis);

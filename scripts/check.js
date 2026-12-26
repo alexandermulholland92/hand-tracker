@@ -88,7 +88,7 @@ const { verifyExports } = require("./video-validators.js");
 const { startNatNetSim } = require("./natnet-sim.js");
 const fleetSim = require("./fleet-sim.js");
 const { PAGE_SIMULATION, gesturePoses, rigSimulation, TAG_HEIGHTS } = require("./simulated-hands.js");
-const { checkSignSums, SIGN_PAGE, SIGN_PAGE_AGAIN } = require("./check-signs.js");
+const { checkSignSums, checkSignCrops, SIGN_PAGE, SIGN_PAGE_AGAIN, FULL_PAGE, NUMBERED, judgeFull } = require("./check-signs.js");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -1862,6 +1862,7 @@ async function checkPlantNamer(js) {
 // next time; the website's page with the site's own copies of the models.
 async function checkSignReader(js) {
   await checkSignSums(check);
+  checkSignCrops(check);
   const { MODELS } = require("../sentry-models.js");
   const out = {}, errors = [];
   let models = null, own = null, site = null, siteWin = null;
@@ -1874,12 +1875,22 @@ async function checkSignReader(js) {
     own = new BrowserWindow({ show: false, width: 940, height: 960, webPreferences: OWN_PAGE });
     own.webContents.on("console-message", (...args) => {
       const d = args[0] && typeof args[0].message === "string" ? args[0] : { level: args[1], message: args[2] };
+      if (/^SIGN-STEP /.test(d.message)) console.log(`NOTE  ${d.message} at ${new Date().toLocaleTimeString()}`);
       if (d.level === "error" || d.level === 3) errors.push(d.message.slice(0, 200));
     });
     await own.loadURL("app://hand-tracker/sign-reader.html");
     out.page = await withLimit(own.webContents.executeJavaScript(SIGN_PAGE({ clip: fs.readFileSync(clip).toString("base64") }), true), "Sign Reader's page");
     await own.loadURL("app://hand-tracker/sign-reader.html");
     out.again = await withLimit(own.webContents.executeJavaScript(SIGN_PAGE_AGAIN, true), "Sign Reader's page, again");
+    // Its full translation, an add-on: a video gone through, its networks, and the same done by another computer (this one).
+    const numbered = path.join(outDir, "sign-numbered.webm");
+    const count = spawnSync(exporter.ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", NUMBERED, "-pix_fmt", "yuv420p", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "1500k", numbered], { encoding: "utf8" });
+    if (count.status !== 0) throw new Error(`the numbered video: ${(count.stderr || "").slice(-300)}`);
+    await own.loadURL("app://hand-tracker/sign-reader.html");
+    const b64 = (f) => fs.readFileSync(f).toString("base64");
+    const full = await withLimit(own.webContents.executeJavaScript(FULL_PAGE({ numbered: b64(numbered), networks: false }), true), "Sign Reader's full translation, a video");
+    out.full = { ...full, ...(await withLimit(own.webContents.executeJavaScript(FULL_PAGE({ clip: b64(clip) }), true), "Sign Reader's full translation")) };
+    out.full.windows = BrowserWindow.getAllWindows().filter((w) => /sign-host/.test(w.webContents.getURL())).length;
     site = await serveSite(models.cache);
     siteWin = new BrowserWindow({ show: false, width: 1100, height: 800, webPreferences: { partition: "check-sign-site", backgroundThrottling: false } });
     await siteWin.loadURL(site.url + "sign-reader.html");
@@ -1915,6 +1926,13 @@ async function checkSignReader(js) {
   check("Sign Reader's videos: played at their own speed with a smaller copy of a big one looked at, the time and a pause beside it, what's signed at its end read before it closes, flipped with a tick; a file that isn't a video is said",
     !out.error && v.mode === "video" && v.row && /^0:0\d \/ 0:03/.test(v.time || "") && v.pause === "❚❚ Pause" && v.copy === "720x1280" && v.speed > 0.6 && v.ended === "▶ Play" && v.read === "mom" && v.closed && /couldn't be opened here/.test(p.broken || ""),
     JSON.stringify(out.error ? { error: out.error } : { video: v, broken: p.broken }));
+  judgeFull(check, out.full, { where: "a computer", error: out.error });
+  const far = out.full || {}, there = far.there || {}, lost = far.lost || {};
+  check("...and one of the user's own computers does it for another device: added by its address and its code (asked for), picked from then on; this computer does it in a window nobody sees, from small pictures of the hands and the face alone, reads the same, and lets go of it; gone in the middle of a video, this device does it by itself; once it's gone, this device is offered",
+    !out.error && far.noCode === "It asks for its code." && / does it from now on, whenever it can be reached\.$/.test(far.added || "") && far.where && far.where.shown && far.where.picked && far.where.options === 2 &&
+      there.right && lost.begun === `${(/^(\S+) does it/.exec(far.added) || [])[1]} is getting ready…` && / stopped answering: this device does it now…$/.test(lost.told || "") && lost.said === "Nobody was seen signing in it." && !lost.doing &&
+      far.gone && far.gone.options === 1 && far.gone.buttons === "fullOpen,fullRemove" && far.windows === 0,
+    JSON.stringify(out.error ? { error: out.error } : { noCode: far.noCode, added: far.added, where: far.where, there, lost, gone: far.gone, windows: far.windows }));
   check("Sign Reader on the website: linked at the top, its page there gets ready with the site's own copies of the models and reads the same",
     !out.error && w.website && w.linked && !w.back && w.state && w.state.state === "ready" && had(w.read) && ["signs", "spelling"].every((k) => (w.asked || []).includes("/" + MODELS[k].site)),
     JSON.stringify(out.error ? { error: out.error } : w));

@@ -228,11 +228,12 @@ public class RemotePlugin extends Plugin {
 
     // ---------- remote recording on another computer ----------
     private static final Pattern RIG = Pattern.compile("^(\\[[0-9A-Fa-f:.]+\\]|[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*):(\\d{1,5})$");
-    private static final Pattern RIG_PATH = Pattern.compile("^/api/(state|command|imu(\\?name=[A-Za-z0-9%._-]{1,60})?|wifi|takes|history\\?span=(1h|24h|7d)(&after=\\d{1,15})?|preview\\?i=[0-3](&full=1)?(&after=\\d{1,12})?|video\\?i=[0-3]&after=\\d{1,12}|take\\?f=[A-Za-z0-9%._~!*'()-]{1,800}&at=\\d{1,12}|listen(\\?after=\\d{1,12})?|talk|depth\\?i=\\d{1,2}&widest=\\d{2,4}|model/(tools|start|(state|add|build|cancel|finish)\\?id=[0-9a-f]{12}|depth\\?id=[0-9a-f]{12}&n=\\d{1,4}&w=\\d{1,4}&h=\\d{1,4}&cw=\\d{1,5}&ch=\\d{1,5}|file\\?id=[0-9a-f]{12}&name=[A-Za-z0-9._-]{1,80}&at=\\d{1,10}))$");
-    // A 3D model built on another computer (its /api/model/...: electron/remote-record.js modelApi): the requests that
-    // send something, the pictures and depth among them as bytes (MODEL_UPLOAD_MOST at most), slower than the others.
-    private static final Pattern MODEL_POST = Pattern.compile("^/api/model/(start|add|depth|build|cancel|finish)\\b.*");
-    private static final Pattern MODEL_UPLOAD = Pattern.compile("^/api/model/(add|depth)\\b.*");
+    private static final Pattern RIG_PATH = Pattern.compile("^/api/(state|command|imu(\\?name=[A-Za-z0-9%._-]{1,60})?|wifi|takes|history\\?span=(1h|24h|7d)(&after=\\d{1,15})?|preview\\?i=[0-3](&full=1)?(&after=\\d{1,12})?|video\\?i=[0-3]&after=\\d{1,12}|take\\?f=[A-Za-z0-9%._~!*'()-]{1,800}&at=\\d{1,12}|listen(\\?after=\\d{1,12})?|talk|depth\\?i=\\d{1,2}&widest=\\d{2,4}|model/(tools|start|(state|add|build|cancel|finish)\\?id=[0-9a-f]{12}|depth\\?id=[0-9a-f]{12}&n=\\d{1,4}&w=\\d{1,4}&h=\\d{1,4}&cw=\\d{1,5}&ch=\\d{1,5}|file\\?id=[0-9a-f]{12}&name=[A-Za-z0-9._-]{1,80}&at=\\d{1,10})|signs/(tools|start|(add|read|state|finish)\\?id=[0-9a-f]{12}))$");
+    // A 3D model built on another computer (its /api/model/...: electron/remote-record.js modelApi), or a video's signs
+    // translated there (/api/signs/...: signsApi): the requests that send something, the pictures and depth among them as
+    // bytes (MODEL_UPLOAD_MOST at most), slower than the others.
+    private static final Pattern MODEL_POST = Pattern.compile("^/api/(model/(start|add|depth|build|cancel|finish)|signs/(start|add|read|finish))\\b.*");
+    private static final Pattern MODEL_UPLOAD = Pattern.compile("^/api/(model/(add|depth)|signs/add)\\b.*");
     private static final int MODEL_UPLOAD_MOST = 16 * 1024 * 1024;
     private static final int MODEL_TIMEOUT_MS = 60000;
     private static final Pattern RIG_KEY = Pattern.compile("^[A-Za-z0-9_-]{8,64}$");
@@ -321,7 +322,7 @@ public class RemotePlugin extends Plugin {
         try (Socket socket = new Socket()) {
             if (via != null) bindTo(via, socket);
             socket.connect(new InetSocketAddress(host, port), connectMs);
-            socket.setSoTimeout(path.startsWith("/api/model/") ? MODEL_TIMEOUT_MS : RIG_TIMEOUT_MS);
+            socket.setSoTimeout(path.startsWith("/api/model/") || path.startsWith("/api/signs/") ? MODEL_TIMEOUT_MS : RIG_TIMEOUT_MS);
             OutputStream os = socket.getOutputStream();
             os.write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
             if (post) os.write(b);

@@ -87,7 +87,16 @@
   #teachList { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
   #teachList li { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 11px; border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--surface-2); max-width: 100%; overflow-wrap: anywhere; }
   #teachList button { border: 0; background: none; padding: 4px 8px; }
-  #teachSaid.error { color: var(--danger-text); }
+  #teachSaid.error, #fullSaid.error { color: var(--danger-text); }
+  #fullBar { width: 100%; height: 8px; margin-top: 12px; accent-color: var(--accent); }
+  #fullSeen { display: block; margin-top: 10px; max-width: 240px; border-radius: var(--radius-m); }
+  #fullList { list-style: none; margin: 8px 0 0; padding: 0; }
+  #fullList li { padding: 7px 0; border-top: 1px solid var(--border-soft); line-height: 1.45; overflow-wrap: anywhere; font-size: 15px; color: var(--text-strong); }
+  #fullComputers, #fullShareBox { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
+  #fullComputers summary { cursor: pointer; color: var(--accent-text); }
+  #fullShareBox label { display: inline-flex; align-items: center; gap: 8px; }
+  #fullShareBox .note { margin-top: 6px; }
+  #fullList button { font-size: 12px; padding: 2px 8px; margin-right: 8px; font-variant-numeric: tabular-nums; }
   #knownList { columns: 9em; column-gap: 14px; margin: 10px 0 2px; line-height: 1.7; }
   #knownList span { display: block; }
 
@@ -155,6 +164,36 @@
     <ol id="signLog"></ol>
   </section>
 
+  <section class="card" id="fullBox" hidden>
+    <div class="log-head"><h2>Full translation <span class="beta" title="An extra, still being tested">add-on</span></h2><button type="button" id="fullCopy" hidden>Copy</button></div>
+    <p>For whole videos: it looks at the hands, the face and the body of a whole sentence together and writes it in English, with ASL's own grammar, not word by word. It takes longer than the video, and it's often wrong and sounds sure even then: don't rely on it for anything that matters.</p>
+    <div class="toolbar">
+      <button type="button" class="primary" id="fullGet" hidden></button>
+      <button type="button" class="primary" id="fullThis" hidden>Translate this video</button>
+      <button type="button" id="fullOpen" hidden>Translate a video…</button>
+      <label id="fullWhereBox" title="What does the work. One of your computers does it much faster than a phone. Remembered on this device." hidden>Done by <select id="fullWhere"></select></label>
+      <button type="button" id="fullStop" hidden>Stop</button>
+      <button type="button" id="fullRemove" title="Its files are deleted from this device; you can get them again" hidden>Remove it</button>
+    </div>
+    <progress id="fullBar" max="1" value="0" aria-label="How far it is" hidden></progress>
+    <canvas id="fullSeen" width="240" height="135" aria-hidden="true" hidden></canvas>
+    <p id="fullSaid" role="status" hidden></p>
+    <ol id="fullList" hidden></ol>
+    <details id="fullComputers" hidden>
+      <summary>Let one of your computers do it</summary>
+      <p>That's much faster than a phone. On the computer, open Hand Tracker with Remote recording on, or Sign Reader with <b>Let my other devices use this computer</b> on. Over Tailscale it asks for no code. Only small pictures of the hands and the face are sent to it, not the video.</p>
+      <form class="toolbar" id="fullAdd">
+        <input type="text" id="fullName" maxlength="120" placeholder="Its name or address" aria-label="The computer's name or address" autocomplete="off" autocapitalize="none" spellcheck="false" />
+        <input type="text" id="fullCode" maxlength="64" placeholder="Its code, if it asks" aria-label="The computer's code, where it asks for one" autocomplete="off" autocapitalize="none" spellcheck="false" />
+        <button type="submit" id="fullAddGo">Add it</button>
+      </form>
+    </details>
+    <div id="fullShareBox" hidden>
+      <label><input type="checkbox" id="fullShare" /> Let my other devices use this computer for it</label>
+      <p id="fullShareSaid" class="note" hidden></p>
+    </div>
+  </section>
+
   <details class="card" id="teachBox">
     <summary>Teach it a sign</summary>
     <p>For a sign it doesn't know: somebody's name sign, or one your family uses. Type what it means, then make it three times in front of the camera, with your hands out of the picture in between.</p>
@@ -173,7 +212,7 @@
 
   <p class="note">A beta, still being tested: it can be wrong. It reads everyday signs and fingerspelled words of American Sign Language, one after another, and puts them together as an English sentence. ASL has a grammar of its own, in the face and in space too, and it doesn't follow that. Don't rely on it where a mistake could do harm, at a doctor's or with the police, say: ask for an interpreter.</p>
   <p class="note">Sign from the waist up in the picture, in good light, and put your hands down when a sentence is done. A word with a question mark is only a guess.</p>
-  <p class="note">Your pictures stay on this device: the reading is done here. <span id="signSize">What it reads with is downloaded once, the first time.</span></p>
+  <p class="note">Your pictures stay on this device: the reading is done here (unless you let one of your own computers do the full translation: small pictures of the hands and the face go to it then, and nowhere else). <span id="signSize">What it reads with is downloaded once, the first time.</span></p>
 </main>
 <input type="file" id="signFile" accept="video/*" hidden />
 <footer class="app-foot">
@@ -195,6 +234,11 @@
 <script src="sign-stream.js"></script>
 <script src="sign-words.js"></script>
 <script src="sign-reader.js"></script>
+<script src="sign-crops.js"></script>
+<script src="sign-translator.js"></script>
+<script src="model-remote.js"></script>
+<script src="sign-remote.js"></script>
 <script src="sign-reader-page.js"></script>
+<script src="sign-translator-page.js"></script>
 </body>
 </html>

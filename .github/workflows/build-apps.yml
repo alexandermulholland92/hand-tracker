@@ -449,7 +449,7 @@ jobs:
           # models.js), Plant & Fungus Namer (its own: a picture opened, full screen and back, and named with
           # its model, downloaded as the app does, plant-namer-page.js), Sign Reader (its own: a drawn picture as
           # the camera, full screen and back, a movement made by a formula read by its models, downloaded as the
-          # app does, sign-reader-page.js) and Cluster (a Pi
+          # app does, and by its full translation's, the add-on, sign-reader-page.js) and Cluster (a Pi
           # simulated here, cluster/node, reached through the app's Cluster plugin: cluster.js;
           # then this iPhone as a member, with its own Python, ffmpeg, the animal model's tools,
           # Transmission, and its FTP link to the simulated Pi's shared folder, pyftpdlib 2.2.0's).
@@ -463,6 +463,7 @@ jobs:
           for i in $(seq 1 60); do curl -s -m 5 -o /dev/null -H "X-HT-Cluster: 1" http://127.0.0.1:47830/api/node && break; sleep 1; done
           for kind in mouse remote converter models plants signs cluster; do
             extra=""; wait=90
+            if [ "$kind" = signs ]; then wait=240; fi
             if [ "$kind" = cluster ]; then
               extra="--python python-ios/Python.xcframework --ffmpeg build/ffmpeg-ios --ort build/ort-ios --wheels build/ios-wheels --transmission build/transmission-ios --libtorrent build/libtorrent-ios"; wait=300
             fi

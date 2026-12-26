@@ -4,6 +4,9 @@
  *   checkSignSums(check)     in Node: what its two networks are given, against numbers from the networks' own programs; the live
  *                            reader (sign-stream.js) with a stand-in for the networks, which knows what's "signed" when; what
  *                            it lets a written sentence say, and which of the sentences the model would write it shows
+ *   checkSignCrops(check)    in Node: what its full translation (an add-on: sign-translator.js) cuts out of a picture, against
+ *                            numbers from the translator's own way of cutting; where it cuts a long video into sentences
+ *   FULL_PAGE                in its page: the full translation itself, a video gone through and its networks: see there
  *   signPage(js, { clip })   in its page, opened as the app opens it, with the networks themselves: see SIGN_PAGE
  *
  * Nobody's pictures are in here: the movements are made by formulas, and the hands are the checks' simulated one.
@@ -13,6 +16,7 @@ const Points = require("../sign-points.js");
 const Streams = require("../sign-stream.js");
 const Words = require("../sign-words.js");
 const { holds, orders, asSigned, Writer } = require("../sign-sentences.js");
+const Crops = require("../sign-crops.js");
 const { TEMPLATE } = require("./simulated-hands.js");
 
 // ---------- what the networks are given ----------
@@ -200,6 +204,60 @@ async function checkSignSums(check) {
     JSON.stringify({ given: given[0], ...wrote }));
 }
 
+// ---------- its full translation: what's cut out of a picture ----------
+// A picture and points made by formulas (nobody's), at two moments, cut by the translator's own code (SHuBERT's crop_face.py,
+// crop_hands.py, body_features.py): some pixels [row, column, red, green, blue] of each small picture, and its mean.
+const CUT = [
+  {t: 0, body: [0.0, -0.3355, 0.1661, -0.1931, -0.1661, -0.2168, 0.1697, -0.3865, -0.1038, -0.1333, 0.2768, -0.0982, -0.2768, 0.1153], face: [[3, 5, 128, 128, 128], [30, 40, 120, 58, 40], [56, 56, 129, 84, 149], [70, 20, 109, 97, 210], [90, 100, 128, 128, 128], [108, 60, 128, 128, 128], 121.18], left: [[3, 5, 165, 140, 40], [30, 40, 175, 153, 142], [56, 56, 180, 167, 210], [70, 20, 169, 174, 40], [90, 100, 192, 184, 40], [108, 60, 181, 193, 210], 156.82], right: [[3, 5, 60, 187, 122], [30, 40, 72, 204, 210], [56, 56, 78, 220, 210], [70, 20, 65, 228, 40], [90, 100, 93, 241, 40], [108, 60, 79, 252, 119], 140.75]},
+  {t: 3, body: [0.0, -0.3355, 0.1661, -0.1931, -0.1661, -0.2168, 0.1697, -0.3865, -0.1038, -0.1333, 0.2353, -0.0982, -0.2768, 0.1509], face: [[3, 5, 128, 128, 128], [30, 40, 120, 58, 210], [56, 56, 129, 84, 101], [70, 20, 109, 97, 40], [90, 100, 128, 128, 128], [108, 60, 128, 128, 128], 121.14], left: [[3, 5, 157, 140, 210], [30, 40, 167, 153, 40], [56, 56, 172, 167, 40], [70, 20, 162, 174, 210], [90, 100, 184, 184, 210], [108, 60, 173, 193, 40], 154.36], right: [[3, 5, 60, 187, 128], [30, 40, 72, 204, 40], [56, 56, 78, 220, 40], [70, 20, 65, 228, 210], [90, 100, 93, 241, 210], [108, 60, 79, 252, 131], 140.77]},
+];
+function madePicture(when, w = 640, h = 360) {
+  const px = new Uint8Array(w * h * 4);
+  for (let y = 0, i = 0; y < h; y++) {
+    for (let x = 0; x < w; x++, i += 4) (px[i] = Math.floor((x * 255) / w)), (px[i + 1] = Math.floor((y * 255) / h)), (px[i + 2] = (Math.floor(x / 9) + Math.floor(y / 7) + when) & 1 ? 210 : 40), (px[i + 3] = 255);
+  }
+  return px;
+}
+function madePoints(when) {
+  const ring = (n, cx, cy, r) => Array.from({ length: n }, (_, i) => [cx + r * Math.sqrt(i / n) * Math.cos(i * 2.4), cy + r * 1.6 * Math.sqrt(i / n) * Math.sin(i * 2.4)]);
+  const hand = (...of) => ring(21, ...of).map(([x, y]) => ({ x, y }));
+  const pose = ring(33, 0.5, 0.5, 0.2);
+  Object.assign(pose, { 11: [0.62, 0.62], 12: [0.38, 0.6], 15: [0.7 - 0.01 * when, 0.7], 16: [0.3, 0.88 + 0.01 * when] });
+  return { pose, face: Float32Array.from(ring(468, 0.5, 0.3, 0.12).flatMap(([x, y]) => [x, y, 0])), hands: [hand(0.31, 0.93, 0.06), hand(0.71 - 0.01 * when, 0.66, 0.05)] };
+}
+function checkSignCrops(check) {
+  const { SIZE } = Crops, cutter = new Crops.Cutter(), out = { off: 0, body: 0, mean: 0 };
+  let got = null;
+  for (const want of CUT) {
+    got = cutter.add(madePicture(want.t), 640, 360, madePoints(want.t));
+    want.body.forEach((v, i) => (out.body = Math.max(out.body, Math.abs(v - got.body[i]))));
+    for (const side of ["face", "left", "right"]) {
+      const mean = want[side][want[side].length - 1], px = got[side];
+      for (const [y, x, ...rgb] of want[side].slice(0, -1)) rgb.forEach((v, c) => (out.off = Math.max(out.off, Math.abs(v - px[(y * SIZE + x) * 3 + c]))));
+      out.mean = Math.max(out.mean, Math.abs(mean - px.reduce((a, b) => a + b, 0) / px.length));
+    }
+  }
+  // (what isn't seen stays the very same picture; a hand that's at nobody's wrist isn't taken)
+  const { pose, hands } = madePoints(3), far = hands[0].map(({ x, y }) => ({ x: x + 0.2, y: y - 0.6 }));
+  const next = cutter.add(madePicture(5), 640, 360, { pose, face: null, hands: [far] }), none = cutter.add(madePicture(6), 640, 360, {});
+  out.kept = next.face === got.face && next.left === got.left && next.right === got.right && next.seen && !none.seen && none.body === next.body && none.face === got.face;
+  const first = new Crops.Cutter().add(madePicture(0), 640, 360, {});
+  out.black = first.face === Crops.BLACK && first.left === Crops.BLACK && first.body.every((v) => v === -9999);
+  check("Sign Reader's full translation looks at what its translator learnt to look at: the eyes and mouth on grey, each hand by its own wrist and the body's seven points are cut out of a picture as its own code cuts them (every pixel compared within 2 of 255); what isn't seen stays as it was last",
+    CUT.length === 2 && out.off <= 2 && out.mean < 0.3 && out.body < 0.0002 && out.kept && out.black, JSON.stringify(out));
+
+  // A video of 40 seconds: nobody signs at first, three sentences with a short calm after each, a pause with the hands out
+  // of the picture, one more sentence.
+  const RATE = 12, calm = [[9, 9.6], [18, 18.6]], away = [[0, 2], [27, 33], [38, 40]], within = (list, s) => list.some(([a, b]) => s >= a && s < b);
+  const pictures = Array.from({ length: 40 * RATE }, (_, i) => ({ seen: !within(away, i / RATE), still: within(away, i / RATE) || within(calm, i / RATE) ? 0.004 : 0.1 + 0.05 * Math.sin(i * 1.7) }));
+  const parts = Crops.sentences(pictures, RATE).map((p) => p.map((v) => v / RATE)), so = [[2, 9.3], [9.3, 18.3], [18.3, 27], [33, 38]];
+  const long = Crops.sentences(Array.from({ length: 60 * RATE }, () => ({ seen: true, still: 0.1 })), RATE).map(([a, b]) => (b - a) / RATE);
+  check("...and a long video is cut into sentences where the hands are calm, without the parts in which nobody signs; one without any calm into parts of 4 to 22 seconds, nothing left out; nobody signing is no sentence at all",
+    parts.length === so.length && parts.every(([a, b], i) => Math.abs(a - so[i][0]) <= 0.45 && Math.abs(b - so[i][1]) <= 0.45) && long.every((s) => s >= 4 && s <= 22) && Math.abs(long.reduce((a, b) => a + b, 0) - 60) < 0.01 &&
+      !Crops.sentences(pictures.map((p) => ({ ...p, seen: false })), RATE).length && !Crops.sentences([], RATE).length,
+    JSON.stringify({ parts, long }));
+}
+
 // ---------- its page ----------
 // Run in the page: the camera (Chromium's stand-in) opened from the start screen in its tall window, full screen and back
 // (a click, ✕, Escape); two made-up movements taught as "mom" and "store", three recordings each, by the simulated hand;
@@ -346,4 +404,151 @@ const SIGN_PAGE_AGAIN = `(async () => {
   return out;
 })()`;
 
-module.exports = { checkSignSums, SIGN_PAGE, SIGN_PAGE_AGAIN };
+// ---------- its full translation, in the page ----------
+// NUMBERED: the pictures of a video that say which one they are (ffmpeg's lavfi): ten bars, white for each bit of its number.
+const NUMBERED = "nullsrc=size=640x360:rate=15:duration=16,geq=lum='if(bitand(N,pow(2,floor(X/64))),235,16)':cb=128:cr=128";
+// A video whose pictures carry their number (16 s, 15 a second, base64) is gone through with the finder and the networks
+// stood in for: 12 pictures a second, each the right one, the body asked for in every second one; the sentences where the
+// hands are calm or gone; a mirrored one the right way round; stopped on the way; a browser's own recording, which doesn't
+// say how long it is; a file that isn't one. Then the networks themselves, got as the card gets them: their own check (low: as
+// a phone does it, one piece at a time), a video without anybody (clip), and the same done by one of the user's computers
+// (through: { rig, code }, or this one: its hidden window), added by its address and code, and gone in the middle of a video;
+// and taken off again.
+const FULL_PAGE = ({ numbered = "", clip = "", low = false, through = null, networks = true }) => `(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const $ = (id) => document.getElementById(id), shown = (id) => !!$(id).offsetParent;
+  const until = async (fn, ms = 20000) => { for (const end = performance.now() + ms; performance.now() < end; await sleep(50)) { const v = fn(); if (v) return v; } return null; };
+  await until(() => window.SignsFull && window.SignsPage);
+  const step = (text) => console.log("SIGN-STEP " + text);
+  const T = SignTranslator, out = {}, file = (b64, name, type) => new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], name, { type });
+  const buttons = () => ["fullGet", "fullThis", "fullOpen", "fullWhereBox", "fullStop", "fullRemove"].filter(shown).join();
+  await until(() => shown("fullGet"), 3000);
+  out.card = { buttons: buttons(), get: $("fullGet").textContent, size: Math.round(T.size() / 1e6), computers: shown("fullComputers"), share: shown("fullShareBox"), wide: document.documentElement.scrollWidth <= innerWidth };
+
+  const goThrough = async (video, { mirrored = false, stopAfter = 0 } = {}) => {
+    const seen = [], got = [], told = [], waited = [];
+    let closed = 0, opened = 0, show = 0;
+    const number = (canvas) => {
+      const g = canvas.getContext("2d");
+      let n = 0;
+      for (let b = 0; b < 10; b++) if (g.getImageData(((b + 0.5) / 10) * canvas.width, canvas.height / 2, 1, 1).data[0] > 128) n |= 1 << b;
+      return n;
+    };
+    // (a hand by the right wrist, moving but for 7.5 s to 8.2 s, and gone from 15.3 s on)
+    const pose = Array.from({ length: 33 }, (_, i) => [0.5 + 0.1 * Math.cos(i), 0.5 + 0.1 * Math.sin(i)]);
+    Object.assign(pose, { 11: [0.6, 0.6], 12: [0.4, 0.6], 15: [0.7, 0.9], 16: [0.3, 0.8] });
+    const handAt = (s) => { const u = s < 7.5 ? s : s < 8.2 ? 7.5 : s - 0.7; return Array.from({ length: 21 }, (_, i) => ({ x: 0.3 + 0.03 * Math.sin(u * 9) + 0.02 * Math.cos(i), y: 0.8 + 0.03 * Math.cos(u * 7) + 0.03 * Math.sin(i) })); };
+    const find = (canvas, ms, whole) => {
+      seen.push([number(canvas), Math.round(ms), whole]);
+      return { hands: sleep(5).then(() => (ms >= 15300 ? [] : [handAt(ms / 1000)])), body: whole ? sleep(12).then(() => ({ face: null, pose })) : null };
+    };
+    const engine = {
+      open: async (say) => (opened++, say("Getting ready there"), sleep(50)), close: () => closed++,
+      add: async (c) => got.push(c.right.length === 112 * 112 * 3 && c.body.length === 14),
+      read: async (parts, onText) => { for (const [i, p] of parts.entries()) onText(i, { text: "from " + p[0] + " to " + p[1], sure: 1 }); },
+    };
+    if (stopAfter) setTimeout(() => T.stop(), stopAfter);
+    const said = [];
+    try {
+      const r = await T.translate(video, { find, engine, mirrored, show: () => show++, tell: (x) => (x.waiting ? waited.push(x.waiting) : told.push(x)), onSentence: (s) => said.push(s) });
+      return { pictures: r.pictures, seen, got: got.length, whole: got.every(Boolean), sentences: r.sentences.map((s) => [s.from, s.to]), told: said.length, end: told[told.length - 1], waited, opened, closed, show, seconds: r.seconds, left: document.querySelectorAll("video:not([id])").length };
+    } catch (err) {
+      await sleep(100);
+      return { error: err.message, stopped: !!err.stopped, pictures: seen.length, closed, left: document.querySelectorAll("video:not([id])").length };
+    }
+  };
+  if (${!!numbered}) {
+  const video = file("${numbered}", "numbered.webm", "video/webm");
+  step("a video");
+  out.plain = await goThrough(video);
+  step("a mirrored one");
+  out.mirrored = await goThrough(video, { mirrored: true });
+  step("one that's stopped");
+  out.stop = await goThrough(video, { stopAfter: 700 });
+  step("one that isn't a video");
+  out.broken = await goThrough(new File(["x"], "broken.mp4", { type: "video/mp4" }));
+  step("a browser's own recording");
+    // (a browser's own recording, which doesn't say how long it is)
+    const c = Object.assign(document.createElement("canvas"), { width: 160, height: 120 }), g = c.getContext("2d"), rec = new MediaRecorder(c.captureStream(30), { mimeType: "video/webm" }), parts = [];
+    rec.ondataavailable = (e) => parts.push(e.data);
+    rec.start();
+    for (const end = performance.now() + 1500; performance.now() < end; await sleep(30)) (g.fillStyle = "hsl(" + performance.now() / 5 + ",60%,50%)"), g.fillRect(0, 0, 160, 120);
+    await new Promise((r) => ((rec.onstop = r), rec.stop()));
+    const r = await goThrough(new File(parts, "recorded.webm", { type: "video/webm" }));
+    out.recorded = { error: r.error, pictures: r.pictures };
+  }
+  if (!${networks}) return out;
+
+  const marks = new Set();
+  const bar = new MutationObserver(() => marks.add($("fullSaid").textContent.replace(/\\d+% of/, "% of")));
+  bar.observe($("fullSaid"), { childList: true, characterData: true, subtree: true });
+  step("its files");
+  $("fullGet").click();
+  out.getting = buttons();
+  await until(() => !SignsFull.state().doing, 150000);
+  bar.disconnect();
+  out.got = { buttons: buttons(), said: SignsFull.state().said, marks: [...marks] };
+  if (!SignsFull.state().here) return out;
+  step("its networks");
+  out.works = await T.check(new T.Here({ low: ${low} }));
+  if (${!!clip}) {
+    step("a video without anybody");
+    await SignsFull.work(file("${clip}", "clip.webm", "video/webm"), false);
+    out.nobody = { said: SignsFull.state().said, sentences: SignsFull.state().sentences.length, buttons: buttons() };
+  }
+  const way = ${JSON.stringify(through)} || (window.desktop && (await desktop.remote.start().then((s) => { const u = s.urls.find((x) => x.keyed); return u && { rig: "127.0.0.1:" + new URL(u.url).port, code: new URL(u.url).hash.slice(3) }; })));
+  if (way) {
+    step("another computer");
+    $("fullComputers").open = true;
+    $("fullName").value = way.rig;
+    $("fullAdd").requestSubmit();
+    out.noCode = await until(() => /its code/.test($("fullSaid").textContent) && $("fullSaid").textContent);
+    $("fullName").value = way.rig;
+    $("fullCode").value = way.code;
+    $("fullAdd").requestSubmit();
+    out.added = await until(() => /from now on/.test($("fullSaid").textContent) && $("fullSaid").textContent);
+    out.where = { shown: shown("fullWhereBox"), picked: $("fullWhere").value === way.rig, options: $("fullWhere").options.length };
+    out.there = await T.check(new SignRemote.There(way.rig)).catch((err) => ({ error: err.message }));
+    if (${!!clip} && !${JSON.stringify(through)}) {
+      // (turned off as it gets ready for a video: this device begins again by itself)
+      step("a computer that goes away");
+      SignRemote.patience = 1500;
+      const told = [], talk = new MutationObserver(() => told.push($("fullSaid").textContent)), said = () => SignsFull.state().said;
+      talk.observe($("fullSaid"), { childList: true, characterData: true, subtree: true });
+      const going = SignsFull.work(file("${clip}", "clip.webm", "video/webm"), false);
+      out.lost = { begun: await until(() => / is getting ready…$/.test(said()) && said()) };
+      await desktop.remote.stop();
+      await going;
+      talk.disconnect();
+      Object.assign(out.lost, { told: told.find((t) => /stopped answering/.test(t)), said: said(), doing: SignsFull.state().doing });
+    }
+    if (window.desktop && !${JSON.stringify(through)}) await desktop.remote.stop();
+    await SignsFull.lookAround();
+    out.gone = { options: $("fullWhere").options.length, buttons: buttons() };
+  }
+  step("taken off again");
+  window.confirm = () => true;
+  $("fullRemove").click();
+  // (got again when wanted; where a computer's picked that does it, nothing's needed here)
+  out.removed = !!(await until(() => !SignsFull.state().here && !shown("fullRemove") && shown($("fullWhere").value === "here" ? "fullGet" : "fullOpen"), 5000)) && !(await T.has());
+  return out;
+})()`;
+
+// What that has to have said. where: "a computer", "a phone"; low: the way a phone does it.
+function judgeFull(check, f, { where, low = false, error = "" }) {
+  f = f || {};
+  const turned = (n) => [...n.toString(2).padStart(10, "0")].reverse().reduce((a, b) => a * 2 + Number(b), 0);
+  const right = (r, number = (n) => n) => !!r && !r.error && r.pictures === 192 && r.got === 192 && r.whole && r.seen.length === 192 && r.seen.every(([n, ms, whole], k) => Math.abs(number(n) - k * 1.25) <= 1 && ms === Math.round((k * 1000) / 12) && whole === (k % 2 === 0)) &&
+    r.sentences.length === 2 && [[0, 7.85], [7.85, 15.6]].every(([a, b], i) => Math.abs(r.sentences[i][0] - a) <= 0.6 && Math.abs(r.sentences[i][1] - b) <= 0.6) && r.told === 2 && r.end.at === r.end.of && r.waited.length === 1 && r.opened === 1 && r.closed === 1 && r.show === 192 && !r.left;
+  const p = f.plain, m = f.mirrored, video = !low, s = f.stop || {}, b = f.broken || {}, rec = f.recorded || {}, brief = (r) => r && { ...r, seen: r.seen && (right(r) || right(r, turned) ? r.seen.length : r.seen) };
+  if (video) check(`Sign Reader's full translation goes through a video, on ${where} (its networks stood in for): 12 pictures a second, each the right one, the body looked for in every second; two sentences, each with its time; a mirrored one turned back; stopped on the way it lets go of everything; a browser's own recording; a file that isn't a video is said`,
+    !error && right(p) && right(m, turned) && s.stopped && s.pictures < 192 && s.closed >= 1 && !s.left && /can't show that video/.test(b.error || "") && !b.left && !rec.error && Math.abs(rec.pictures - 18) <= 5,
+    JSON.stringify(error ? { error } : { plain: brief(p), mirrored: brief(m), stop: s, broken: b, recorded: rec }));
+  const c = f.card || {}, g = f.got || {}, w = f.works || {}, n = f.nobody || {};
+  check(`Sign Reader's full translation is an add-on: its card on ${where} says how big it is and gets it when asked, telling how far it is; then its networks read ${low ? "(one piece in memory at a time) " : ""}a movement made by a formula as on every other device${video ? "; in a video without anybody nobody signs, and it says so" : ""}; it's taken off again when asked`,
+    !error && c.buttons === "fullGet" && c.get === `Get it (${c.size} MB)` && c.wide && f.getting === "" && g.buttons === "fullOpen,fullRemove" && g.said === "It's ready: pick a video." && g.marks.includes(`Getting it: % of ${c.size} MB`) && w.right &&
+      (!video || (n.said === "Nobody was seen signing in it." && n.sentences === 0)) && f.removed,
+    JSON.stringify(error ? { error } : { card: c, getting: f.getting, got: g, works: w, nobody: n, removed: f.removed }));
+}
+
+module.exports = { checkSignSums, checkSignCrops, SIGN_PAGE, SIGN_PAGE_AGAIN, FULL_PAGE, NUMBERED, judgeFull };

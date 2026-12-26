@@ -206,12 +206,14 @@
       },
       // The remote recording page's requests to a computer: plain HTTP to name:port, only its own.
       // connectMs: how long to wait for it to answer at all (500 ms to 10 s), as the apps' own.
-      async rigRequest({ rig, path, method = "GET", body = "", key = "", connectMs = 10000 }) {
+      async rigRequest({ rig, path, method = "GET", body = "", bodyBase64 = "", key = "", connectMs = 10000 }) {
         calls.push(["remote.rigRequest", rig, path, method]);
         // The same rules as the app (remote-record.js's list, which RemotePlugin.java copies).
-        const { RIG_HOST, RIG_PATH } = require("../electron/remote-record.js");
+        const { RIG_HOST, RIG_PATH, MODEL_POST, MODEL_UPLOAD } = require("../electron/remote-record.js");
         const m = RIG_HOST.exec(rig || "");
-        if (!m || !RIG_PATH.test(path) || (method === "POST") !== (path === "/api/command")) throw new Error("Not a remote recording request.");
+        if (!m || !RIG_PATH.test(path) || (method === "POST") !== (path === "/api/command" || path === "/api/talk" || MODEL_POST.test(path))) throw new Error("Not a remote recording request.");
+        const upload = MODEL_UPLOAD.test(path), sent = upload ? Buffer.from(bodyBase64, "base64") : Buffer.from(body);
+        if (upload ? !bodyBase64 || sent.length > 16 << 20 : bodyBase64 || body.length > 8192) throw new Error("Too long.");
         let host = m[1].replace(/^\[|\]$/g, ""), port = Number(m[5]);
         const headers = {};
         let sentPassword = false;
@@ -230,8 +232,8 @@
         }
         return new Promise((resolve, reject) => {
           if (/^[A-Za-z0-9_-]{8,64}$/.test(key)) headers["X-Key"] = key;
-          if (method === "POST") Object.assign(headers, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) });
-          const req = http.request({ host, port, path, method, headers, timeout: 10000 }, (res) => {
+          if (method === "POST") Object.assign(headers, { "Content-Type": upload ? "application/octet-stream" : "application/json", "Content-Length": sent.length });
+          const req = http.request({ host, port, path, method, headers, timeout: /^\/api\/(model|signs)\//.test(path) ? 60000 : 10000 }, (res) => {
             const chunks = [];
             res.on("data", (c) => chunks.push(c));
             res.on("end", () => resolve({ status: res.statusCode, type: String(res.headers["content-type"] || ""), body: Buffer.concat(chunks).toString("base64"), sentPassword }));
@@ -241,7 +243,7 @@
           req.on("socket", (sock) => (sock.connecting ? sock.once("connect", () => clearTimeout(connecting)) : clearTimeout(connecting)));
           req.on("close", () => clearTimeout(connecting));
           req.on("error", reject);
-          if (method === "POST") req.write(body);
+          if (method === "POST") req.write(sent);
           req.end();
         });
       },

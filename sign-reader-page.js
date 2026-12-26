@@ -46,7 +46,7 @@
   const FIRST = handheld ? "Point the camera at somebody who's signing, or sign to it yourself, and read here what it means." : "Sign to the camera, from the waist up in the picture, and read here what it means. Or open a video of somebody signing: you can drop one here too.";
 
   let mode = null; // what the window shows: "camera", "video" or nothing yet
-  let stream = null, fileUrl = null;
+  let stream = null, fileUrl = null, fileOpen = null;
   let cameraOn = false; // (the camera is wanted: opened again when the page comes back into sight)
   let facing = recall(KEEP.facing) === "user" ? "user" : "environment"; // a phone's side asked for
   let turn = 0; // (a camera or video asked for later wins)
@@ -106,8 +106,8 @@
     $("signLogBox").hidden = false;
     $("signLog").scrollTop = $("signLog").scrollHeight;
   }
-  $("signCopy").addEventListener("click", async () => {
-    const text = entries.map((e) => e.sentence || e.words).join("\n"), b = $("signCopy");
+  $("signCopy").addEventListener("click", () => copy(entries.map((e) => e.sentence || e.words).join("\n"), $("signCopy")));
+  async function copy(text, b) {
     let ok = true;
     try {
       await navigator.clipboard.writeText(text);
@@ -120,7 +120,7 @@
     }
     b.textContent = ok ? "Copied" : "Couldn't copy";
     setTimeout(() => (b.textContent = "Copy"), 1500);
-  });
+  }
   $("signClear").addEventListener("click", () => {
     entries.splice(0).forEach((e) => e.el.remove());
     $("signLogBox").hidden = true;
@@ -157,6 +157,7 @@
     showCaption();
     showHow();
     keepAwake(!!mode);
+    document.dispatchEvent(new CustomEvent("signs-window", { detail: { mode } })); // (sign-translator-page.js)
     if (!mode) return closeFull();
     SignReader.start();
     SignReader.prepare(true);
@@ -182,7 +183,7 @@
   async function letGo() {
     dropStream();
     const url = fileUrl;
-    fileUrl = null;
+    fileUrl = fileOpen = null;
     if (tracker) await tracker.then(() => HandTracker.useExternalSource("Sign Reader: off")).catch(() => {});
     if (url) URL.revokeObjectURL(url);
   }
@@ -397,6 +398,7 @@
     }
     if (mine !== turn) return URL.revokeObjectURL(url);
     fileUrl = url;
+    fileOpen = file;
     present("video");
     showVideo();
   }
@@ -530,7 +532,8 @@
 
   // The app's own check: a drawn picture (nobody in it) as the camera, its window opened full screen and closed again; its
   // models downloaded as the app does, and the face and body finder's; then a movement made by a formula, read as it was on
-  // the computer this was written on, and a sentence written. (HAD: that computer's answers, to the thousandth.)
+  // the computer this was written on, and a sentence written. (HAD: that computer's answers, to the thousandth.) Then its
+  // full translation, the add-on (sign-translator.js): got, its networks tried one piece at a time, and taken off again.
   const HAD = { sign: 73, sure: 0.1404, letters: 0.6004 };
   async function selfTest() {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -566,10 +569,15 @@
         out.read = await SignReader.check();
       }
       await clear();
+      const T = window.SignTranslator;
+      if (T && T.there()) {
+        out.translation = await T.get().then(() => T.check(new T.Here({ low: true }))).catch((err) => ({ error: err.message }));
+        await T.remove().catch(() => {});
+      }
       const r = out.read, near = (a, b) => Math.abs(a - b) < 0.002;
       const right = !!r && r.sign === HAD.sign && near(r.sure, HAD.sure) && near(r.letters, HAD.letters) && (out.sentences === "none" || /\bmom\b.*\bstore\b/i.test(r.sentence || ""));
-      const notHad = !r && /download|network|host|connection|offline|timed out/i.test(out.models);
-      out.ok = ownApp && !out.back && out.opened && out.tall > 60 && out.full && out.window && (right || notHad);
+      const offline = (text) => /download|network|host|connection|offline|timed out/i.test(text || ""), full_ = out.translation;
+      out.ok = ownApp && !out.back && out.opened && out.tall > 60 && out.full && out.window && (right || (!r && offline(out.models))) && (!full_ || full_.right || offline(full_.error));
     } catch (err) {
       out.ok = false;
       out.error = String((err && err.stack) || err);
@@ -579,5 +587,5 @@
   }
   if (window.__htSelfTest && ownApp) selfTest().then((out) => console.log("HT-SELFTEST " + JSON.stringify(out)));
 
-  window.SignsPage = { openFile, openCamera: () => openCamera(), openFull, closeFull, clear: () => clear(), selfTest, ownApp, state: () => ({ mode, full, facing, camera: !!stream, shown, log: entries.map(({ words, sentence }) => ({ words, sentence })) }) };
+  window.SignsPage = { openFile, openCamera: () => openCamera(), openFull, closeFull, clear: (text) => clear(text), selfTest, ownApp, tracking, copy, video: () => (mode === "video" ? { file: fileOpen, mirrored: flipped.checked } : null), state: () => ({ mode, full, facing, camera: !!stream, shown, log: entries.map(({ words, sentence }) => ({ words, sentence })) }) };
 })();

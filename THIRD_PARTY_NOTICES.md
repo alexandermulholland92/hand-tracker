@@ -108,6 +108,25 @@ further for this app on English sentences from Tatoeba (<https://tatoeba.org>), 
 under CC BY 2.0 FR (<https://creativecommons.org/licenses/by/2.0/fr/>), cut down to the word pieces
 those use, and put into 8 bits as ONNX.
 
+## Sign Reader's full translation
+
+Sign Reader's full translation, an add-on (`translator1-*.bin`, on this project's sign-translator-1 release,
+downloaded with a checksum when it's asked for), is SHuBERT's translator by Shester Gueuwou, Xiaodan Du, Greg
+Shakhnarovich, Karen Livescu and Alexander H. Liu ("SHuBERT: Self-Supervised Sign Language Representation Learning
+via Multi-Stream Cluster Prediction", ACL 2025; <https://github.com/ShesterG/SHuBERT>,
+<https://huggingface.co/ShesterG/SHuBERT>), Copyright (c) its authors, under the MIT License (its pages name the
+license without printing it; the text is the one under ONNX Runtime Web below). It's built on DINOv2 by Meta
+(<https://github.com/facebookresearch/dinov2>) and ByT5 by Google (<https://github.com/google-research/byt5>), both
+under the Apache License 2.0. Modified for this app: its picture networks have fewer layers and look at smaller
+pictures, its other networks have fewer units, all of it was trained further (with a quarter of the original's
+weights mixed back in), and it's in 8 bits as ONNX.
+`sign-crops.js` cuts a picture up the way its authors' code does.
+
+It was trained further on FLEURS-ASL by Garrett Tanzer, Google ("FLEURS-ASL: Including American Sign Language in
+Massively Multilingual Multitask Evaluation"; <https://www.kaggle.com/datasets/googleai/fleurs-asl>): sentences signed
+by five certified Deaf interpreters, under CC BY-SA 4.0 (<https://creativecommons.org/licenses/by-sa/4.0/>). So those
+files are under CC BY-SA 4.0 as well. None of its videos, nor any picture cut out of them, is in this project.
+
 ## MediaPipe
 
 MediaPipe Hands and MediaPipe Pose (`@mediapipe/hands`, `@mediapipe/pose`, installed from npm),

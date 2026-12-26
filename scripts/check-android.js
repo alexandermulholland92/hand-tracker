@@ -182,7 +182,7 @@ async function checkRigProtocolJava() {
 }
 
 function checkRigRulesMatch() {
-  const { RIG_HOST, RIG_PATH } = require("../electron/remote-record.js");
+  const { RIG_HOST, RIG_PATH, MODEL_POST, MODEL_UPLOAD } = require("../electron/remote-record.js");
   const java = fs.readFileSync(path.join(ROOT, "android/app/src/main/java/com/handtracker/app/RemotePlugin.java"), "utf8");
   const pattern = (name) => {
     const m = new RegExp(`Pattern ${name} = Pattern\\.compile\\("((?:[^"\\\\]|\\\\.)*)"\\)`).exec(java);
@@ -197,7 +197,8 @@ function checkRigRulesMatch() {
     "/api/preview?i=0&full=1&after=-1", "/api/preview?i=0&full=1&after=", "/api/preview?i=0&full=1&after=1&x=1",
     "/api/video?i=0&after=0", "/api/video?i=3&after=123456789012", "/api/video?i=4&after=0", "/api/video?i=0", "/api/video?i=0&after=-1", "/api/video?i=0&after=1&full=1",
     "/api/take?f=Sam-Smith_2s.json&at=0", "/api/take?f=a%20b%2Fc.mcap&at=2097152", "/api/take?f=a/b.json&at=0", "/api/take?f=a.json", "/api/take?f=a.json&at=-1", "/api/take?f=&at=0",
-    "/api/takes/x", "/api/state?x", "/api/../state", "/", "/remote-client.js", "/api/talk", "/api/talk?x=1", "/api/talks"];
+    "/api/takes/x", "/api/state?x", "/api/../state", "/", "/remote-client.js", "/api/talk", "/api/talk?x=1", "/api/talks",
+    "/api/signs/tools", "/api/signs/start", "/api/signs/add?id=0123456789ab", "/api/signs/read?id=0123456789ab", "/api/signs/state?id=0123456789ab", "/api/signs/finish?id=0123456789ab", "/api/signs/add", "/api/signs/add?id=../state", "/api/signs/state?id=0123456789abc", "/api/signs/", "/api/signs/tools?id=0123456789ab"];
   out.differ = [...hosts.filter((h) => javaHost.test(h) !== RIG_HOST.test(h)), ...paths.filter((p) => javaPath.test(p) !== RIG_PATH.test(p))];
   out.samePathText = out.path === RIG_PATH.source.replace(/\\\//g, "/");
   // The iPhone app's (RemoteLink.swift), written the same way.
@@ -207,8 +208,12 @@ function checkRigRulesMatch() {
     return m ? m[1].replace(/\\\\/g, "\\") : null;
   };
   out.swiftSame = swiftPattern("RIG") === out.host && swiftPattern("RIG_PATH") === out.path;
-  check("The Android and iPhone apps' rules for reaching a computer (RemotePlugin.java, RemoteLink.swift) match the desktop app's (remote-record.js): the same paths, and the same answer for every address and path tried",
-    out.samePathText && !out.differ.length && out.swiftSame, JSON.stringify({ differ: out.differ, samePathText: out.samePathText, swiftSame: out.swiftSame }));
+  // (which of them send something, and which of those bytes: main.js's own copy too, for the computer apps' pages)
+  const plain = (re) => re.source.replace(/\\\//g, "/"), main = fs.readFileSync(path.join(ROOT, "electron/main.js"), "utf8");
+  out.sending = [["MODEL_POST", MODEL_POST], ["MODEL_UPLOAD", MODEL_UPLOAD]].flatMap(([name, re]) => [
+    pattern(name) === `${plain(re)}.*` ? "" : `${name} in Java`, swiftPattern(name) === plain(re) ? "" : `${name} in Swift`, main.includes(`const ${name} = ${re};`) ? "" : `${name} in main.js`]).filter(Boolean);
+  check("The Android and iPhone apps' rules for reaching a computer (RemotePlugin.java, RemoteLink.swift) match the desktop app's (remote-record.js): the same paths, the same of them sending something, and the same answer for every address and path tried",
+    out.samePathText && !out.differ.length && out.swiftSame && !out.sending.length, JSON.stringify({ differ: out.differ, samePathText: out.samePathText, swiftSame: out.swiftSame, sending: out.sending }));
   // A camera picked from another device: on a phone its id is "cam:" and its name, with spaces and
   // commas. The apps' servers (RigServerPlugin.java, RigServer.swift) take the same ids as the
   // desktop app's (PICK_ID).
@@ -235,9 +240,11 @@ function checkRigRulesMatch() {
     const src = fs.readFileSync(path.join(ROOT, file), "utf8").replace(/\$\{[^`{}]*\?\s*`([^`]*)`\s*:\s*""\}/g, "$1");
     for (const m of src.matchAll(/["`](\/api\/[^"`]*)["`]/g)) asked.push(m[1].replace(/\$\{[^}]*\}/g, "0"));
   }
+  // (and a video's signs translated on a computer: sign-remote.js; ${…} there is the translation's id)
+  for (const m of fs.readFileSync(path.join(ROOT, "sign-remote.js"), "utf8").matchAll(/["`](\/api\/[^"`]*)["`]/g)) asked.push(m[1].replace(/\$\{[^}]*\}/g, "0123456789ab"));
   const refused = asked.filter((p) => !RIG_PATH.test(p));
-  check("Every request the remote page and the list of computers make to a computer is one the apps allow (full screen's included)",
-    asked.some((p) => p.includes("&after=")) && !refused.length, JSON.stringify({ asked: asked.length, refused }));
+  check("Every request the remote page, the list of computers and Sign Reader's full translation make to a computer is one the apps allow (full screen's included)",
+    asked.some((p) => p.includes("&after=")) && asked.some((p) => p.includes("/signs/add?id=")) && !refused.length, JSON.stringify({ asked: asked.length, refused }));
 }
 
 // Hand Tracker for Google Play (the "play" flavor, scripts/build-play.js; the user, 2026-11-30: its app bundle, Play-ready,
@@ -1708,6 +1715,54 @@ async function checkPlantNamerPhone(js) {
 // and its face and body finder, which Hand Tracker's APK leaves out, as the part the phone keeps (app-parts.js): the
 // movement made by a formula is read as on a computer. The next time it's all there.
 let partsKept = null; // (what was asked for of that part, while it's looked at)
+// Its full translation, an add-on (sign-translator.js), in Sign Reader's own app on a phone: its card fits the screen; its
+// files come by the app's own request and are kept; its networks read one piece at a time, as a phone has the memory for;
+// and one of the user's computers does it instead (sign-remote.js), over the app's own link: a remote recording server here,
+// what a computer does with it stood in for, looks at what it's sent.
+async function checkFullTranslationPhone() {
+  const { RemoteRecordServer } = require("../electron/remote-record.js");
+  const { FULL_PAGE, judgeFull } = require("./check-signs.js");
+  const got = { pictures: [], crops: [], parts: null, posts: 0, finished: [], jpeg: true };
+  const signs = { // (what electron/sign-host.js answers)
+    tools: async () => ({ ready: true, slow: false, cores: 8, busy: false }),
+    start: async () => ((got.asked = 0), { id: "0123456789ab" }),
+    finish: (id) => id && got.finished.push(id),
+    ask: async (id, what, data) => {
+      if (what === "add") {
+        const b = data.bytes, n = new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(0, true), head = JSON.parse(Buffer.from(b.subarray(4, 4 + n)).toString("utf8"));
+        got.posts++;
+        if (head.from !== got.pictures.length) return { error: "Some pictures are missing." };
+        got.pictures.push(...head.pictures);
+        got.crops.push(...Array.from({ length: head.crops }, (_, i) => head.first + i));
+        got.jpeg = got.jpeg && (!head.crops || (b[4 + n] === 0xff && b[5 + n] === 0xd8 && b.length - n > 500 * head.crops));
+        return { got: got.pictures.length };
+      }
+      if (what === "read") return (got.parts = data), { ok: true };
+      return { ready: got.asked++ > 1, getting: 0.4, got: got.pictures.length, sentences: got.parts && got.asked > 3 ? got.parts.parts.map(([a, b]) => ({ text: `The computer read ${a} to ${b}.`, sure: 0.9 })) : [], error: "" };
+    },
+  };
+  let key = null, out = {}, error = "";
+  const server = new RemoteRecordServer({ keyStore: { load: () => key, save: (k) => (key = k) }, page: () => "", ask: async () => ({ ok: true }), host: "studio-pc.tailnet.ts.net", hotspot: () => null, signs });
+  const win = new BrowserWindow({ show: false, width: 412, height: 915, useContentSize: true, webPreferences: { preload: path.join(__dirname, "fake-capacitor.js"), contextIsolation: false, sandbox: false, backgroundThrottling: false } });
+  try {
+    await server.start();
+    await win.loadURL("app://signs/sign-reader.html?fakeapp=signs");
+    out = await Promise.race([win.webContents.executeJavaScript(FULL_PAGE({ low: true, through: { rig: `127.0.0.1:${server.port}`, code: server.key } }), true), sleep(170000).then(() => Promise.reject(new Error("no answer in 170 s")))]);
+    out.sent = await win.webContents.executeJavaScript(`__fakeCapacitor.calls.filter((c) => c[0] === "remote.rigRequest" || c[0] === "riglink.rigRequest").map((c) => String(c[2]).replace(/\\?.*/, "")).filter((p, i, all) => all.indexOf(p) === i).join()`, true);
+  } catch (err) {
+    error = String((err && err.stack) || err);
+  } finally {
+    server.stop();
+    win.destroy();
+  }
+  judgeFull(check, out, { where: "a phone", low: true, error });
+  const there = out.there || {}, w = out.where || {}, numbers = got.pictures.flatMap((p) => p.slice(0, 3)), of = (k) => got.pictures.map((p) => p[k]);
+  check("...and one of the user's own computers does it for the phone: added by its address and code (asked for), picked from then on; it's sent each picture's face, hands and the body's 14 numbers, a face that's held only once, as one small JPEG a second of the video; its sentence comes back, and it's told when that's done; gone, the phone itself is offered",
+    !error && out.noCode === "It asks for its code." && /^studio-pc does it from now on, whenever it can be reached\.$/.test(out.added || "") && w.shown && w.picked && w.options === 2 && there.text === "The computer read 0 to 36." && there.sure === 0.9 &&
+      got.pictures.length === 36 && got.posts === 3 && got.jpeg && got.pictures.every((p) => p.length === 17 && p.slice(3).every((v) => Math.abs(v) <= 0.3)) && new Set(of(0)).size === 12 && new Set(of(1)).size === 36 && new Set(numbers).size === 84 && got.crops.length === 84 &&
+      got.parts && got.parts.first === 0 && got.finished.join() === "0123456789ab" && ["tools", "start", "add", "read", "state", "finish"].every((p) => (out.sent || "").includes(`/api/signs/${p}`)),
+    JSON.stringify(error ? { error } : { noCode: out.noCode, added: out.added, where: w, there, pictures: got.pictures.length, posts: got.posts, crops: got.crops.length, jpeg: got.jpeg, parts: got.parts, finished: got.finished, sent: out.sent, gone: out.gone }));
+}
 async function checkSignReaderPhone(js) {
   const { MODELS } = await cacheModels().then((m) => ({ MODELS: m }));
   const limit = (p, ms, what) => Promise.race([p, sleep(ms).then(() => Promise.reject(new Error(`${what}: no answer in ${ms / 1000} s`)))]);
@@ -1767,6 +1822,7 @@ async function checkSignReaderPhone(js) {
     partsKept = null;
     win.destroy();
   }
+  await checkFullTranslationPhone();
   const cam = out.camera || {}, full = out.full || {}, r = out.read || {}, again = out.again || {}, kept = out.kept || [];
   check("Sign Reader on a phone, from Hand Tracker's app: linked at its top and opened in place, with the way back; the back camera in its tall window, nothing wider than the screen; a tap opens it full screen, Back goes back to the window; the front camera; ✕ lets it go",
     !out.error && out.link === "sign-reader.html||Sign Reader" && out.title === "Sign Reader" && out.back === "index.html" && out.ownApp === false && out.start && out.wide &&
@@ -1817,7 +1873,7 @@ async function checkOwnApps() {
     if (landed) await Promise.race([landed, sleep(15000)]);
     const js = (code) => win.webContents.executeJavaScript(code, true);
     const selfTest = async () => {
-      for (let i = 0; i < 160 && !logs.some((m) => /^HT-SELFTEST /.test(m)); i++) await sleep(250);
+      for (let i = 0; i < (/signs/.test(url) ? 480 : 160) && !logs.some((m) => /^HT-SELFTEST /.test(m)); i++) await sleep(250);
       const line = logs.find((m) => /^HT-SELFTEST /.test(m));
       return line ? JSON.parse(line.slice(12)) : null;
     };

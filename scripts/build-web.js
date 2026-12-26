@@ -55,6 +55,7 @@ const APP_FILES = [
   // (Sign Reader: its page, its own app's first page, and the face and body finder it reads signs with; 2026-12-25)
   "sign-reader.html", "sign-reader-page.js", "sign-reader.js", "sign-reader-worker.js", "sign-stream.js", "sign-points.js", "sign-words.js", "sign-sentences.js",
   "sign-reader-app.html", "sign-reader-app.js", "body-finder-worker.js", "models/pose_landmarker_lite.task", "models/face_landmarker.task",
+  "sign-crops.js", "sign-translator.js", "sign-translator-worker.js", "sign-translator-page.js", "sign-remote.js", // (its full translation, an add-on)
   "remote-recording.html", "remote-recording.js", "recording-converter.html", "recording-converter.js",
   "3d-models.html", "3d-models.js", // (3D Models' own app: its first page, 2026-12-02)
   "cluster.html", "cluster.js", // (Cluster's own app, on phones too)
@@ -101,6 +102,7 @@ const PLANTS_FILES = ["favicon.png", "apple-touch-icon.png", "plant-fungus-namer
 // tracker, the face and body finder, and ONNX Runtime for its models.
 const SIGNS = process.argv.includes("--signs");
 const SIGNS_FILES = ["favicon.png", "apple-touch-icon.png", "sign-reader-app.js", "sign-reader.html", "sign-reader-page.js", "sign-reader.js", "sign-reader-worker.js", "sign-stream.js", "sign-points.js", "sign-words.js", "sign-sentences.js",
+  "sign-crops.js", "sign-translator.js", "sign-translator-worker.js", "sign-translator-page.js", "model-remote.js", "sign-remote.js",
   "hand-tracker.js", "hands-cpu-worker.js", "tflite-onnx.js", "wasm-memory.js", "app-parts.js", "body-tracker.js", "body-finder-worker.js", "models/pose_landmarker_lite.task", "models/face_landmarker.task",
   "sentry-models.js", "mobile-bridge.js", "screen-modes.js", "glasses.js", "glasses-view.js", "theme.css", "appearance.js"];
 const SIGNS_LIBRARIES = (list) => [...HAND_MOUSE_LIBRARIES(list), ...list.filter((rel) => rel.startsWith("node_modules/@mediapipe/tasks-vision/"))];

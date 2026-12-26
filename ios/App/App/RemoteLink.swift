@@ -32,11 +32,12 @@ public class RigLinkPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     static let RIG = "^(\\[[0-9A-Fa-f:.]+\\]|[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*):(\\d{1,5})$"
-    static let RIG_PATH = "^/api/(state|command|imu(\\?name=[A-Za-z0-9%._-]{1,60})?|wifi|takes|history\\?span=(1h|24h|7d)(&after=\\d{1,15})?|preview\\?i=[0-3](&full=1)?(&after=\\d{1,12})?|video\\?i=[0-3]&after=\\d{1,12}|take\\?f=[A-Za-z0-9%._~!*'()-]{1,800}&at=\\d{1,12}|listen(\\?after=\\d{1,12})?|talk|depth\\?i=\\d{1,2}&widest=\\d{2,4}|model/(tools|start|(state|add|build|cancel|finish)\\?id=[0-9a-f]{12}|depth\\?id=[0-9a-f]{12}&n=\\d{1,4}&w=\\d{1,4}&h=\\d{1,4}&cw=\\d{1,5}&ch=\\d{1,5}|file\\?id=[0-9a-f]{12}&name=[A-Za-z0-9._-]{1,80}&at=\\d{1,10}))$"
-    // A 3D model built on another computer (its /api/model/...: electron/remote-record.js modelApi): the requests that
-    // send something, the pictures and depth among them as bytes (bodyBase64, modelUploadMost at most), slower.
-    static let MODEL_POST = "^/api/model/(start|add|depth|build|cancel|finish)\\b"
-    static let MODEL_UPLOAD = "^/api/model/(add|depth)\\b"
+    static let RIG_PATH = "^/api/(state|command|imu(\\?name=[A-Za-z0-9%._-]{1,60})?|wifi|takes|history\\?span=(1h|24h|7d)(&after=\\d{1,15})?|preview\\?i=[0-3](&full=1)?(&after=\\d{1,12})?|video\\?i=[0-3]&after=\\d{1,12}|take\\?f=[A-Za-z0-9%._~!*'()-]{1,800}&at=\\d{1,12}|listen(\\?after=\\d{1,12})?|talk|depth\\?i=\\d{1,2}&widest=\\d{2,4}|model/(tools|start|(state|add|build|cancel|finish)\\?id=[0-9a-f]{12}|depth\\?id=[0-9a-f]{12}&n=\\d{1,4}&w=\\d{1,4}&h=\\d{1,4}&cw=\\d{1,5}&ch=\\d{1,5}|file\\?id=[0-9a-f]{12}&name=[A-Za-z0-9._-]{1,80}&at=\\d{1,10})|signs/(tools|start|(add|read|state|finish)\\?id=[0-9a-f]{12}))$"
+    // A 3D model built on another computer (its /api/model/...: electron/remote-record.js modelApi), or a video's signs
+    // translated there (/api/signs/...: signsApi): the requests that send something, the pictures and depth among them as
+    // bytes (bodyBase64, modelUploadMost at most), slower.
+    static let MODEL_POST = "^/api/(model/(start|add|depth|build|cancel|finish)|signs/(start|add|read|finish))\\b"
+    static let MODEL_UPLOAD = "^/api/(model/(add|depth)|signs/add)\\b"
     static let modelUploadMost = 16 * 1024 * 1024
     static let RIG_KEY = "^[A-Za-z0-9_-]{8,64}$"
     static let maxBytes = 4 * 1024 * 1024
@@ -79,7 +80,7 @@ public class RigLinkPlugin: CAPPlugin, CAPBridgedPlugin {
         // connectMs: how long to wait for it to answer at all (the local network's way, when the
         // phone may be somewhere else: given up on soon, for Tailscale's).
         let connectMs = max(500, min(10000, call.getInt("connectMs") ?? 10000))
-        RigExchange(host: host, port: UInt16(port), request: request, queue: queue, seconds: path.hasPrefix("/api/model/") ? 60 : 10).run(connectMs: connectMs) { result in
+        RigExchange(host: host, port: UInt16(port), request: request, queue: queue, seconds: path.hasPrefix("/api/model/") || path.hasPrefix("/api/signs/") ? 60 : 10).run(connectMs: connectMs) { result in
             switch result {
             case .success(let a):
                 call.resolve(["status": a.status, "type": a.type, "body": a.body.base64EncodedString()])

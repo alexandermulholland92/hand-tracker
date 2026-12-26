@@ -35,6 +35,7 @@
  *   GET /api/depth?i=&widest= // camera i's next depth picture with its colour one (an OAK camera's: depth(source,
  *        widest), 3D Models' depth scan with a rig's camera): a 4-byte length, its JSON ({ w, h, fx, fy, cx, cy, u,
  *        colourW, colourH, depthBytes }), its depth (16-bit mm, little-endian), its colour picture (JPEG)
+ *   /api/signs/... // a video's signs translated on this computer for another device (signs: sign-host.js; signsApi below)
  *   /api/model/... // a 3D model built on this computer from another device's pictures (model: photogrammetry.js's
  *        builder; modelApi below)
  *     (oak_bridge.py --h264), or a webcam's made by the app; source: the state's cameras[i].videoId
@@ -150,11 +151,13 @@ const VIDEO_QUALITIES = ["low", "standard", "high", "best"]; // (camera-video.js
 // networks, the takes and a slice of one). The one list: main.js and the Android checks' stand-in
 // use it, and the checks compare RemotePlugin.java's copy (Java can't load this) with it.
 const RIG_HOST = /^(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*):(\d{1,5})$/i;
-const RIG_PATH = /^\/api\/(state|command|imu(\?name=[A-Za-z0-9%._-]{1,60})?|wifi|takes|history\?span=(1h|24h|7d)(&after=\d{1,15})?|preview\?i=[0-3](&full=1)?(&after=\d{1,12})?|video\?i=[0-3]&after=\d{1,12}|take\?f=[A-Za-z0-9%._~!*'()-]{1,800}&at=\d{1,12}|listen(\?after=\d{1,12})?|talk|depth\?i=\d{1,2}&widest=\d{2,4}|model\/(tools|start|(state|add|build|cancel|finish)\?id=[0-9a-f]{12}|depth\?id=[0-9a-f]{12}&n=\d{1,4}&w=\d{1,4}&h=\d{1,4}&cw=\d{1,5}&ch=\d{1,5}|file\?id=[0-9a-f]{12}&name=[A-Za-z0-9._-]{1,80}&at=\d{1,10}))$/;
-// A 3D model built here for another device (/api/model/...): the requests sent with something (POST), the build's id
+const RIG_PATH = /^\/api\/(state|command|imu(\?name=[A-Za-z0-9%._-]{1,60})?|wifi|takes|history\?span=(1h|24h|7d)(&after=\d{1,15})?|preview\?i=[0-3](&full=1)?(&after=\d{1,12})?|video\?i=[0-3]&after=\d{1,12}|take\?f=[A-Za-z0-9%._~!*'()-]{1,800}&at=\d{1,12}|listen(\?after=\d{1,12})?|talk|depth\?i=\d{1,2}&widest=\d{2,4}|model\/(tools|start|(state|add|build|cancel|finish)\?id=[0-9a-f]{12}|depth\?id=[0-9a-f]{12}&n=\d{1,4}&w=\d{1,4}&h=\d{1,4}&cw=\d{1,5}&ch=\d{1,5}|file\?id=[0-9a-f]{12}&name=[A-Za-z0-9._-]{1,80}&at=\d{1,10})|signs\/(tools|start|(add|read|state|finish)\?id=[0-9a-f]{12}))$/;
+// A 3D model built here for another device (/api/model/...), or a video's signs translated (/api/signs/...): the requests
+// sent with something (POST); the build's id
 // (photogrammetry.js start's), a picture's or depth picture's most bytes, and a model file's piece (under the apps'
 // links' 4 MB answers)
-const MODEL_POST = /^\/api\/model\/(start|add|depth|build|cancel|finish)\b/;
+const MODEL_POST = /^\/api\/(model\/(start|add|depth|build|cancel|finish)|signs\/(start|add|read|finish))\b/;
+const MODEL_UPLOAD = /^\/api\/(model\/(add|depth)|signs\/add)\b/; // (bytes, not JSON: MODEL_UPLOAD_MAX of them at most)
 const MODEL_ID = /^[0-9a-f]{12}$/;
 const MODEL_UPLOAD_MAX = 16 << 20;
 const MODEL_FILE_PIECE = 2 << 20;
@@ -752,8 +755,11 @@ function tailscaleName() {
 const newKey = () => crypto.randomBytes(16).toString("base64url");
 
 class RemoteRecordServer extends EventEmitter {
-  constructor({ keyStore, page, host = os.hostname(), ask, onWantPreviews = () => {}, hotspot = hotspotAddress, wifi = null, takes = null, bluetoothPassword = null, imu = null, history = null, depth = null, model = null }) {
+  constructor({ keyStore, page, host = os.hostname(), ask, onWantPreviews = () => {}, hotspot = hotspotAddress, wifi = null, takes = null, bluetoothPassword = null, imu = null, history = null, depth = null, model = null, signs = null }) {
     super();
+    // Sign Reader's full translation done here for the user's other devices (the user, 2026-12-25: "Your computer does
+    // it when it can be reached"): sign-host.js's SignHost, for /api/signs/...
+    this.signs = signs;
     // 3D models built here for other devices (the user, 2026-12-02: phones, the website and other computers send their
     // pictures to this PC, "straight to this PC when it can be reached"): model() -> photogrammetry.js's builder
     // (COLMAP + OpenMVS), for /api/model/...; each build's progress and, once built, its model files, by its id.
@@ -908,6 +914,7 @@ class RemoteRecordServer extends EventEmitter {
     }
     this.server = null;
     this.port = null;
+    if (this.signs) this.signs.finish(); // (nobody's let in any more: what's being done for a device ends too)
     clearInterval(this.timer);
     this.timer = null;
     this.setWanting(false);
@@ -971,16 +978,7 @@ class RemoteRecordServer extends EventEmitter {
   async modelApi(req, res, url) {
     if (!this.model) return this.send(res, 404, { error: "This computer doesn't build 3D models: Hand Tracker's computer app does." });
     const what = url.pathname.slice("/api/model/".length);
-    const posted = req.method === "POST";
-    if (posted !== MODEL_POST.test(url.pathname)) return this.send(res, 405, { error: "Not that way." });
-    if (posted) {
-      const origin = req.headers.origin;
-      const type = String(req.headers["content-type"] || "");
-      const binary = what === "add" || what === "depth";
-      if ((binary ? !/^application\/octet-stream\b/i.test(type) : !/^application\/json\b/i.test(type)) || (origin && origin !== `http://${req.headers.host}`)) {
-        return this.send(res, 403, { error: "Only Hand Tracker can do that." });
-      }
-    }
+    if (!this.oursOnly(req, res, url, what === "add" || what === "depth")) return;
     let pg;
     try {
       pg = this.model();
@@ -1014,14 +1012,8 @@ class RemoteRecordServer extends EventEmitter {
     b.at = now;
     if (what === "add" || what === "depth") {
       if (b.started || b.done) return this.send(res, 409, { error: "That model's pictures are all in already." });
-      const chunks = [];
-      let size = 0;
-      for await (const c of req) {
-        size += c.length;
-        if (size > MODEL_UPLOAD_MAX) return this.send(res, 413, { error: "Too big." });
-        chunks.push(c);
-      }
-      const bytes = Buffer.concat(chunks);
+      const bytes = await this.sent(req, res);
+      if (!bytes) return;
       try {
         if (what === "add") {
           const png = bytes.length > 4 && bytes[0] === 0x89 && bytes[1] === 0x50;
@@ -1081,6 +1073,71 @@ class RemoteRecordServer extends EventEmitter {
       return this.send(res, 200, { ok: true });
     }
     return this.send(res, 404, { error: "Not found" });
+  }
+
+  // Whether one of these requests is Hand Tracker's own (answered here if not): sent the way it should be, bytes as
+  // application/octet-stream and the rest as JSON, and never from another website's page.
+  oursOnly(req, res, url, binary) {
+    const posted = req.method === "POST";
+    if (posted !== MODEL_POST.test(url.pathname)) {
+      this.send(res, 405, { error: "Not that way." });
+      return false;
+    }
+    if (!posted) return true;
+    const origin = req.headers.origin;
+    const type = String(req.headers["content-type"] || "");
+    if ((binary ? /^application\/octet-stream\b/i.test(type) : /^application\/json\b/i.test(type)) && (!origin || origin === `http://${req.headers.host}`)) return true;
+    this.send(res, 403, { error: "Only Hand Tracker can do that." });
+    return false;
+  }
+  // What a request sends (null: too much, and answered).
+  async sent(req, res) {
+    const chunks = [];
+    let size = 0;
+    for await (const c of req) {
+      size += c.length;
+      if (size > MODEL_UPLOAD_MAX) {
+        this.send(res, 413, { error: "Too big." });
+        return null;
+      }
+      chunks.push(c);
+    }
+    return Buffer.concat(chunks);
+  }
+
+  // ---------- A video's signs translated here for another device: Sign Reader's full translation (sign-host.js) ----------
+  //   GET  /api/signs/tools                 -> { host, ready (its files are here), slow (a small computer), busy, cores }
+  //   POST /api/signs/start (JSON: by)      -> { id } (one at a time; by: whose, so that it can be asked again)
+  //   POST /api/signs/add?id=               -> { got }: the next pictures' face and hands, cut out there (sign-remote.js)
+  //   POST /api/signs/read?id= (JSON: first, parts) -> { ok }: these sentences written, in turn
+  //   GET  /api/signs/state?id=             -> { ready, getting, got, sentences: [{ text, sure }], error }
+  //   POST /api/signs/finish?id=            -> { ok }: let go of
+  async signsApi(req, res, url) {
+    if (!this.signs) return this.send(res, 404, { error: "This computer doesn't translate signs: Hand Tracker's and Sign Reader's computer apps do." });
+    const what = url.pathname.slice("/api/signs/".length), id = String(url.searchParams.get("id") || "");
+    if (!this.oursOnly(req, res, url, what === "add")) return;
+    try {
+      const body = req.method === "POST" ? await this.sent(req, res) : null;
+      if (req.method === "POST" && !body) return;
+      if (what === "tools") return this.send(res, 200, { host: this.host, ...(await this.signs.tools()) });
+      if (what === "start") return this.send(res, 200, await this.signs.start(String(JSON.parse(body.toString("utf8") || "{}").by || "").slice(0, 40)));
+      if (what === "finish") {
+        this.signs.finish(id);
+        return this.send(res, 200, { ok: true });
+      }
+      if (what !== "add" && what !== "read" && what !== "state") return this.send(res, 404, { error: "Not found" });
+      let data = null;
+      if (what === "add") data = { bytes: new Uint8Array(body) };
+      if (what === "read") {
+        const { first, parts } = JSON.parse(body.toString("utf8") || "{}");
+        const whole = (v) => Number.isInteger(v) && v >= 0 && v < 1e7;
+        if (!whole(first) || !Array.isArray(parts) || !parts.length || !parts.every((p) => Array.isArray(p) && p.length === 2 && p.every(whole) && p[1] > p[0])) return this.send(res, 400, { error: "Which sentences?" });
+        data = { first, parts };
+      }
+      return this.send(res, 200, await this.signs.ask(id, what, data));
+    } catch (e) {
+      return this.send(res, e.status || 500, { error: e.message || String(e) });
+    }
   }
 
   // A whole file (a video can be asked for a part at a time: Range), its type by its name.
@@ -1597,6 +1654,7 @@ class RemoteRecordServer extends EventEmitter {
       return this.send(res, 200, Buffer.concat([len, head, depth, colour]), "application/octet-stream");
     }
     if (url.pathname.startsWith("/api/model/")) return this.modelApi(req, res, url);
+    if (url.pathname.startsWith("/api/signs/")) return this.signsApi(req, res, url);
     if (req.method === "GET" && url.pathname === "/api/preview") {
       const i = Number(url.searchParams.get("i"));
       this.wantUntil = Date.now() + PREVIEW_WANTED_MS;
@@ -1801,4 +1859,4 @@ class RemoteRecordServer extends EventEmitter {
   }
 }
 
-module.exports = { RemoteRecordServer, videoRecords, addresses, tailnetPeer, hotspotAddress, HOTSPOT_ADDR, BLUETOOTH_ADDR, cleanDetails, cleanCamera, cleanPick, cleanWifi, cleanSentry, cleanOak, cleanPlant, crc32, RIG_HOST, RIG_PATH, PICK_ID };
+module.exports = { RemoteRecordServer, videoRecords, addresses, tailnetPeer, hotspotAddress, HOTSPOT_ADDR, BLUETOOTH_ADDR, cleanDetails, cleanCamera, cleanPick, cleanWifi, cleanSentry, cleanOak, cleanPlant, crc32, RIG_HOST, RIG_PATH, MODEL_POST, MODEL_UPLOAD, PICK_ID };
