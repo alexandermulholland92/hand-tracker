@@ -8682,6 +8682,10 @@ async function checkOwnApps() {
       r.mouseOn = !!(await until(() => PcControl.isMouseOn()));
       r.cameras = (await until(() => $("cameraPick").options.length)) || 0;
       r.computerParts = !$("cameraRow").hidden && !$("keyboardToggle").hidden && !$("mouseScreenLabel").hidden && $("linkPc").hidden && !$("mouseParts").hidden;
+      // Mirrored: on for a webcam, which faces you, and turned off and on again.
+      const look = () => [!$("mirrorToggle").hidden, $("mirrorToggle").textContent, HandTracker.isMirrored()].join();
+      r.mirrored = [look()];
+      for (let i = 0; i < 2; i++) $("mirrorToggle").click(), r.mirrored.push(look());
       history.back();
       r.stopped = !!(await until(() => !HandMouse.mode() && !PcControl.isMouseOn() && !live(video)));
       PcControl._setDesktop(window.desktop);
@@ -8925,7 +8929,8 @@ async function checkOwnApps() {
 
   const m = out.mouse || {}, r = out.remote || {}, rp = r.page || {}, c = out.converter || {};
   check("Hand Mouse (Windows, Mac, Linux): this computer, a phone controlling it, the Bluetooth mouse and My gestures; a phone's code to pair with, then no longer listening; this computer's camera and hand mouse at once, then both stopped",
-    !m.error && m.platform === "desktop" && m.choices === "computer,linked,bluetooth,gestures" && m.code && m.linkedParts && m.linkOff && m.camera && m.mouseOn && m.cameras >= 1 && m.computerParts && m.stopped,
+    !m.error && m.platform === "desktop" && m.choices === "computer,linked,bluetooth,gestures" && m.code && m.linkedParts && m.linkOff && m.camera && m.mouseOn && m.cameras >= 1 && m.computerParts && m.stopped &&
+      m.mirrored.join(" ") === "true,Mirrored: ON,true true,Mirrored: OFF,false true,Mirrored: ON,true",
     JSON.stringify(m));
   check("Remote Recording (Windows, Mac, Linux): both choices; Be a rig is Hand Tracker's page as a rig: only the cameras, Record and Several cameras, remote recording on, no camera until it's asked",
     !r.error && r.choices === "control,rig" && r.rig && rp.rigClass && rp.title === "Remote Recording" && rp.hidden.length === 0 && rp.kept.length === 0 && rp.remoteOn && rp.noCamera &&

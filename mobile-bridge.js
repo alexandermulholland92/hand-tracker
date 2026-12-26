@@ -831,6 +831,7 @@ var p=(${make.toString()})({dragScrolls:true});p.where=function(sel){var e=docum
       openAppInfo: () => PhoneControl.openAppInfo(),
       start: (settings) => PhoneControl.start({ settings: JSON.stringify(settings || {}) }),
       stop: () => PhoneControl.stop(),
+      mirror: (on) => PhoneControl.mirror({ on }), // (its window's picture, while it runs)
       onStopped: (cb) => (stopped.add(cb), () => stopped.delete(cb)),
     };
   }

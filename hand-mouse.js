@@ -127,6 +127,31 @@
     if (cams.some((c) => c.deviceId === now)) sel.value = now;
   }
 
+  // ---------- mirrored or not ----------
+  // The camera's picture is shown as a mirror is, unless the camera looks where you do (VITURE's Pro Neckband's, XR
+  // glasses'): there your hand already goes the way you move it. The pointer goes the way your hand does in the picture, so
+  // Mirrored turns both round (the user, 2026-12-26: "make a toggle for mirrored in the hand mouse app"). What you choose is
+  // kept for that camera, as the full app's Mirror button keeps it.
+  let seen = null; // the camera in use: { deviceId, facing } (This phone's is the control window's)
+  const cameraKey = () => seen.deviceId || seen.facing || "camera";
+  const mirrored = () => {
+    const chosen = (prefs.mirrorByCamera || {})[cameraKey()];
+    return typeof chosen === "boolean" ? chosen : seen.facing !== "environment";
+  };
+  function showMirrored() {
+    const b = $("mirrorToggle"), on = !!seen && mirrored();
+    b.hidden = !seen;
+    b.textContent = `Mirrored: ${on ? "ON" : "OFF"}`;
+    b.setAttribute("aria-pressed", String(on));
+    b.classList.toggle("active", on);
+  }
+  function setMirrored(on) {
+    setPref("mirrorByCamera", { ...(prefs.mirrorByCamera || {}), [cameraKey()]: on });
+    showMirrored();
+    if (mode !== "phone") global.HandTracker.setMirror(on);
+    else if (phone.state.running) mobile.phoneControl.mirror(on).catch(() => {}); // (its window, at once)
+  }
+
   // ---------- what the hand mouse works: the paired PC or this computer, or the Bluetooth device ----------
   function setTarget(target) {
     const select = $("pcTarget");
@@ -176,7 +201,12 @@
       // service can't run without it. (Opened and let go at once: the window opens its own.)
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
+        const { deviceId, facingMode } = stream.getVideoTracks()[0].getSettings();
         stream.getTracks().forEach((t) => t.stop());
+        seen = { deviceId, facing: facingMode };
+        setPref("phoneCamera", seen); // (for the next time, before it has started)
+        showMirrored();
+        settings.mirror = mirrored();
       } catch (err) {
         const denied = err && (err.name === "NotAllowedError" || err.name === "SecurityError");
         throw new Error(denied ? "Hand Mouse needs the camera: allow it when Android asks (or in its App info → Permissions), then tap Start." : cameraText(err));
@@ -248,6 +278,8 @@
     show();
     if (next === "phone") {
       phone.autoStart = true;
+      seen = prefs.phoneCamera || null;
+      showMirrored();
       return refreshPhone();
     }
     if (next === "linked") return setLinked(true);
@@ -273,6 +305,7 @@
     phone.autoStart = false;
     show();
     global.PcControl.setMouse(false);
+    seen = null;
     if (was === "phone") {
       if (phone.state.running) phone.state = await mobile.phoneControl.stop().catch(() => phone.state);
       return;
@@ -321,6 +354,15 @@
     });
     global.PcControl.gesturesChanged();
     show(); // (each part shown only for its choice)
+
+    // (each camera that opens: mirrored or not, before its first picture)
+    global.HandTracker.onSourceChange((camera) => {
+      if (mode === "phone") return; // (the camera left before letting go: the control window has its own)
+      seen = camera.source === "camera" ? { deviceId: camera.deviceId, facing: camera.facing } : null;
+      if (seen) global.HandTracker.setMirror(mirrored());
+      showMirrored();
+    });
+    $("mirrorToggle").addEventListener("click", () => setMirrored(!mirrored()));
 
     // The camera: ready, but none opens until something that uses it is picked.
     ready = global.HandTracker.init({

@@ -9,7 +9,8 @@
  *
  * window.HandControl is the service's bridge (addJavascriptInterface); its calls return ""
  * or a reason it couldn't. Settings come from the page's address: ?settings=<JSON>
- *   { hand, reach, actionsOn, rules, allow, deviceId, mouse, customGestures, mouseGestures }
+ *   { hand, reach, actionsOn, rules, allow, deviceId, mouse, customGestures, mouseGestures, mirror }
+ * PhoneControl.mirror(on): its picture mirrored or not, while it runs (Hand Mouse's Mirrored).
  */
 
 (function (global) {
@@ -71,6 +72,8 @@
     const mouseHand = prefs.handMouse.hand;
     const otherHand = prefs.gestureActions.on && mouseHand !== "either" &&
       prefs.gestureActions.rules.some((r) => r.enabled && (r.hand === "Left" || r.hand === "Right") && r.hand !== mouseHand);
+    // Shown as a mirror is, unless the camera looks where you do (VITURE's Pro Neckband's) or the app says: see hand-mouse.js.
+    global.HandTracker.onSourceChange((camera) => global.HandTracker.setMirror(typeof settings.mirror === "boolean" ? settings.mirror : camera.facing !== "environment"));
     try {
       await global.HandTracker.init({
         videoEl: document.getElementById("video"),
@@ -98,5 +101,6 @@
   }
 
   start();
-  global.PhoneControl = { settings, _pc: pc };
+  const mirror = (on) => global.HandTracker.setMirror((settings.mirror = !!on));
+  global.PhoneControl = { settings, mirror, _pc: pc };
 })(window);

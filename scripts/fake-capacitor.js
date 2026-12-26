@@ -360,6 +360,10 @@
         ev.emit("stopped", {});
         return status();
       },
+      async mirror({ on }) {
+        calls.push(["phoneControl.mirror", on]);
+        return status();
+      },
       // As when the control window's × is tapped.
       _stoppedOutside() {
         running = false;

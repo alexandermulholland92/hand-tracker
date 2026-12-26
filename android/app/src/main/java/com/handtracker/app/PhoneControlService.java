@@ -197,6 +197,13 @@ public class PhoneControlService extends Service {
         web.loadUrl(ADDRESS + "/assets/public/phone-control.html?settings=" + Uri.encode(settings));
     }
 
+    /** The window's picture mirrored or not (phone-control.js). */
+    void mirror(boolean on) {
+        main.post(() -> {
+            if (web != null) web.evaluateJavascript("window.PhoneControl && PhoneControl.mirror(" + on + ")", null);
+        });
+    }
+
     @Override
     public void onDestroy() {
         running = null;

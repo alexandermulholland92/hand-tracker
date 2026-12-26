@@ -27,6 +27,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
  *   openAppInfo()                  this app's App info page (⋮ → Allow restricted settings)
  *   start({ settings })            settings: JSON for phone-control.js (hand, reach, gesture actions…)
  *   stop()
+ *   mirror({ on })                 its window's picture mirrored or not, while it runs
  *   "stopped" event                when it ends (its × or the notification's Stop)
  */
 @CapacitorPlugin(name = "PhoneControl")
@@ -105,6 +106,13 @@ public class PhoneControlPlugin extends Plugin {
     @PluginMethod
     public void stop(PluginCall call) {
         getContext().stopService(new Intent(getContext(), PhoneControlService.class));
+        call.resolve(state());
+    }
+
+    @PluginMethod
+    public void mirror(PluginCall call) {
+        PhoneControlService s = PhoneControlService.running;
+        if (s != null) s.mirror(Boolean.TRUE.equals(call.getBoolean("on")));
         call.resolve(state());
     }
 }

@@ -1205,6 +1205,55 @@ async function checkNeckbandCamera() {
     };
     [out.plants, out.call, out.signs] = await Promise.all([other("plant-namer.html?fakeapp=plants", "#plantStart [data-plant=camera]", "#plantBox video"), other("cluster-call.html?fakeapp=full", null, ".preview video"),
       other("sign-reader.html?fakeapp=signs", "#signStart [data-sign=camera]", "#signVideo")]);
+
+    // Hand Mouse, and the window it controls the neckband itself in (the user, 2026-12-26: "Hand mouse for the neckband has
+    // it's screen mirrored so your movements are flipped"): where the pointer is with the hand on the left of the picture,
+    // then on its right.
+    const handAt = (dx) => js(`(() => { ${DRAWN_HAND} const c = document.createElement("canvas"), g = c.getContext("2d"); c.width = 640; c.height = 480;
+      g.fillStyle = "#4a525d"; g.fillRect(0, 0, 640, 480); g.translate(${dx}, 0); drawHand(g, 640, 480); return c.toDataURL(); })()`);
+    const sides = [await handAt(-120), await handAt(120)];
+    const mouse = async (url, start, turn = `$("mirrorToggle").click()`) => {
+      const p = await open(url), begin = () => p.js(`(async () => { ${until} ${start} await until(() => HandTracker.getFPS() > 0); })()`);
+      const shown = () => p.js(`[HandTracker.isMirrored(), (document.getElementById("mirrorToggle") || {}).textContent]`);
+      try {
+        await begin();
+        const at = [];
+        const pointer = async (side) => {
+          neckbandSees(side);
+          at.push(await p.js(`(async () => { ${until} let n = -5; HandTracker.onHandLandmarks((f) => { if (f.hands.length) n++; }); await until(() => n >= 15); return Math.round(window.__pointer() * 100) / 100; })()`));
+        };
+        if (url.includes("neckband")) for (const side of sides) await pointer(side);
+        const mirrored = await shown();
+        // Turned round with Mirrored: the pointer too; remembered for this camera; and back.
+        const press = () => p.js(`(async () => { ${until} ${turn}; })()`);
+        await press();
+        const turned = await shown();
+        if (url.includes("neckband")) await pointer(sides[1]);
+        await p.win.loadURL(url);
+        await begin();
+        const again = await shown();
+        await press();
+        return { mirrored, at, turned, again, back: await shown() };
+      } finally {
+        p.win.destroy();
+      }
+    };
+    const pc = `let x = -1; Object.assign(mobile.pc, { start: async () => true, pointer: (nx) => (x = nx) }); window.__pointer = () => x; $("mouseHand").value = "either"; $("mouseHand").dispatchEvent(new Event("change")); await HandMouse.choose("pc"); PcControl.setMouse(true);`;
+    const itself = `window.__pointer = () => (__fakeCapacitor.calls.filter((c) => c[0] === "hand.pointer").pop() || [0, -1])[1];`;
+    const window_ = `app://${HOST}/phone-control.html?settings=${encodeURIComponent(JSON.stringify({ hand: "either", reach: "0.55" }))}`;
+    const turnItself = `PhoneControl.mirror(!HandTracker.isMirrored())`, there = "app://hand-mouse/index.html?fakeapp=mouse&nocamera=1&neckband=1";
+    out.mouse = { pc: await mouse(there, pc), itself: await mouse(`${window_}&nocamera=1&neckband=1`, itself, turnItself),
+      phone: await mouse("app://hand-mouse/index.html?fakeapp=mouse", pc), phoneItself: await mouse(window_, itself, turnItself) };
+    // This phone's page: the choice goes to the window as it starts, and at once while it's on.
+    const p = await open(there);
+    out.window = await p.js(`(async () => { ${until} const said = () => $("mirrorToggle").hidden ? "hidden" : $("mirrorToggle").textContent, r = [said()];
+      const started = (n) => until(() => { const c = __fakeCapacitor.calls.filter((c) => c[0] === "phoneControl.start"); return c.length === n && [JSON.parse(c[n - 1][1]).mirror]; });
+      await HandMouse.choose("phone"); r.push((await started(1))[0], said());
+      $("mirrorToggle").click(); r.push(...__fakeCapacitor.calls.filter((c) => c[0] === "phoneControl.mirror").pop(), said());
+      history.back(); await until(() => !HandMouse.mode());
+      HandMouse.choose("phone"); r.push(said(), (await started(2))[0]); $("mirrorToggle").click(); r.push(said());
+      return r; })()`);
+    p.win.destroy();
   } catch (err) {
     out.error = String((err && err.stack) || err).slice(0, 600);
   } finally {
@@ -1228,6 +1277,14 @@ async function checkNeckbandCamera() {
       out.listed.length >= 1 && !out.listed.includes(true) && JSON.stringify(out.unseen) === "[true]", detail);
   check("...the plant namer, Sign Reader and Cluster Call open it too; on any other device nothing of it is there",
     !out.error && out.plants === "640,480,Neckband's camera" && /^\d+,\d+,Neckband's camera$/.test(out.signs || "") && out.call === "640,480,Neckband's camera" && other.asked === 0 && /No camera/.test(other.says), detail);
+  const m = out.mouse || {}, follows = (r) => r && r.at[0] >= 0 && r.at[0] < 0.4 && r.at[1] > 0.6;
+  check("...Hand Mouse, and the window it controls the neckband itself in, show it as it is, not mirrored: it looks where you do, so your hand moved right moves the pointer right; a phone's own camera is still shown as a mirror is",
+    !out.error && follows(m.pc) && follows(m.itself) && !m.pc.mirrored[0] && !m.itself.mirrored[0] && m.phone.mirrored[0] && m.phoneItself.mirrored[0], JSON.stringify(out.error || m));
+  const is = (state, on) => JSON.stringify(state) === JSON.stringify([on, `Mirrored: ${on ? "ON" : "OFF"}`]);
+  check("...its Mirrored turns the picture and the pointer round, is remembered for that camera, and turns back; on This phone's page it goes to the window it's controlled in, at once while that's on",
+    !out.error && [[m.pc, false], [m.phone, true]].every(([r, on]) => is(r.mirrored, on) && is(r.turned, !on) && is(r.again, !on) && is(r.back, on)) && m.pc.at[2] < 0.4 && m.pc.at[2] >= 0 &&
+      m.itself.turned[0] && m.itself.at[2] < 0.4 && !m.phoneItself.turned[0] &&
+      JSON.stringify(out.window) === JSON.stringify(["hidden", false, "Mirrored: OFF", "phoneControl.mirror", true, "Mirrored: ON", "Mirrored: ON", true, "Mirrored: OFF"]), JSON.stringify(out.error || { m, window: out.window }));
 }
 
 // The models on a 32-bit page (wasm-memory.js; found on VITURE's Pro Neckband, 2026-12-24). First ONNX Runtime itself, in a
