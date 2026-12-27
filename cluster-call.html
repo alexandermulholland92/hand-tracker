@@ -92,7 +92,7 @@
   }
   .bar select { max-width: calc(100vw - 56px); } /* (inside the bar, the page: theme.css) */
   #callTime { font-variant-numeric: tabular-nums; opacity: 0.7; min-width: 44px; }
-  #callNote { position: absolute; left: 16px; bottom: 84px; }
+  #callNote { position: absolute; left: 16px; bottom: calc(var(--bar, 58px) + 26px); } /* (--bar: how tall the button bar is just now) */
   /* Made small (cluster-call-page.js): the button bar, Zoom & picture and your own picture, each a small tab that brings it back */
   #call button.min { padding: 2px 9px; font-size: 13px; line-height: 1.25; border-radius: 10px; }
   #call button.tab {
@@ -100,14 +100,16 @@
     background: rgba(18, 20, 26, 0.72); border: 1px solid rgba(255, 255, 255, 0.16); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
   }
   #barTab { left: 50%; bottom: 20px; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
-  #picTab { left: 50%; bottom: 86px; transform: translateX(-50%); }
+  #picTab, #soundTab { left: 50%; bottom: calc(var(--bar, 58px) + 28px); transform: translateX(-50%); } /* (one of the two at a time) */
   #selfTab { right: 16px; top: 16px; }
-  #call.bar-small .pic-panel, #call.bar-small #picTab, #call.bar-small #callNote { bottom: 60px; }
+  #call.bar-small .pic-panel, #call.bar-small #picTab, #call.bar-small #soundTab, #call.bar-small #callNote { bottom: 60px; }
+  #call.bar-small .pic-panel { max-height: calc(100vh - 72px); }
   /* Zoom & picture (cluster-call-page.js): your view of their picture zoomed (its button sets it back), their camera's and
      yours, and each picture's Sharp / Smooth; the other side asking to zoom your camera */
   #viewZoom { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); border-radius: 14px; padding: 4px 12px; font-size: 12px; }
   .pic-panel {
-    position: absolute; left: 50%; bottom: 86px; transform: translateX(-50%); width: min(430px, calc(100vw - 32px)); display: grid; gap: 8px;
+    position: absolute; left: 50%; bottom: calc(var(--bar, 58px) + 28px); transform: translateX(-50%); width: min(430px, calc(100vw - 32px)); display: grid; gap: 8px;
+    box-sizing: border-box; max-height: calc(100vh - var(--bar, 58px) - 40px); overflow-y: auto; /* (above the button bar, never over Mute; a low window: scrolled) */
     background: rgba(18, 20, 26, 0.86); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); padding: 12px 14px; border-radius: 16px;
     border: 1px solid rgba(255, 255, 255, 0.12); z-index: 2;
   }
@@ -120,6 +122,10 @@
   .pic-row.rate input[type="range"] { flex: 1 1 120px; min-width: 100px; }
   .pic-row.rate .rate-text { min-width: 132px; font-variant-numeric: tabular-nums; opacity: 0.85; }
   .pic-row.rate button { padding: 3px 9px; font-size: 12px; }
+  /* Sound (cluster-call-page.js): two volumes, and what's heard and sent */
+  .pic-row.sound > span:first-child { flex: 1 1 108px; }
+  .pic-row.sound input[type="range"] { flex: 2 1 130px; min-width: 90px; }
+  .pic-row.sound select { flex: 2 1 176px; min-width: 0; max-width: 62%; text-overflow: ellipsis; }
   .ask {
     position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: grid; gap: 12px; justify-items: center; text-align: center;
     width: min(380px, calc(100vw - 32px)); background: rgba(18, 20, 26, 0.92); padding: 16px 18px; border-radius: 16px; border: 1px solid rgba(255, 255, 255, 0.14); z-index: 3;
@@ -129,7 +135,7 @@
   html.pip body { padding: 0; }
   /* (Appearance: the look, at the foot of the page) */
   .app-foot { margin: 22px 0 6px; padding-top: 12px; border-top: 1px solid var(--border-soft); font-size: 12px; color: var(--text-dim); }
-  html.pip #call .bar, html.pip #selfBox, html.pip #remoteName, html.pip #remoteState, html.pip #callNote, html.pip #picPanel, html.pip #viewZoom, html.pip #call .tab { display: none !important; }
+  html.pip #call .bar, html.pip #selfBox, html.pip #remoteName, html.pip #remoteState, html.pip #callNote, html.pip #picPanel, html.pip #soundPanel, html.pip #viewZoom, html.pip #call .tab { display: none !important; }
   /* In Cluster's Call tab (a frame of its page): Cluster's own title and Appearance setting, not these */
   html.embedded body { padding: 4px 2px 12px; background: transparent; }
   html.embedded header h1, html.embedded .app-foot { display: none; }
@@ -150,6 +156,7 @@
       <div class="choices">
         <label>Camera <select id="camera"></select></label>
         <label>Microphone <select id="mic"></select></label>
+        <label id="speakerLabel" hidden title="Where their voice plays, remembered on this device">Speaker or headset <select id="speaker"></select></label>
         <label title="Cluster Call opens when you log in, with its window hidden, and keeps going in the background when you close its window, so your other devices can always ring it. Quit it from its icon (beside the clock) to stop calls coming in."><input type="checkbox" id="ringClosed" /> Ring when closed</label>
         <label id="ringGuestsLabel" hidden title="Calls from guests (people you've invited with a link) ring on each of your devices with this on."><input type="checkbox" id="ringGuests" /> Ring for guests</label>
         <label id="webLabel" hidden title="This device's own HTTPS address on Tailscale, so hand-tracker.com's Cluster Call page, in a browser on any of your devices, can call and be called through it (Tailscale's HTTPS certificates must be on for your network)."><input type="checkbox" id="webOn" /> Use from hand-tracker.com</label>
@@ -237,11 +244,21 @@
     <div class="pic-row rate"><span>Bitrate</span><input type="range" id="mineRate" min="0.5" max="10" step="0.5" value="6" aria-label="Your picture's bitrate at most, in Mb/s" /><span class="rate-text" id="mineRateText">—</span><button id="mineRateAuto" aria-pressed="false" title="Your picture's bitrate as Sharp or Smooth has it">Automatic</button></div>
     <div class="sub">Pinch, scroll or double-tap on their picture to zoom what you see (only on your screen). Zooming a camera zooms the picture it sends, sharper than zooming what you see; zooming theirs asks them first. Sharp keeps a picture's detail when the connection is slow, with fewer pictures a second; Smooth keeps it moving, with less detail. Bitrate: the most a picture may use, in Mb/s (Automatic: 6 on Sharp, 4 on Smooth; lower saves data); below that the connection decides, and "now" is what's coming through.</div>
   </div>
+  <div id="soundPanel" class="pic-panel" hidden>
+    <div class="pic-row head"><span>Sound</span><button id="soundMin" class="min" title="Make this small: a tab brings it back" aria-label="Make Sound small">–</button></div>
+    <div class="pic-row sound"><span>What you hear</span><input type="range" id="hearVolume" min="0" max="100" step="5" value="100" aria-label="How loud they are for you, in percent" /><span class="level" id="hearVolumeText">100%</span></div>
+    <div class="pic-row sound"><span>Your microphone</span><input type="range" id="micVolume" min="0" max="200" step="5" value="100" aria-label="How loud you are for them, in percent" /><span class="level" id="micVolumeText">100%</span></div>
+    <div class="pic-row sound"><span id="callMicName">Microphone</span><select id="callMic" aria-labelledby="callMicName"></select></div>
+    <div class="pic-row sound" id="callSpeakerRow" hidden><span id="callSpeakerName">Speaker or headset</span><select id="callSpeaker" aria-labelledby="callSpeakerName"></select></div>
+    <div class="pic-row sound" id="pcSoundRow" hidden><span id="pcSoundName">Computer sound</span><select id="pcSound" aria-labelledby="pcSoundName"><option value="off">Not sent</option><option value="on">Sent with your voice</option></select></div>
+    <div class="sub" id="soundSub"></div>
+  </div>
   <div class="bar">
     <span id="callTime">0:00</span>
     <button id="mute" aria-pressed="false">Mute</button>
     <button id="cameraOff" aria-pressed="false">Camera off</button>
     <select id="callCamera" title="The camera this call sends"></select>
+    <button id="soundBtn" aria-expanded="false" title="How loud they are for you and you for them, which microphone and speaker, and this computer's sound">Sound</button>
     <button id="picBtn" aria-expanded="false" title="Zoom (their camera, yours, or just what you see) and how sharp each picture is">Zoom &amp; picture</button>
     <button id="fullBtn" hidden title="The call over the whole screen">Full screen</button>
     <button id="pipBtn" hidden title="The call in a small window over your other apps, going on while you use them">Picture in picture</button>
@@ -250,6 +267,7 @@
     <button id="barMin" class="min" title="Hide these buttons (the call goes on): the tab at the foot brings them back" aria-label="Hide the call's buttons">▾</button>
   </div>
   <button id="picTab" class="tab" hidden title="Zoom &amp; picture, made small: bring it back">Zoom &amp; picture ▴</button>
+  <button id="soundTab" class="tab" hidden title="Sound, made small: bring it back">Sound ▴</button>
   <button id="barTab" class="tab" hidden title="Show the call's buttons (Mute, Hang up…)" aria-label="Show the call's buttons"><span id="barTabTime">0:00</span> ▴</button>
 </section>
 

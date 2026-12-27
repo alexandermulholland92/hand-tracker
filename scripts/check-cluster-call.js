@@ -52,6 +52,13 @@ app.commandLine.appendSwitch("use-fake-ui-for-media-stream");
 const fakeCamera = require("./fake-camera.js").fakeCameraFile();
 if (fakeCamera) app.commandLine.appendSwitch("use-file-for-fake-video-capture", fakeCamera);
 process.argv.push("--app=clustercall");
+// (Computer sound: the app's answer to its page kept, to be asked here; the page itself is given a tone in its place, so
+// neither this computer's real sound nor its screen is ever taken in a check)
+let giveSound = null;
+app.whenReady().then(() => {
+  const ses = require("electron").session.defaultSession, set = ses.setDisplayMediaRequestHandler.bind(ses);
+  ses.setDisplayMediaRequestHandler = (handler, options) => set((giveSound = handler), options);
+});
 // (Sam's laptop: someone else's device, one of Alex's shared with Sam: owners say whose each other device is, from each side)
 const SAM = 47979;
 process.env.HT_CLUSTER_CALL_SIM = JSON.stringify([{ name: "Desk", port: PORTS[0], owners: { [SAM]: "Sam" } }, { name: "Pi", port: PORTS[1], owners: { [SAM]: "Sam" } },
@@ -526,6 +533,172 @@ app.whenReady().then(async () => {
     }, 15000);
     check("The camera switched off and back mid-call (no new setting up): its pictures come again", none.tracks === 0 && !!again, { none, before, again });
 
+    // Sound (the user, 2026-12-27: "please add volume slider and audio source selection dropdown settings for cluster
+    // call"): what Pi hears of Desk, as loudness (the test microphone's beeps, and a 1,000 Hz tone as the computer's sound).
+    const sd = (w) => w("window.__clusterCall.sound()");
+    const pick = (w, id, value) => w(`(() => { const s = document.getElementById("${id}"); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event("change")); return s.value; })()`);
+    const setLevel = (w, id, value) => w(`(() => { const s = document.getElementById("${id}"); s.value = ${value}; s.dispatchEvent(new Event("input")); s.dispatchEvent(new Event("change")); return s.value; })()`);
+    const heard = () => B(`(async () => {
+      const c = window.__ear || (window.__ear = new AudioContext({ sinkId: { type: "none" } })), a = c.createAnalyser(), s = c.createMediaStreamSource(document.getElementById("remote").srcObject);
+      a.fftSize = 32768; a.smoothingTimeConstant = 0; s.connect(a); await c.resume();
+      const wave = new Float32Array(a.fftSize), notes = new Float32Array(a.frequencyBinCount); let peak = 0;
+      for (let i = 0; i < 2; i++) { await new Promise((r) => setTimeout(r, 750)); a.getFloatTimeDomainData(wave); for (const x of wave) peak = Math.max(peak, Math.abs(x)); }
+      a.getFloatFrequencyData(notes); s.disconnect();
+      const at = Math.round(1000 / c.sampleRate * a.fftSize); return { peak: Math.round(peak * 1000) / 1000, tone: Math.round(Math.max(...notes.slice(at - 3, at + 4))) };
+    })()`);
+    await click(A, "soundBtn");
+    const listedSound = await until(async () => {
+      const x = await sd(A);
+      return x.open && x.mics.length >= 4 && x.speakers.length >= 2 ? x : null;
+    }, 5000);
+    const canShare = process.platform !== "linux";
+    await click(A, "picBtn");
+    const oneOpen = await A("({ sound: !document.getElementById('soundPanel').hidden, pic: !document.getElementById('picPanel').hidden })");
+    await click(A, "soundBtn");
+    await click(A, "soundMin");
+    const smallSound = (await st(A)).small;
+    await click(A, "soundTab");
+    check("Sound: two volumes at 100%, the microphones and the speakers there are, and computer sound (not on Linux); one panel at a time, and made small to a tab as Zoom & picture is",
+      !!listedSound && listedSound.hear === 1 && listedSound.micVolume === 1 && listedSound.sends === "microphone" && listedSound.rows.speaker && listedSound.rows.computer === canShare && !oneOpen.sound && oneOpen.pic &&
+        smallSound.sound && !smallSound.pic && (await sd(A)).open && !(await st(A)).small.sound, { listedSound: listedSound || (await sd(A)), oneOpen, smallSound });
+
+    await setLevel(A, "hearVolume", 30);
+    const quieter = await sd(A), text30 = await A('document.getElementById("hearVolumeText").textContent + localStorage.getItem("clusterCall.sound")');
+    await A("window.__clusterCall.webOnly(true); true");
+    const phoneWay = await until(async () => {
+      const x = await sd(A);
+      return x.hearing && Math.abs(x.hearing - 0.3) < 0.001 && x.quiet ? x : null;
+    }, 4000);
+    await setLevel(A, "hearVolume", 0);
+    const phoneOff = await sd(A);
+    await setLevel(A, "hearVolume", 100);
+    const phoneFull = await sd(A);
+    await A("window.__clusterCall.webOnly(false); true");
+    const full = await sd(A);
+    check("What you hear: 30% is how loud their picture's sound plays, and is remembered; where a page can't set that (an iPhone), through Web Audio with the picture's own sound off, never both",
+      quieter.volume === 0.3 && !quieter.quiet && /^30%/.test(text30) && /"hear":0.3/.test(text30) && !!phoneWay && phoneOff.hearing === null && phoneOff.quiet && phoneFull.hearing === null && !phoneFull.quiet && full.volume === 1 && !full.quiet,
+      { quieter, text30, phoneWay: phoneWay || (await sd(A)), phoneOff, phoneFull, full });
+
+    // Another microphone in the call, muted as before; none; back; and one that stops by itself.
+    const [first, other] = [await sd(A), listedSound ? listedSound.mics.filter(([id]) => id && id !== "default" && id !== "none")[1] : null];
+    await click(A, "mute");
+    if (other) await pick(A, "callMic", other[0]);
+    const swapped = await until(async () => {
+      const x = await sd(A);
+      return other && x.mic === `${other[1]}:live` && x.sends === "microphone" ? x : null;
+    }, 6000);
+    const nowMic = swapped || (await sd(A));
+    await sleep(500);
+    const mutedStill = await heard();
+    await click(A, "mute");
+    await sleep(500);
+    const swappedHeard = await heard(), keptMic = await A('localStorage.getItem("vc.mic")');
+    await pick(A, "callMic", "none");
+    const noMic = await until(async () => ((await sd(A)).sends === "nothing" ? sd(A) : null), 5000), noneKept = await A('localStorage.getItem("vc.mic")');
+    await pick(A, "callMic", "");
+    const micBack = await until(async () => ((await sd(A)).sends === "microphone" ? sd(A) : null), 6000);
+    await sleep(500);
+    const backHeard = await heard();
+    check("The microphone chosen in a call: another one's sent in its place (still muted, then heard), remembered; none for this call only; and back",
+      !!swapped && swapped.mic !== first.mic && mutedStill.peak < 0.01 && swappedHeard.peak > 0.02 && keptMic === other[0] && !!noMic && noneKept === other[0] && !!micBack && backHeard.peak > 0.02,
+      { first: first.mic, other, swapped: !!swapped, nowMic: [nowMic.mic, nowMic.sends, nowMic.micNow], mutedStill, swappedHeard, keptMic, noMic: !!noMic, noneKept, micBack: !!micBack, backHeard });
+    await A("(() => { const t = document.getElementById('self').srcObject.getAudioTracks()[0]; window.__gone = t; t.stop(); t.dispatchEvent(new Event('ended')); return true; })()");
+    const mended = await until(() => A("(() => { const t = document.getElementById('self').srcObject.getAudioTracks()[0]; return !!t && t !== window.__gone && t.readyState === 'live' && window.__clusterCall.sound().sends === 'microphone'; })()"), 8000);
+    check("...one that stops by itself (a headset unplugged): opened again, and sent", !!mended, await sd(A));
+
+    // (each chosen one asked for by name; one that isn't there any more: the device's own)
+    await A(`(() => {
+      const md = navigator.mediaDevices, real = md.getUserMedia.bind(md);
+      window.__wants = [];
+      md.getUserMedia = async (want) => {
+        window.__wants.push(JSON.parse(JSON.stringify(want)));
+        if (!window.__toneMic || want.video) return real(want);
+        const c = new AudioContext({ sinkId: { type: "none" } }), o = c.createOscillator(), g = c.createGain(), d = c.createMediaStreamDestination();
+        o.frequency.value = 1000; g.gain.value = 0.2; o.connect(g).connect(d); o.start(); await c.resume();
+        return d.stream;
+      };
+      document.getElementById("callMic").add(new Option("Gone", "gone"));
+      return true;
+    })()`);
+    await pick(A, "callMic", "gone");
+    const goneMic = await until(async () => {
+      const w = await A("window.__wants.map((x) => x.audio && x.audio.deviceId ? x.audio.deviceId.exact : null)");
+      return w.length >= 2 && (await sd(A)).micNow === "gone" ? { asked: w, got: (await sd(A)).mic } : null;
+    }, 8000);
+    const camId = await A(`[...document.getElementById("callCamera").options].map((o) => o.value).find((v) => v && v !== "none" && !/^rig:/.test(v)) || null`);
+    await A("window.__wants.length = 0; true");
+    if (camId) await pick(A, "callCamera", camId);
+    const camAsked = await until(() => A("window.__wants.length ? window.__wants[0].video.deviceId.exact : null"), 5000);
+    check("A chosen microphone or camera is asked for by name, or the default came whatever was chosen; one that's gone: the default one", !!goneMic && goneMic.asked[0] === "gone" && goneMic.asked[1] === null && /:live$/.test(goneMic.got) && !!camId && camAsked === camId,
+      { goneMic, camId, camAsked });
+
+    // (a steady tone as the microphone: how loud it comes through is then the volume's alone)
+    await A("window.__toneMic = true; true");
+    await pick(A, "callMic", "");
+    await until(async () => (await sd(A)).micNow === "", 5000);
+    const at = {};
+    for (const level of [100, 200, 50, 0, 100.5]) {
+      await setLevel(A, "micVolume", Math.floor(level));
+      await sleep(600);
+      at[level] = { tone: (await heard()).tone, sends: (await sd(A)).sends };
+    }
+    const more = (level) => at[level].tone - at[100].tone;
+    check("Your microphone's volume, as Pi hears it: 200% twice as loud, 50% half, 0% nothing; at 100% the microphone goes out as it comes, not through the mix",
+      at[100].tone > -50 && Math.abs(more(200) - 6) < 2 && Math.abs(more(50) + 6) < 2 && (at[0].tone === null || more(0) < -40) && at[200].sends === "mix" && at[50].sends === "mix" && at[100].sends === "microphone" && at[100.5].sends === "microphone" && Math.abs(more(100.5)) < 2, at);
+    await A("window.__toneMic = false; true");
+    await pick(A, "callMic", "");
+    await until(async () => /^Fake/.test((await sd(A)).mic || ""), 5000);
+
+    const speaker = listedSound ? listedSound.speakers.find(([id]) => id) : null;
+    if (speaker) await pick(A, "callSpeaker", speaker[0]);
+    const through = await until(async () => ((await sd(A)).sink === (speaker && speaker[0]) ? sd(A) : null), 5000);
+    const front = await A('({ shown: !document.getElementById("speakerLabel").hidden, value: document.getElementById("speaker").value, kept: JSON.parse(localStorage.getItem("clusterCall.sound")).speaker })');
+    if (speaker) await pick(A, "callSpeaker", "");
+    const throughDefault = await until(async () => ((await sd(A)).sink === "" ? sd(A) : null), 5000);
+    check("The speaker or headset their voice plays on: chosen in the call, the same on the front page, remembered; and back to the default", !!speaker && !!through && front.shown && front.value === speaker[0] && front.kept === speaker[0] && !!throughDefault,
+      { speaker, front, now: await sd(A), note: await A('document.getElementById("callNote").textContent') });
+
+    if (canShare) {
+      await A(`navigator.mediaDevices.getDisplayMedia = async (want) => {
+        window.__asked = want;
+        const c = new AudioContext({ sinkId: { type: "none" } }), o = c.createOscillator(), g = c.createGain(), d = c.createMediaStreamDestination(), v = document.createElement("canvas");
+        o.frequency.value = 1000; g.gain.value = 0.3; o.connect(g).connect(d); o.start(); await c.resume(); v.getContext("2d").fillRect(0, 0, 9, 9);
+        window.__given = new MediaStream([...v.captureStream(1).getVideoTracks(), ...d.stream.getAudioTracks()]);
+        return window.__given;
+      }; true`);
+      const before2 = await heard();
+      await pick(A, "pcSound", "on");
+      const sharing = await until(async () => {
+        const [a, b] = [await sd(A), await st(B)];
+        return a.sends === "mix" && a.parts.length === 2 && b.remote && b.remote.sound ? a : null;
+      }, 6000);
+      const saysSo = await B('document.getElementById("remoteState").textContent');
+      await click(A, "mute");
+      await sleep(600);
+      const both2 = await heard(), given = await A("({ picture: window.__given.getVideoTracks()[0].readyState, own: window.__asked.audio.restrictOwnAudio })");
+      await click(A, "mute");
+      await pick(A, "pcSound", "off");
+      const stopped = await until(async () => {
+        const [a, b] = [await sd(A), await st(B)];
+        return a.sends === "microphone" && !a.shared && !a.maxBitrate && b.remote && !b.remote.sound ? a : null;
+      }, 6000);
+      await sleep(500);
+      const after2 = await heard();
+      check("Computer sound: Pi hears it along with the voice, and is told; Mute leaves it on; not sent any more, it's gone, the microphone as it comes again (its picture let go of at once)",
+        !!sharing && sharing.maxBitrate === 128000 && /computer sound/.test(saysSo) && both2.tone > before2.tone + 30 && both2.tone > -45 && given.picture === "ended" && given.own === true && !!stopped && after2.tone < both2.tone - 30 &&
+          (await A("window.__given.getAudioTracks()[0].readyState")) === "ended", { before2, sharing: sharing || (await sd(A)), saysSo, both2, given, stopped: stopped || (await sd(A)), after2 });
+      // (the app's own answer: this computer's sound but its own, to the call page alone)
+      const ask = (frame, more = {}) => new Promise((done) => (giveSound ? giveSound({ frame, audioRequested: true, videoRequested: true, ...more }, done) : done("no handler")));
+      const [toCall, toOther, noSound, noFrame] = [await ask(desk.webContents.mainFrame), await ask({ url: desk.webContents.getURL().replace("cluster-call.html", "index.html") }), await ask(desk.webContents.mainFrame, { audioRequested: false }), await ask(null)];
+      const elsewhere = await ask({ url: "https://example.com/cluster-call.html" });
+      check("...the app gives its call page alone this computer's sound, without the app's own (or they'd hear themselves), and no screen",
+        toCall && toCall.audio && toCall.audio.id === "loopbackWithoutChrome" && toCall.video === desk.webContents.mainFrame && toOther === null && noSound === null && noFrame === null && elsewhere === null,
+        { toCall: toCall && toCall.audio, toOther, noSound, noFrame, elsewhere });
+      await pick(A, "pcSound", "on"); // (left on: gone when the call ends, below)
+      await until(async () => (await sd(A)).shared === "live", 5000);
+    }
+    await click(A, "soundBtn");
+
     // Full screen, and picture-in-picture over other apps (screen-modes.js; the user, 2026-11-27: "make a fullscreen mode
     // as well as picture in picture to use over other apps").
     const offered = (await st(A)).screen;
@@ -584,6 +757,10 @@ app.whenReady().then(async () => {
     });
     const freed = await B("({ preview: !!document.getElementById('preview').srcObject, self: !!document.getElementById('self').srcObject })");
     check("Pi hangs up: both back, Desk told; Pi (hidden) has no camera open any more", ended && /Pi hung up/.test(ended.a) && !freed.preview && !freed.self, { ended, freed });
+    if (canShare) {
+      const quietNow = await sd(A);
+      check("...and the computer's sound, sent as the call ended, isn't taken any more", quietNow.shared === null && !quietNow.parts.length && (await A("window.__given.getAudioTracks()[0].readyState")) === "ended" && (await A('document.getElementById("pcSound").value')) === "off", quietNow);
+    }
     const pipGone = await until(async () => (await pipEl()) === null && !(await st(A)).screen.pip, 5000);
     check("...and Desk's picture-in-picture window, open as the call ended, closes with it", !!pipGone, { el: await pipEl(), screen: (await st(A)).screen });
 

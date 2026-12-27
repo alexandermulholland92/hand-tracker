@@ -179,6 +179,7 @@
       "extendInfo": {
         "NSCameraUsageDescription": "Hand Tracker follows your hands with the camera.",
         "NSMicrophoneUsageDescription": "Hand Tracker records sound with videos when you ask it to.",
+        "NSAudioCaptureUsageDescription": "In a call, Computer sound sends what's playing on this Mac along with your voice when you turn it on.",
         "NSLocalNetworkUsageDescription": "Hand Tracker talks to your phone, other computers running Hand Tracker, and motion capture on your network.",
         "NSBluetoothAlwaysUsageDescription": "Hand Tracker lets a phone reach remote recording over Bluetooth when there's no network between them."
       }

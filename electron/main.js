@@ -318,6 +318,19 @@ function restrictPermissions() {
   });
 }
 
+// Computer sound in a call (Cluster Call's Sound: what's playing on this computer, sent along with your voice): given to
+// the call page alone, and without this app's own sound, or the other side would hear itself. (Not on Linux: Chromium can't
+// leave its own out there, and the page doesn't offer it.) A page has to ask for a picture with it: it gets its own window's,
+// and lets go of it at once. No microphone, camera or screen is given this way.
+function giveComputerSound() {
+  if (process.platform === "linux") return;
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    const url = (request.frame && request.frame.url) || "";
+    const ok = isAppUrl(url) && new URL(url).pathname.endsWith("/cluster-call.html") && request.audioRequested;
+    callback(ok ? { video: request.frame, audio: { id: "loopbackWithoutChrome", name: "Computer sound" } } : null);
+  });
+}
+
 function createWindow(page = "index.html", size = { width: 1320, height: 940 }, show = true) {
   const iconPath = path.join(APP_ROOT, "build", "icon.png");
   const win = new BrowserWindow({
@@ -3177,6 +3190,7 @@ app.whenReady().then(() => {
   if (!isPrimaryInstance) return;
   serveAppFiles();
   restrictPermissions();
+  giveComputerSound();
   bluetoothPicker();
   glasses.register({ ses: session.defaultSession, isAppUrl });
   registerIpc();

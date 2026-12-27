@@ -28,6 +28,8 @@
  *   (people with Tailscale of their own: calls straight over Tailscale, to the devices you share with them.)
  * Each outside call's addresses include Cloudflare's relay (its TURN credentials asked for that call), and a call to a
  * guest leaves this device's own network addresses out of what it sends.
+ * Sound (the user, 2026-12-27): a volume for what you hear and one for your microphone; the microphone, the speaker or
+ * headset, and this computer's own sound, chosen in a call.
  * window.__clusterCall: what the checks look at.
  */
 (function () {
@@ -353,6 +355,17 @@
   // The cameras and microphones here. A camera just let go of can be missing from the list for a moment: a look that
   // finds none is tried again, and until one is plugged in or out (changed) the cameras last listed are kept.
   let lastWebcams = [], lastMics = [];
+  function fill(sel, items, none, value) {
+    sel.innerHTML = "";
+    for (const [v, label] of none ? [...items, ["none", none]] : items) {
+      const o = document.createElement("option");
+      o.value = v;
+      o.textContent = label;
+      sel.appendChild(o);
+    }
+    sel.value = [...sel.options].some((o) => o.value === value) ? value : sel.options[0] ? sel.options[0].value : "none";
+  }
+  const micsIn = (all) => all.filter((d) => d.kind === "audioinput" && d.deviceId !== "communications").map((d, i) => [d.deviceId, d.label || `Microphone ${i + 1}`]);
   async function fillDevices(changed = false) {
     let all = [];
     for (let i = 0; i < 3; i++) {
@@ -363,7 +376,7 @@
       await sleep(400);
     }
     let webcams = all.filter((d) => d.kind === "videoinput").map((d, i) => [d.deviceId, (window.Glasses && Glasses.cameraName(d.label)) || d.label || `Camera ${i + 1}`]);
-    let mics = all.filter((d) => d.kind === "audioinput" && d.deviceId !== "communications").map((d, i) => [d.deviceId, d.label || `Microphone ${i + 1}`]);
+    let mics = micsIn(all);
     if (!changed && !webcams.length) webcams = lastWebcams;
     if (!changed && !mics.length) mics = lastMics;
     [lastWebcams, lastMics] = [webcams, mics];
@@ -375,18 +388,8 @@
     rigCount = rigCams.length;
     // (Default camera, first: this device's own camera when a call starts, else Hand Tracker's first: see openMedia)
     const cams = [["", "Default camera"], ...webcams, ...rigCams.map((c) => [`rig:${c.index}`, `${c.role || c.name} (Hand Tracker)`])];
-    const fill = (sel, items, none, value) => {
-      sel.innerHTML = "";
-      for (const [v, label] of [...items, ["none", none]]) {
-        const o = document.createElement("option");
-        o.value = v;
-        o.textContent = label;
-        sel.appendChild(o);
-      }
-      sel.value = [...sel.options].some((o) => o.value === value) ? value : sel.options[0] ? sel.options[0].value : "none";
-    };
     fill($("camera"), cams, "No camera", chosen.camera);
-    fill($("mic"), [["", "Default microphone"], ...mics], "No microphone", chosen.mic);
+    fillSound(mics, all);
     fill($("callCamera"), cams, "No camera", $("camera").value);
   }
   let rigCount = 0;
@@ -451,9 +454,10 @@
         return openMedia({ camera: "rig:0", mic });
       }
     }
+    // (the chosen ones by name, "exact": Chromium gave the default one for an "ideal" one, so the lists did nothing)
     const want = {
-      video: camera === "none" ? false : { deviceId: camera ? { ideal: camera } : undefined, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
-      audio: mic === "none" ? false : { deviceId: mic ? { ideal: mic } : undefined, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: camera === "none" ? false : { deviceId: camera ? { exact: camera } : undefined, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+      audio: mic === "none" ? false : { deviceId: mic ? { exact: mic } : undefined, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     };
     if (!want.video && !want.audio) return new MediaStream();
     try {
@@ -462,6 +466,9 @@
       // (a camera just let go of may need a moment: once more, then the call goes on with sound only; or, the
       // microphone not allowed here, with the picture only)
       await new Promise((r) => setTimeout(r, 600));
+      // (a chosen one that isn't plugged in any more: this device's own in its place)
+      const here = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+      for (const w of [want.video, want.audio]) if (w && w.deviceId && !here.some((d) => d.deviceId === w.deviceId.exact)) delete w.deviceId;
       try {
         return await navigator.mediaDevices.getUserMedia(want);
       } catch (e) {
@@ -790,6 +797,7 @@
       o.connect(gain);
       o.start();
     }
+    if (kind !== "ring" && speakerNow() && ctx.setSinkId) ctx.setSinkId(speakerNow()).catch(() => {});
     const level = kind === "ring" ? 0.18 : 0.06;
     const beat = () => {
       const t = ctx.currentTime;
@@ -860,6 +868,7 @@
     pc.ontrack = (e) => {
       const stream = e.streams && e.streams[0] ? e.streams[0] : new MediaStream([e.track]);
       if ($("remote").srcObject !== stream) $("remote").srcObject = stream;
+      hear();
     };
     pc.onconnectionstatechange = () => {
       if (call !== c) return;
@@ -891,17 +900,17 @@
   }
 
   function showRemoteState(c, s) {
-    c.remoteState = { muted: !!s.muted, camera: s.camera !== false, ...(typeof s.zoom === "number" && Number.isFinite(s.zoom) ? { zoom: s.zoom } : {}),
+    c.remoteState = { muted: !!s.muted, camera: s.camera !== false, ...(s.sound ? { sound: true } : {}), ...(typeof s.zoom === "number" && Number.isFinite(s.zoom) ? { zoom: s.zoom } : {}),
       ...(s.send === "sharp" || s.send === "smooth" ? { send: s.send } : {}),
       ...(typeof s.cap === "number" && Number.isFinite(s.cap) ? { cap: s.cap, rate: cleanRate(s.rate) } : {}) };
-    $("remoteState").textContent = [c.remoteState.muted ? "🔇 muted" : "", c.remoteState.camera ? "" : "camera off", c.remoteState.zoom > 1 ? `camera zoomed ${level(c.remoteState.zoom)}` : ""]
+    $("remoteState").textContent = [c.remoteState.muted ? "🔇 muted" : "", c.remoteState.sound ? "🔊 computer sound" : "", c.remoteState.camera ? "" : "camera off", c.remoteState.zoom > 1 ? `camera zoomed ${level(c.remoteState.zoom)}` : ""]
       .filter(Boolean).join(" · ");
     if (c === call) showPic();
   }
 
   function tellState() {
     if (!call) return;
-    const s = { type: "state", muted, camera: !cameraOff, zoom: mine.level, send: sendMode, rate: sendRate, cap: rateCap() };
+    const s = { type: "state", muted, camera: !cameraOff, zoom: mine.level, send: sendMode, rate: sendRate, cap: rateCap(), ...(shared ? { sound: true } : {}) };
     if (call.dc && call.dc.readyState === "open") call.dc.send(JSON.stringify(s));
   }
 
@@ -1152,8 +1161,10 @@
     $("remoteState").textContent = "";
     $("callTime").textContent = $("barTabTime").textContent = "0:00";
     $("callCamera").value = $("camera").value;
+    micNow = $("mic").value;
     syncButtons();
     setMode("in-call");
+    startSound(c);
     setBarSmall(false);
     setSelfSmall(false);
     sizeSelf();
@@ -1226,6 +1237,7 @@
     resetView();
     $("zoomAsk").hidden = true;
     togglePic(false);
+    endSound();
     stopMedia(local);
     local = null;
     if (rigUsed) {
@@ -1396,17 +1408,23 @@
   // Another camera for the call (or none): its picture sent in place of the last one's.
   async function switchCamera(id, recovering = false) {
     if (!call || !call.pc || !local) return;
-    const sender = videoSender(call.pc);
+    const c = call, sender = videoSender(call.pc), was = $("camera").value;
+    const open = async (camera) => (await openMedia({ camera, mic: "none" })).getVideoTracks()[0] || null;
     let track = null;
     if (id !== "none") {
+      // (a phone opens one camera at a time: the last one let go of first)
+      const oneAtATime = native || /Android|iPhone|iPad/.test(navigator.userAgent);
+      if (oneAtATime) for (const t of local.getVideoTracks()) t.stop();
       try {
-        const s = await openMedia({ camera: id, mic: "none" });
-        track = s.getVideoTracks()[0] || null;
+        track = await open(id);
       } catch (e) {
         if (recovering) throw e;
-        $("callNote").textContent = `That camera couldn't be opened: ${e.message}`;
-        return;
+        if (call === c) $("callNote").textContent = `That camera couldn't be opened: ${e.message}`;
+        if (!oneAtATime || call !== c) return void ($("callCamera").value = was);
+        track = was === "none" ? null : await open(was).catch(() => null);
+        $("callCamera").value = id = was;
       }
+      if (call !== c || !local) return void (track && track.stop()); // (the call over meanwhile)
       if (recovering && (!track || track.readyState !== "live")) throw new Error("not started");
     }
     if (track) track.enabled = !cameraOff;
@@ -1422,6 +1440,317 @@
     watchCamera();
     if (track && mine.level > 1) await setMyZoom(mine.level, mine.by);
     applySendMode();
+  }
+
+  // ---------- Sound: how loud, which microphone and speaker, and this computer's own ----------
+  // (the user, 2026-12-27: "please add volume slider and audio source selection dropdown settings for cluster call"; their
+  // answers: a volume for what you hear and one for your microphone; and to choose in a call the microphone, the speaker or
+  // headset, and "Computer sound": what's playing on this computer, sent along with your voice.)
+  // Your microphone goes out as it comes while its volume is 100% and nothing's added to it; else a mix made here (Web
+  // Audio) goes in its place. Mute is your microphone's: the computer's sound goes on until it's turned off, and is off at
+  // each call's start. The volumes, the speaker and the microphone are remembered on this device.
+  const SOUND_KEY = "clusterCall.sound";
+  const share = (x, most) => (typeof x === "number" && Number.isFinite(x) ? Math.min(most, Math.max(0, Math.round(x * 100) / 100)) : 1);
+  const sound = (() => {
+    let kept = {};
+    try {
+      kept = JSON.parse(localStorage.getItem(SOUND_KEY)) || {};
+    } catch {}
+    return { hear: share(kept.hear, 1), mic: share(kept.mic, 2), speaker: typeof kept.speaker === "string" ? kept.speaker : "" };
+  })();
+  const keepSound = () => {
+    try {
+      localStorage.setItem(SOUND_KEY, JSON.stringify(sound));
+    } catch {}
+  };
+  // (a page on an iPhone can't set a video's volume: their voice goes through Web Audio there, unless it's at 100%)
+  let canSetVolume = (() => {
+    const v = document.createElement("video");
+    v.volume = 0.5;
+    return v.volume === 0.5;
+  })();
+  const canPickSpeaker = typeof HTMLMediaElement.prototype.setSinkId === "function";
+  // (this computer's sound: the Windows and Mac apps give all of it but their own, so the other side doesn't hear itself
+  // (electron/main.js); on Linux that can't be told apart; a browser asks which tab or screen)
+  const canShareSound = !native && !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) && !(desktop && /Linux/.test(navigator.userAgent));
+  let speakers = []; // [[id, name]] (none on phones: an Android phone's microphone and speaker go together)
+  let micNow = ""; // (this call's microphone)
+  let shared = null; // (this computer's sound while it's sent: its track)
+  let mix = null, hearing = null;
+
+  function fillSound(mics, all) {
+    speakers = !canPickSpeaker ? [] : all.filter((d) => d.kind === "audiooutput" && d.deviceId && d.deviceId !== "default" && d.deviceId !== "communications").map((d, i) => [d.deviceId, d.label || `Speaker ${i + 1}`]);
+    const list = [["", "Default microphone"], ...mics];
+    fill($("mic"), list, "No microphone", chosen.mic);
+    fill($("callMic"), list, "No microphone", state.mode === "in-call" ? micNow : chosen.mic);
+    for (const id of ["speaker", "callSpeaker"]) fill($(id), [["", "Default speaker"], ...speakers], "", sound.speaker);
+    $("speakerLabel").hidden = $("callSpeakerRow").hidden = !speakers.length;
+    const together = !speakers.length && /Android/.test(navigator.userAgent);
+    $("callMicName").textContent = together ? "Microphone and speaker" : "Microphone";
+    $("pcSoundRow").hidden = !canShareSound;
+    $("soundSub").textContent = canShareSound ? "Mute is for your microphone only: computer sound goes on until you stop sending it." : "";
+    $("soundSub").hidden = !canShareSound;
+    useSpeaker();
+  }
+
+  // Their voice: how loud, and where. (A speaker that's been unplugged: the default one, until it's back.)
+  const speakerNow = () => (speakers.some(([id]) => id === sound.speaker) ? sound.speaker : "");
+  async function useSpeaker() {
+    const v = $("remote"), id = speakerNow();
+    if (!canPickSpeaker || (v.sinkId || "") === id) return;
+    try {
+      await v.setSinkId(id);
+      if (hearing && hearing.ctx.setSinkId) await hearing.ctx.setSinkId(id);
+    } catch (e) {
+      $("callNote").textContent = `That speaker couldn't be used: ${e.message}`;
+    }
+  }
+  function hear() {
+    const v = $("remote"), track = (v.srcObject && v.srcObject.getAudioTracks()[0]) || null;
+    const through = !canSetVolume && track && sound.hear > 0 && sound.hear < 1 ? track : null;
+    if (hearing && hearing.track !== through) {
+      hearing.ctx.close().catch(() => {});
+      hearing = null;
+    }
+    if (through && !hearing) {
+      const ctx = new AudioContext(), gain = ctx.createGain();
+      ctx.createMediaStreamSource(new MediaStream([through])).connect(gain).connect(ctx.destination);
+      if (speakerNow() && ctx.setSinkId) ctx.setSinkId(speakerNow()).catch(() => {});
+      ctx.onstatechange = () => hearing && hearing.ctx === ctx && hear();
+      ctx.resume().catch(() => {});
+      hearing = { ctx, gain, track: through };
+    }
+    if (hearing) hearing.gain.gain.value = sound.hear;
+    if (canSetVolume) v.volume = sound.hear;
+    v.muted = hearing ? hearing.ctx.state === "running" : !canSetVolume && sound.hear === 0; // (never both, never neither)
+  }
+
+  // Your side: the microphone, louder or quieter, and this computer's sound, as one track. (No speaker of its own: it
+  // goes on whatever's plugged in or out. Held just under the loudest there is, so louder doesn't crackle.)
+  function mixed(mic, computer) {
+    if (!mix) {
+      let ctx = null;
+      try {
+        ctx = new AudioContext({ sinkId: { type: "none" } });
+      } catch {
+        ctx = new AudioContext();
+      }
+      const out = ctx.createMediaStreamDestination(), limit = ctx.createDynamicsCompressor();
+      for (const [k, v] of Object.entries({ threshold: -1, knee: 0, ratio: 20, attack: 0.003, release: 0.1 })) limit[k].value = v;
+      limit.connect(out);
+      mix = { ctx, limit, track: out.stream.getAudioTracks()[0], parts: {} };
+    }
+    const { ctx, limit, parts } = mix;
+    for (const [name, track, level] of [["microphone", mic, sound.mic], ["computer", computer, 1]]) {
+      if (parts[name] && parts[name].track !== track) {
+        parts[name].from.disconnect();
+        parts[name].gain.disconnect();
+        parts[name] = null;
+      }
+      if (track && !parts[name]) {
+        const from = ctx.createMediaStreamSource(new MediaStream([track])), gain = ctx.createGain();
+        gain.gain.value = level;
+        from.connect(gain).connect(limit);
+        parts[name] = { track, from, gain };
+      }
+      if (parts[name]) parts[name].gain.gain.setTargetAtTime(level, ctx.currentTime, 0.02); // (no click)
+    }
+    ctx.resume().catch(() => {});
+    return mix.track;
+  }
+  function dropMix() {
+    if (mix) mix.ctx.close().catch(() => {});
+    mix = null;
+  }
+  const soundSender = (pc) => {
+    const t = pc.getTransceivers().find((x) => x.receiver.track && x.receiver.track.kind === "audio");
+    return t ? t.sender : null;
+  };
+  let soundTurn = Promise.resolve(); // (one change at a time)
+  const sendSound = (c = call) => (soundTurn = soundTurn.then(() => sendSoundNow(c)));
+  async function sendSoundNow(c) {
+    const sender = c && c === call && c.pc ? soundSender(c.pc) : null;
+    if (!sender || !local) return;
+    const mic = local.getAudioTracks()[0] || null;
+    const track = shared || (mic && sound.mic !== 1) ? mixed(mic, shared) : mic;
+    try {
+      if (sender.track !== track) await sender.replaceTrack(track);
+      if (mix && sender.track !== mix.track) dropMix();
+      // (music: more bits a second than a voice is given)
+      const p = sender.getParameters(), e = (p.encodings || [])[0];
+      if (e && (e.maxBitrate || 0) !== (shared ? 128000 : 0)) {
+        if (shared) e.maxBitrate = 128000;
+        else delete e.maxBitrate;
+        await sender.setParameters(p);
+      }
+    } catch {} // (the call over meanwhile)
+  }
+
+  function setHearing(level) {
+    sound.hear = share(level, 1);
+    keepSound();
+    hear();
+    showSound();
+  }
+  function setMicVolume(level) {
+    sound.mic = share(level, 2);
+    keepSound();
+    if (mix && mix.parts.microphone) mix.parts.microphone.gain.gain.setTargetAtTime(sound.mic, mix.ctx.currentTime, 0.02);
+    else sendSound();
+    showSound();
+  }
+  function setSpeaker(id) {
+    sound.speaker = id;
+    keepSound();
+    $("speaker").value = $("callSpeaker").value = id;
+    useSpeaker();
+  }
+
+  // Another microphone for the call (or none, for this call): its sound sent in place of the last one's.
+  let micTurn = 0;
+  async function switchMic(id) {
+    const c = call, turn = ++micTurn;
+    if (!c || !c.pc || !local) return;
+    const old = local.getAudioTracks();
+    const open = async (mic) => (await openMedia({ camera: "none", mic })).getAudioTracks()[0] || null;
+    let track = null;
+    if (id !== "none") {
+      try {
+        track = await open(id);
+      } catch {
+        // (some phones have one microphone open at a time: the last one let go of, and once more)
+        for (const t of old) t.stop();
+        track = await open(id).catch(() => null);
+        if (!track && call === c && turn === micTurn) {
+          $("callNote").textContent = "That microphone couldn't be opened.";
+          id = micNow;
+          if (id !== "none") track = await open(id).catch(() => null);
+        }
+      }
+      if (call !== c || turn !== micTurn || !local) return void (track && track.stop());
+    }
+    if (track) track.enabled = !muted;
+    for (const t of old) {
+      t.stop();
+      local.removeTrack(t);
+    }
+    if (track) local.addTrack(track);
+    micNow = id;
+    $("callMic").value = id;
+    if (id !== "none") {
+      $("mic").value = chosen.mic = id;
+      localStorage.setItem("vc.mic", id);
+    }
+    watchMic();
+    await sendSound(c);
+  }
+  // A microphone that stops by itself in a call (a headset unplugged): opened again, or the default one in its place.
+  function watchMic() {
+    for (const t of local ? local.getAudioTracks() : []) {
+      if (t.__watched) continue;
+      t.__watched = true;
+      t.addEventListener("ended", async () => {
+        for (let i = 0; i < 3; i++) {
+          await sleep(700);
+          if (!call || state.mode !== "in-call" || !local || !local.getAudioTracks().includes(t)) return;
+          const all = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+          const track = await openMedia({ camera: "none", mic: all.some((d) => d.deviceId === micNow) ? micNow : "" }).then((s) => s.getAudioTracks()[0], () => null);
+          if (!track) continue;
+          if (!call || !local || !local.getAudioTracks().includes(t)) return track.stop();
+          track.enabled = !muted;
+          local.removeTrack(t);
+          local.addTrack(track);
+          if (!all.some((d) => d.deviceId === micNow)) micNow = "";
+          $("callMic").value = micNow;
+          watchMic();
+          $("callNote").textContent = micNow ? "" : "Your microphone stopped: the default one is on instead.";
+          return sendSound();
+        }
+        $("callNote").textContent = "Your microphone stopped: choose another under Sound.";
+      });
+    }
+  }
+
+  // This computer's sound, sent along with your voice (or no more).
+  async function shareSound(on) {
+    const c = call;
+    if (!on || !c || state.mode !== "in-call") return stopSharing();
+    if (shared) return;
+    let track = null, why = "";
+    try {
+      const s = await navigator.mediaDevices.getDisplayMedia({ video: true, systemAudio: "include", selfBrowserSurface: "exclude",
+        audio: { restrictOwnAudio: true, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      const seen = s.getVideoTracks()[0], what = seen && seen.getSettings ? seen.getSettings().displaySurface : "";
+      track = s.getAudioTracks()[0] || null;
+      for (const t of s.getVideoTracks()) t.stop(); // (only the sound: a page has to ask for a picture with it)
+      if (!track) why = desktop ? "This computer's sound couldn't be sent." : "No sound came with that: choose a tab and turn on its sound (Chrome and Edge can; Firefox and Safari can't).";
+      else if (!desktop && what !== "browser" && !track.getSettings().restrictOwnAudio) why = "With that choice they'd hear themselves: choose the tab that's playing instead.";
+    } catch (e) {
+      if (desktop || e.name !== "NotAllowedError") why = `This computer's sound couldn't be sent: ${e.message}`; // (else: the browser's question closed)
+    }
+    if (why || !track || call !== c || state.mode !== "in-call") {
+      if (track) track.stop();
+      if (why && call === c) $("callNote").textContent = why;
+      return showSound();
+    }
+    shared = track;
+    track.addEventListener("ended", () => shared === track && stopSharing()); // (stopped from the browser's own bar)
+    $("callNote").textContent = "";
+    await sendSound(c);
+    tellState();
+    showSound();
+  }
+  function stopSharing() {
+    const was = shared;
+    shared = null;
+    if (was) was.stop();
+    showSound();
+    if (!was || !call) return;
+    tellState();
+    return sendSound();
+  }
+
+  function showSound() {
+    for (const [id, level] of [["hearVolume", sound.hear], ["micVolume", sound.mic]]) {
+      $(id).value = Math.round(level * 100);
+      $(id + "Text").textContent = `${Math.round(level * 100)}%`;
+    }
+    $("pcSound").value = shared ? "on" : "off";
+  }
+  function toggleSound(open = $("soundPanel").hidden, small = false) {
+    if (open || small) togglePic(false);
+    $("soundPanel").hidden = !open;
+    $("soundTab").hidden = !small;
+    $("soundBtn").setAttribute("aria-expanded", String(open));
+    $("soundBtn").classList.toggle("on", open || small);
+    if (open) showSound();
+    if (small) $("soundTab").focus();
+  }
+  function startSound(c) {
+    hear();
+    watchMic();
+    sendSound(c);
+    showSound();
+    // (a browser says its microphones' and speakers' names once it's allowed the microphone: now)
+    navigator.mediaDevices.enumerateDevices().then((all) => state.mode === "in-call" && fillSound((lastMics = micsIn(all)), all), () => {});
+  }
+  function endSound() {
+    toggleSound(false);
+    stopSharing();
+    dropMix();
+    if (hearing) hearing.ctx.close().catch(() => {});
+    hearing = null;
+  }
+  function wireSound() {
+    $("soundBtn").addEventListener("click", () => toggleSound());
+    $("soundMin").addEventListener("click", () => toggleSound(false, true));
+    $("soundTab").addEventListener("click", () => toggleSound(true));
+    $("hearVolume").addEventListener("input", () => setHearing($("hearVolume").value / 100));
+    $("micVolume").addEventListener("input", () => setMicVolume($("micVolume").value / 100));
+    $("micVolume").addEventListener("change", () => sendSound()); // (let go of at 100%: the microphone as it comes again)
+    $("callMic").addEventListener("change", () => switchMic($("callMic").value));
+    $("pcSound").addEventListener("change", () => shareSound($("pcSound").value === "on"));
+    for (const id of ["speaker", "callSpeaker"]) $(id).addEventListener("change", () => setSpeaker($(id).value));
   }
 
   // ---------- Zoom, and how sharp each picture is ----------
@@ -1701,6 +2030,7 @@
     press("mineRateAuto", !sendRate);
   }
   function togglePic(open = $("picPanel").hidden) {
+    if (open) toggleSound(false); // (one of the two at a time, in the same place)
     picSmall = false;
     $("picTab").hidden = true;
     $("picPanel").hidden = !open;
@@ -1890,6 +2220,10 @@
     $("cameraOff").addEventListener("click", () => setCameraOff(!cameraOff));
     $("callCamera").addEventListener("change", () => switchCamera($("callCamera").value));
     $("picBtn").addEventListener("click", () => togglePic());
+    wireSound();
+    // (Zoom & picture and Sound open above the button bar, however many rows of buttons it takes)
+    const bar = document.querySelector("#call .bar");
+    if (window.ResizeObserver) new ResizeObserver(() => bar.offsetHeight && $("call").style.setProperty("--bar", `${bar.offsetHeight}px`)).observe(bar);
     wireSelf();
     $("mineIn").addEventListener("click", () => setMyZoom(nextStep(mine.level, true)));
     $("mineOut").addEventListener("click", () => setMyZoom(nextStep(mine.level, false)));
@@ -2121,7 +2455,7 @@
       web: host && host.web ? { base: host.base, me: me && me.name } : null,
       connection: call && call.pc ? call.pc.connectionState : null,
       screen: screen ? { pip: screen.inPip(), full: screen.isFull(), pipButton: !$("pipBtn").hidden, fullButton: !$("fullBtn").hidden } : null,
-      small: { bar: !$("barTab").hidden, pic: picSmall, self: !$("selfTab").hidden, selfWidth: Math.round($("selfBox").getBoundingClientRect().width) },
+      small: { bar: !$("barTab").hidden, pic: picSmall, sound: !$("soundTab").hidden, self: !$("selfTab").hidden, selfWidth: Math.round($("selfBox").getBoundingClientRect().width) },
       outside: outside ? (() => {
         const st = outside.status() || {};
         return { mode: st.mode, home: st.home || null, state: st.state, why: st.why || st.error || "", ring: !!st.ring, people: (st.people || []).map((p) => ({ name: p.name, as: p.as, said: p.said })),
@@ -2181,6 +2515,19 @@
         selfCut: !!(mine.crop && $("self").srcObject && $("self").srcObject.getVideoTracks()[0] === mine.crop.out), own: own ? { min: own.min, max: own.max, now } : null };
     },
     cutOnly: (on) => (cutOnly = !!on),
+    // (sound: the volumes, what's heard on, and what's sent; webOnly: their voice through Web Audio, as on an iPhone)
+    sound: () => {
+      const v = $("remote"), sender = call && call.pc ? soundSender(call.pc) : null, mic = local ? local.getAudioTracks()[0] : null, t = sender && sender.track;
+      const e = sender ? (sender.getParameters().encodings || [])[0] || {} : {};
+      return { hear: sound.hear, micVolume: sound.mic, speaker: sound.speaker, open: !$("soundPanel").hidden, volume: v.volume, quiet: v.muted, sink: v.sinkId || "", hearing: hearing ? hearing.gain.gain.value : null, micNow, mic: mic ? `${mic.label}:${mic.readyState}` : null,
+        sends: !t ? "nothing" : t === mic ? "microphone" : mix && t === mix.track ? "mix" : "other", parts: mix ? Object.keys(mix.parts).filter((k) => mix.parts[k]) : [], shared: shared ? shared.readyState : null,
+        maxBitrate: e.maxBitrate || null, mics: [...$("callMic").options].map((o) => [o.value, o.textContent]), speakers: [...$("callSpeaker").options].map((o) => [o.value, o.textContent]),
+        rows: { speaker: !$("callSpeakerRow").hidden, computer: !$("pcSoundRow").hidden }, sub: $("soundSub").textContent };
+    },
+    webOnly: (on) => {
+      canSetVolume = !on;
+      hear();
+    },
     sending() {
       const sender = call && call.pc ? videoSender(call.pc) : null;
       if (!sender) return null;
