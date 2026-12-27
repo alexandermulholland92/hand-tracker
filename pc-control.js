@@ -134,13 +134,23 @@
   }
 
   const TAP_MS = 450; // a curl shorter than this is a click; an index curl held longer drags
-  const TOUCH_DRAG = 0.04; // moving this far (of the hand's box) with the index curled swipes
+  const TOUCH_DRAG = 0.04; // moving this far (of the hand's box) with the index curled swipes (a computer)
   const SWIPE_NOTCHES = 10; // a swipe's wheel notches for a hand movement across the whole box (about a screen)
-  // A flick, on a touchscreen: the open hand moved at least `min` of its box, at `speed` boxes a
-  // second or more (well above moving the pointer briskly), mostly up or down, within windowMs,
-  // swipes the page that way. The hand must slow below `rest` before the next one, and one the
-  // other way within oppositeMs is the hand coming back, not a flick.
-  const FLICK = { windowMs: 250, min: 0.2, speed: 2.5, rest: 0.5, oppositeMs: 800, strokeMs: 120 };
+  // On a touchscreen, sizes are in hand lengths (wrist to middle knuckle): the same close to the
+  // camera as further from it. The index curled drags once the hand has moved `far`, or `near`
+  // when it's been curled dragMs (curling it for a tap moves the hand a little too). A curl needs
+  // more in a hand `tilted` to the camera, and none starts in a `quick` hand or just before or
+  // after (calmMs): its fingers blur.
+  const TOUCH = { curled: 0.89, tilted: 0.74, straight: 0.945, quick: 4.5, calmMs: 120, near: 0.2, far: 0.45, dragMs: 250 };
+  // A flick there swipes the page: the open hand goes up or down, from a standstill or from turning
+  // back, by `min` or more (a flick of the wrist turns the hand as well, which counts too). Up,
+  // at `fast` hand lengths a second it swipes at once; otherwise when the hand slows again, if
+  // that's within wholeMs: to move the pointer it takes longer, and a hand going down may be on
+  // its way out of the picture. The same way again counts as soon as the hand has come back; one
+  // the other way within oppositeMs is the hand coming back, unless it's much quicker. A pointer's
+  // small moves are short too, but slower than `speed` on average and `top` at most. A hand
+  // coming into the picture has to stand still once first.
+  const FLICK = { min: 0.5, speed: 3.8, top: 3.2, fast: 10.5, wholeMs: 195, moving: 1.8, jump: 26, oppositeMs: 700, strokeMs: 120 };
   const mouse = {
     on: false,
     side: null, // the hand being followed
@@ -154,7 +164,8 @@
     freezeUntil: 0,
     dragging: false,
     swipe: null, // a swipe under way: { y, acc, trail }
-    flick: { trail: [], pointers: [], resting: true, last: null, shown: null }, // flicks (touchscreens)
+    flick: { prev: null, run: null, gap: 33, pointers: [], last: null }, // flicks (touchscreens)
+    touch: { length: 0, at: null, since: 0, rested: false, same: false, base: {} }, // the hand, on a touchscreen (touchHand)
     glide: 0, // the swipe's glide once let go (its timer)
     fingers: { index: null, middle: null }, // { base, curled, since, cancelled }
   };
@@ -192,6 +203,69 @@
     } else if (!on && st.curled) st.curled = false;
     return { st, started: !wasCurled && st.curled, ended: wasCurled && !st.curled };
   }
+  // The hand on a touchscreen: a phone's camera sees it close by, often tilted and half open.
+  // Its length and speed, where it is (knuckles and fingertips; the index's own tip left out, as
+  // that taps), each finger's reach of its usual one, and which fingers are folded in.
+  const TIPS = { index: 8, middle: 12, ring: 16, pinky: 20 };
+  function touchHand(hand, aspect, now) {
+    const t = mouse.touch;
+    t.still = hand.held === true && !!t.at; // (lost for a moment: that's where it was, not where it is)
+    if (t.still) return t;
+    const lm = hand.rawImageLandmarks || hand.imageLandmarks; // (smoothed, it trails a quick hand)
+    const d = (i, j) => Math.hypot((lm[i].x - lm[j].x) * aspect, lm[i].y - lm[j].y);
+    const mean = (ids, k) => ids.reduce((sum, i) => sum + lm[i][k], 0) / ids.length;
+    const palm = d(0, 9) || 1e-6;
+    const length = Math.max(palm, 1.3 * d(5, 17), 1e-3); // (tilted, its width still shows its size)
+    // MediaPipe's own estimate of the hand in space: how far its front is up (0: at the camera),
+    // and, the more it's tilted, its fingers' reach (in the picture they hardly show then).
+    const w = hand.worldLandmarks || null;
+    const space = w ? (i, j) => Math.hypot(w[i].x - w[j].x, w[i].y - w[j].y, w[i].z - w[j].z) : d;
+    const front = (k) => [5, 9, 13, 17, 12, 16, 20].reduce((sum, i) => sum + w[i][k], 0) / 7;
+    const facing = Math.min(1, Math.max(0, (palm / length - 0.6) / 0.25));
+    t.length = t.length ? t.length + (length - t.length) * (length > t.length ? 0.3 : 0.05) : length;
+    const knuckles = [mean([5, 9, 13, 17], "x") * aspect, mean([5, 9, 13, 17], "y")];
+    const tips = [mean([12, 16, 20], "x") * aspect, mean([12, 16, 20], "y")];
+    if (t.knuckles && now > t.seen) t.speed = Math.hypot(knuckles[0] - t.knuckles[0], knuckles[1] - t.knuckles[1]) / t.length / ((now - t.seen) / 1000);
+    Object.assign(t, { at: [lm[9].x, lm[9].y], aspect, knuckles, tips, seen: now, reach: {}, folded: {}, facing, lift: w ? Math.atan2(w[0].y - front("y"), w[0].z - front("z")) : 0 });
+    for (const [f, tip] of Object.entries(TIPS)) {
+      const shown = [d(0, tip) / palm, space(0, tip) / (space(0, 9) || 1e-6)], st = mouse.fingers[f];
+      const base = t.base[f] || shown;
+      t.base[f] = base.map((b, k) => Math.max(1, st && st.curled ? b : b + (shown[k] - b) * (shown[k] > b ? 0.1 : 0.03)));
+      const [flat, deep] = shown.map((r, k) => r / t.base[f][k]);
+      t.reach[f] = facing * flat + (1 - facing) * (w ? 1 - 1.3 * (1 - deep) : flat); // (in space a curl shortens it less)
+      t.folded[f] = space(0, tip) < space(0, tip - 2);
+    }
+    return t;
+  }
+
+  // A finger's curl there: shorter than its usual reach by more than the other fingers are. (A
+  // hand tilted to the camera, or half open, shortens them all: judged on its own, a finger
+  // stayed "curled" then, and with two the pointer stood still until the hand was taken away.)
+  // Folded in, it's curled whatever the others do. A quick hand's fingers blur: no curl starts then.
+  function touchFinger(f, t, now) {
+    const st = mouse.fingers[f] || (mouse.fingers[f] = { curled: false, since: 0, cancelled: false });
+    const others = Object.keys(TIPS).filter((o) => o !== f).map((o) => t.reach[o]).sort((a, b) => a - b)[1];
+    const reach = t.reach[f] / Math.min(1, Math.max(0.5, others));
+    const wasCurled = st.curled;
+    const quick = t.speed > TOUCH.quick;
+    if (quick) t.quickAt = now;
+    const calm = !quick && !(now - t.quickAt < TOUCH.calmMs);
+    if (st.curled && quick && !t.folded[f] && now - st.since <= TOUCH.calmMs) {
+      st.cancelled = true; // the start of a quick movement, not a curl
+      st.curled = false;
+    } else if (!st.curled && (t.folded[f] || (calm && reach < TOUCH.tilted + (TOUCH.curled - TOUCH.tilted) * t.facing ** 4))) {
+      st.curled = true;
+      st.since = now;
+      st.cancelled = false;
+      st.looks = 0;
+    } else if (st.curled && !t.folded[f] && reach > TOUCH.straight) {
+      st.curled = false;
+      if (st.looks < 2 && mouse.flick.gap < 80) st.cancelled = true; // (seen once: a misreading, no tap)
+    }
+    if (st.curled) st.looks++;
+    return { st, started: !wasCurled && st.curled, ended: wasCurled && !st.curled };
+  }
+
   // Which recorded shapes work the hand mouse (those still recorded): { left, right, hold }.
   let mouseGestures = {};
   function mouseMap() {
@@ -209,6 +283,20 @@
 
   function pickHand(hands, now) {
     const want = els.mouseHand.value;
+    // On a touchscreen the hand being followed is the one where it was a moment ago, also while
+    // it's taken for the other hand (the pointer stood still for as long as it was).
+    const t = mouse.touch;
+    t.same = false;
+    if (touch && mouse.side && t.at && now - mouse.lastSeen < 600) {
+      const off = (h) => Math.hypot((h.imageLandmarks[9].x - t.at[0]) * t.aspect, h.imageLandmarks[9].y - t.at[1]) / t.length;
+      const reach = Math.min(3, 1.2 + (12 * (now - mouse.lastSeen)) / 1000);
+      const known = (h) => want === "either" || h.handedness === want || now - t.since > 1000;
+      const near = hands.filter((h) => off(h) < reach && known(h)).sort((a, b) => !!a.held - !!b.held || off(a) - off(b))[0];
+      if (near) {
+        t.same = true;
+        return near;
+      }
+    }
     const candidates = hands.filter((h) => want === "either" || h.handedness === want);
     if (!candidates.length) return null;
     if (want === "either") {
@@ -225,7 +313,7 @@
       if (mouse.side && now - mouse.lastSeen > 600) {
         if (mouse.dragging) release();
         stopSwipe();
-        mouse.flick.trail = [];
+        mouse.flick.run = mouse.flick.prev = null;
         mouse.side = null;
         mouse.filter.reset();
         mouse.fingers = {};
@@ -233,15 +321,18 @@
       }
       return;
     }
-    if (mouse.side !== hand.handedness) {
+    if (mouse.side !== hand.handedness && !mouse.touch.same) {
       mouse.side = hand.handedness;
       mouse.filter.reset();
       mouse.fingers = {};
+      mouse.touch = { length: 0, at: null, since: now, rested: false, same: false, base: {} };
+      mouse.flick.run = mouse.flick.prev = null;
     }
     mouse.lastSeen = now;
     const g = geometry(hand, aspect);
-    const fingerIndex = fingerState("index", g.reach(8), now);
-    const fingerMiddle = fingerState("middle", g.reach(12), now);
+    const own = touch ? touchHand(hand, aspect, now) : null;
+    const fingerIndex = touch ? touchFinger("index", own, now) : fingerState("index", g.reach(8), now);
+    const fingerMiddle = touch ? touchFinger("middle", own, now) : fingerState("middle", g.reach(12), now);
     // The left button (click, tap), the right (right click, long press) and holding still: the
     // index and middle fingers, or recorded hand shapes instead.
     const map = mouseMap();
@@ -294,7 +385,8 @@
     // the pointer as the hand moves, and glides on when let go while moving. Held still a
     // moment first (a computer), it drags: the button down until the finger straightens. (On a
     // touchscreen a press held still is a long press, so there a curl is a tap however long.)
-    const moved = !!index.st.at && Math.hypot(x - index.st.at[0], cy - index.st.at[1]) / span > TOUCH_DRAG;
+    const far = !index.st.at ? 0 : touch ? Math.hypot((x - index.st.at[0]) * aspect, cy - index.st.at[1]) / own.length : Math.hypot(x - index.st.at[0], cy - index.st.at[1]) / span;
+    const moved = touch ? far > TOUCH.far || (far > TOUCH.near && now - index.st.since > TOUCH.dragMs) : far > TOUCH_DRAG;
     if (index.st.curled && !index.st.cancelled && !mouse.dragging && !mouse.swipe) {
       if (!touch && moved) {
         mouse.swipe = { y: cy, acc: 0, trail: [[now, cy]] };
@@ -307,7 +399,7 @@
       }
     }
     if (mouse.swipe) swipeMove(cy, span, now);
-    if (touch) flickCheck(x, cy, span, now, !index.st.curled && !middle.st.curled && !mouse.dragging);
+    if (touch) flickCheck(own, now, ![index, middle].some((b) => b.st.curled && now - b.st.since > TOUCH.calmMs) && !mouse.dragging);
     if (index.ended) {
       if (mouse.dragging) release();
       else if (mouse.swipe) swipeEnd(span, now);
@@ -335,9 +427,9 @@
         }
       }
     }
-    const flicked = mouse.flick.shown && now - mouse.flick.shown.at < 700 ? `flicked ${mouse.flick.shown.dir} with` : "";
+    const flicked = mouse.flick.last && now - mouse.flick.last.at < 700 ? `flicked ${mouse.flick.last.dir} with` : "";
     const state = clutch ? "holding still" : mouse.dragging ? "dragging" : mouse.swipe ? "scrolling with" : flicked || "following";
-    mouseStatus(`Hand mouse on: ${state} your ${hand.handedness.toLowerCase()} hand`);
+    mouseStatus(`Hand mouse on: ${state} your ${mouse.side.toLowerCase()} hand`);
   }
 
   function release() {
@@ -382,49 +474,67 @@
       if (Math.abs(v) < 0.004) stopGlide();
     }, 30);
   }
-  // A flick (touchscreens): the open hand moved quickly up or down. The page is swiped that
-  // way from where the pointer was as the flick began (the pointer itself moves with the hand
-  // as usual), further for a quicker flick, as a finger's quick swipe (the page flies on).
-  function flickCheck(x, cy, span, now, open) {
+  // Flicks (a touchscreen's): the hand's runs up and down, each from where it stood or turned.
+  function flickCheck(h, now, open) {
     const f = mouse.flick;
-    const at = [now, x / span, cy / span];
     if (!open || !desktop.pc.swipe) {
-      f.trail = [at];
+      f.run = f.prev = null;
       return;
     }
-    f.trail.push(at);
-    while (f.trail.length > 2 && now - f.trail[0][0] > FLICK.windowMs) f.trail.shift();
-    // Resting: hardly moving over about the last tenth of a second.
-    const recent = f.trail.find((p) => now - p[0] <= 120) || f.trail[0];
-    const rdt = (now - recent[0]) / 1000;
-    if (rdt >= 0.06 && Math.hypot(at[1] - recent[1], at[2] - recent[2]) / rdt < FLICK.rest) f.resting = true;
-    if (!f.resting) return;
-    // Far enough, quickly enough, from some moment of the last quarter second (the earliest that
-    // is: a flick's whole length, without the stillness before it).
-    let hit = null;
-    for (const p of f.trail) {
-      const dt = (now - p[0]) / 1000;
-      if (dt < 0.06) break;
-      const dx = at[1] - p[1], dy = at[2] - p[2];
-      // ...and seen on its way there, not in one jump (the tracking losing the hand and finding it
-      // somewhere else).
-      const between = f.trail.some((q) => q[0] > p[0] && q[0] < now && (q[2] - p[2]) / dy >= 0.15 && (q[2] - p[2]) / dy <= 0.85);
-      if (between && Math.abs(dy) >= FLICK.min && Math.abs(dy) / dt >= FLICK.speed && Math.abs(dy) >= 2 * Math.abs(dx)) {
-        hit = { t0: p[0], dy, speed: Math.abs(dy) / dt };
-        break;
+    if (h.still) return;
+    const s = { t: now, x: (h.knuckles[0] + h.tips[0]) / 2, y: (h.knuckles[1] + h.tips[1]) / 2, knuckles: h.knuckles[1], tips: h.tips[1], lift: h.lift };
+    const prev = f.prev;
+    f.prev = s;
+    if (!prev) return;
+    const ms = now - prev.t;
+    f.gap += (Math.min(ms, 200) - f.gap) * 0.1; // (the usual time between two looks)
+    const v = (s.v = (s.y - prev.y) / h.length / (ms / 1000));
+    if (!(ms > 0) || ms > Math.max(120, 2.2 * f.gap) || Math.abs(v) > FLICK.jump) {
+      f.run = null; // (seen again after a while, or somewhere else at once: not a movement)
+      return;
+    }
+    let run = f.run;
+    if (run && (Math.sign(v) !== run.dir || Math.abs(v) < Math.max(FLICK.moving, 0.2 * run.top))) {
+      if (!run.done) flickEnd(run, run.last, h, now);
+      run = f.run = null;
+    }
+    if (!run) {
+      if (Math.abs(v) >= FLICK.moving) run = f.run = { from: prev, dir: Math.sign(v), top: 0, last: s, done: !h.rested };
+      else {
+        h.rested = true;
+        return;
       }
     }
-    if (!hit) return;
-    const { t0, dy, speed } = hit;
+    if (Math.abs(v) < 0.4 * run.top && !run.done) flickEnd(run, s, h, now);
+    run.top = Math.max(run.top, Math.abs(v));
+    run.last = s;
+    if (!run.done && run.dir < 0 && Math.abs(v) >= FLICK.fast) flick(run, s, h, now);
+  }
+  // A run that slowed or turned: a flick if it was short.
+  function flickEnd(run, to, h, now) {
+    if (to.t - run.from.t <= FLICK.wholeMs + mouse.flick.gap) flick(run, to, h, now);
+    run.done = true;
+  }
+  function flick(run, to, h, now) {
+    const f = mouse.flick;
+    const dy = to.y - run.from.y, dx = to.x - run.from.x;
+    const knuckles = to.knuckles - run.from.knuckles, tips = to.tips - run.from.tips;
+    const turned = Math.atan2(Math.sin(to.lift - run.from.lift), Math.cos(to.lift - run.from.lift)) * -run.dir;
+    const went = Math.abs(dy) / h.length + Math.min(0.5, Math.max(0, turned));
+    const speed = went / (Math.max(f.gap, to.t - run.from.t - f.gap) / 1000);
+    const top = Math.max(run.top, Math.abs(to.v));
+    if (went < FLICK.min || Math.abs(dy) / h.length < 0.3 || speed < FLICK.speed || top < FLICK.top) return;
+    if (Math.abs(dx) > 0.75 * Math.abs(dy)) return; // (sideways)
+    if (knuckles / tips < 0.25) return; // only the fingers moved: a hand closing or opening
     const dir = dy < 0 ? "up" : "down";
-    if (f.last && f.last.dir !== dir && now - f.last.at < FLICK.oppositeMs) return; // the hand coming back
-    f.resting = false;
-    f.last = f.shown = { dir, at: now };
-    f.trail = [at];
-    const before = f.pointers.filter((p) => p[0] <= t0).pop() || f.pointers[0] || [now, ...(mouse.last || [0.5, 0.5])];
-    // A finger's stroke the flick's way (up: the finger moves up, the page with it), kept off
-    // the screen's top and bottom edges (where the phone's own swipes start).
-    const len = Math.min(0.5, 0.3 + 0.1 * (speed - FLICK.speed));
+    run.done = true;
+    if (f.last && f.last.dir !== dir && run.from.t - f.last.at < FLICK.oppositeMs && top < 1.3 * f.last.top) return; // the hand coming back
+    f.last = { dir, at: now, top };
+    for (const st of Object.values(mouse.fingers)) if (st) st.cancelled = true; // (no tap from it)
+    // From where the pointer was before it: most of the screen, further the quicker it was, and
+    // away from the screen's edges (Android's own swipes start there).
+    const before = f.pointers.filter((p) => p[0] <= run.from.t).pop() || f.pointers[0] || [now, ...(mouse.last || [0.5, 0.5])];
+    const len = Math.min(0.65, Math.max(0.45, 0.45 + 0.025 * (speed - 4)));
     let a = dir === "up" ? before[2] + len / 2 : before[2] - len / 2;
     let b = dir === "up" ? a - len : a + len;
     const shift = Math.max(0.15 - Math.min(a, b), 0) - Math.max(Math.max(a, b) - 0.85, 0);

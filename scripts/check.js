@@ -534,7 +534,7 @@ async function checkOwnGestures({ js }) {
     };
     const out = {};
     try {
-      for (let i = 0; i < 4; i++) none();
+      await gap(); // (the check before may have shown the other hand just now, in the same place)
       // A hand shape, recorded from the peace photo.
       $("myGestureName").value = "Spider";
       $("myGestureShape").click();

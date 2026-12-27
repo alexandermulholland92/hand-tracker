@@ -882,6 +882,40 @@ async function run() {
     out.flicks = swipes.map((c) => (c[2] > c[4] ? "up" : "down"));
     out.flickTaps = calls.slice(m).filter((c) => c[0] === "hand.button").length;
     out.flickInside = swipes.every((c) => [c[2], c[4]].every((y) => y >= 0.149 && y <= 0.851) && c[1] === c[3]);
+    out.flickLength = Math.min(...swipes.map((c) => Math.abs(c[2] - c[4])));
+    // Smaller flicks up straight one after the other, the hand coming back in between: each one
+    // swipes up, coming back never swipes down.
+    const swipesSince = (k) => calls.slice(k).filter((c) => c[0] === "hand.swipe").map((c) => (c[2] > c[4] ? "up" : "down"));
+    await frames(25, [hand(0.6, 0.6)]);
+    m = calls.length;
+    for (let k = 0; k < 3; k++) {
+      await frames(5, (i) => [hand(0.6, 0.6 - i * 0.04)]);
+      await frames(6, (i) => [hand(0.6, 0.44 + i * 0.032)]);
+    }
+    await frames(5, [hand(0.6, 0.6)]);
+    out.repeats = swipesSince(m);
+    out.repeatTaps = buttonsSince(m).length;
+    // The hand taken down and out of the picture isn't a flick, nor is it coming back in.
+    m = calls.length;
+    await frames(25, [hand(0.6, 0.6)]);
+    await frames(9, (i) => [hand(0.6, 0.6 + i * 0.06)]);
+    await frames(25, []);
+    await frames(9, (i) => [hand(0.6, 1.08 - i * 0.06)]);
+    await frames(25, [hand(0.6, 0.6)]);
+    out.leaving = swipesSince(m);
+    // Tilted to the camera its fingers all look shorter: no curls, so the pointer goes on
+    // following it; also while the camera takes it for the other hand for a moment.
+    const tilted = (cx, cy, k, side = "Right") => ({ handedness: side, imageLandmarks: T.map(([x, y], i) => {
+      const f = i < 5 ? i : i - ((i - 5) % 4);
+      return { x: cx + T[f][0] + (x - T[f][0]) * k, y: cy + T[f][1] + (y - T[f][1]) * k, z: 0 };
+    }) });
+    await frames(10, (i) => [tilted(0.6, 0.6, 1 - i * 0.055)]);
+    m = calls.length;
+    await frames(12, (i) => [tilted(0.6 - i * 0.01, 0.6, 0.5)]);
+    out.tiltedPointers = calls.slice(m).filter((c) => c[0] === "hand.pointer").length;
+    await frames(8, (i) => [tilted(0.48 + i * 0.01, 0.6, 0.5, "Left")]);
+    out.otherSidePointers = calls.slice(m).filter((c) => c[0] === "hand.pointer").length - out.tiltedPointers;
+    out.tiltedTaps = buttonsSince(m).length;
     return out;
   })()`).catch((err) => ({ error: String((err && err.message) || err) }));
   controlWin.destroy();
@@ -894,6 +928,10 @@ async function run() {
   check("Control window: a quick flick of the open hand up swipes up and one down swipes down (inside the screen, away from its edges, no taps); the hand coming back doesn't swipe back, and slow movements or the hand jumping don't swipe",
     (controlled.flicks || []).join() === "up,down" && controlled.slowFlicks === 0 && controlled.flickTaps === 0 && controlled.flickInside,
     JSON.stringify({ flicks: controlled.flicks, slow: controlled.slowFlicks, taps: controlled.flickTaps, inside: controlled.flickInside }));
+  check("Control window: small flicks one after the other each swipe, more than a third of the screen, and the hand coming back or leaving the picture doesn't; tilted, or taken for the other hand, it's still followed, with no taps",
+    (controlled.repeats || []).join() === "up,up,up" && controlled.repeatTaps === 0 && controlled.flickLength >= 0.4 && (controlled.leaving || ["?"]).length === 0 &&
+      controlled.tiltedPointers >= 10 && controlled.otherSidePointers >= 6 && controlled.tiltedTaps === 0,
+    JSON.stringify({ repeats: controlled.repeats, repeatTaps: controlled.repeatTaps, length: controlled.flickLength, leaving: controlled.leaving, tilted: controlled.tiltedPointers, otherSide: controlled.otherSidePointers, taps: controlled.tiltedTaps }));
 
   await js("document.querySelector('a[href=\"viewer.html\"]').click()");
   await sleep(1500);
