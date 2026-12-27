@@ -19,7 +19,6 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.util.DisplayMetrics;
-import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
@@ -30,8 +29,6 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.FrameLayout;
-import android.widget.TextView;
 
 import androidx.webkit.WebViewAssetLoader;
 
@@ -47,8 +44,9 @@ import java.nio.charset.StandardCharsets;
  * Controlling the phone itself with your hand, while any app is in front: a foreground
  * service (it keeps the camera while Hand Tracker is in the background, with a notification
  * saying so) that shows
- *  - a small window in a corner with the camera picture, where phone-control.js tracks your
- *    hand and runs the hand mouse and gesture actions (its × stops it), and
+ *  - a small window with the camera picture, where phone-control.js tracks your hand and runs
+ *    the hand mouse and gesture actions (PictureWindow.java: moved and sized as you like, its ×
+ *    stops it), and
  *  - the pointer, drawn over every app (touches pass straight through it).
  * What the hand mouse does (taps, swipes, keys, typing) is carried out by the accessibility
  * service, HandControlService.java. Started and stopped by PhoneControlPlugin.java.
@@ -66,7 +64,7 @@ public class PhoneControlService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private WindowManager wm;
     private PointerView pointer;
-    private FrameLayout tracker;
+    private PictureWindow tracker;
     private WebView web;
     private volatile float px = -1, py = -1; // the pointer, in screen pixels
     private float dragX, dragY;
@@ -135,10 +133,8 @@ public class PhoneControlService extends Service {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
-        wm.addView(pointer, lp);
 
-        // The tracking window: the camera picture and a × to stop.
-        tracker = new FrameLayout(this);
+        // The camera window: its picture is a page that tracks the hand.
         web = new WebView(this);
         WebSettings ws = web.getSettings();
         ws.setJavaScriptEnabled(true);
@@ -177,23 +173,9 @@ public class PhoneControlService extends Service {
         });
         web.addJavascriptInterface(new Bridge(), "HandControl");
         NeckbandCamera.addTo(this, web, ADDRESS);
-        tracker.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        TextView close = new TextView(this);
-        close.setText("×");
-        close.setTextColor(Color.WHITE);
-        close.setTextSize(18);
-        close.setGravity(Gravity.CENTER);
-        close.setBackgroundColor(Color.argb(160, 14, 15, 18));
-        close.setOnClickListener(v -> stopSelf());
-        tracker.addView(close, new FrameLayout.LayoutParams((int) (28 * dp), (int) (28 * dp), Gravity.TOP | Gravity.END));
-        WindowManager.LayoutParams tp = new WindowManager.LayoutParams(
-                (int) (128 * dp), (int) (96 * dp), overlayType(),
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT);
-        tp.gravity = Gravity.TOP | Gravity.START;
-        tp.x = (int) (8 * dp);
-        tp.y = (int) (48 * dp);
-        wm.addView(tracker, tp);
+        tracker = new PictureWindow(this, wm, overlayType(), web, this::stopSelf);
+        tracker.show();
+        wm.addView(pointer, lp); // (last: it's seen over the camera window too)
         web.loadUrl(ADDRESS + "/assets/public/phone-control.html?settings=" + Uri.encode(settings));
     }
 
@@ -227,6 +209,11 @@ public class PhoneControlService extends Service {
         DisplayMetrics m = new DisplayMetrics();
         wm.getDefaultDisplay().getRealMetrics(m);
         return m;
+    }
+
+    private float beside(DisplayMetrics m, float x, float y) {
+        PictureWindow t = tracker;
+        return t == null ? x : t.beside(m.widthPixels, x, y);
     }
 
     private static HandControlService touch() {
@@ -294,7 +281,8 @@ public class PhoneControlService extends Service {
             float w = m.widthPixels - 1, h = m.heightPixels - 1;
             float x1 = (float) (Math.max(0, Math.min(1, nx1)) * w), y1 = (float) (Math.max(0, Math.min(1, ny1)) * h);
             float x2 = (float) (Math.max(0, Math.min(1, nx2)) * w), y2 = (float) (Math.max(0, Math.min(1, ny2)) * h);
-            return s.stroke(x1, y1, x2, y2, Math.max(40, Math.min(1000, Math.round(ms)))) ? "" : "Android didn't take the swipe";
+            float aside = beside(m, x1, y1) - x1; // (for what's under the camera window, not for that)
+            return s.stroke(x1 + aside, y1, x2 + aside, y2, Math.max(40, Math.min(1000, Math.round(ms)))) ? "" : "Android didn't take the swipe";
         }
 
         @JavascriptInterface
@@ -306,7 +294,8 @@ public class PhoneControlService extends Service {
             DisplayMetrics m = screen();
             float d = (float) Math.max(-3, Math.min(3, notches)) * m.heightPixels / 5f;
             float y1 = Math.max(1, Math.min(m.heightPixels - 2, py - d / 2)), y2 = Math.max(1, Math.min(m.heightPixels - 2, py + d / 2));
-            return s.stroke(px, y1, px, y2, 250) ? "" : "Android didn't take the swipe";
+            float x = beside(m, px, y1);
+            return s.stroke(x, y1, x, y2, 250) ? "" : "Android didn't take the swipe";
         }
 
         @JavascriptInterface

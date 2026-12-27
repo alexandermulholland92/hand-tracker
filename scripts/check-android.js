@@ -104,10 +104,26 @@ async function pullFiles(js) {
 // The phone app's end of the Bluetooth link (BtRigProtocol.java, which BtRigLink.java carries
 // over Bluetooth) speaks the link bt-link-client.js speaks (the website's and the apps' end): run
 // on this computer's Java (Android Studio's, or JAVA_HOME's), a line each way instead of Bluetooth.
-async function checkRigProtocolJava() {
-  const isWin = process.platform === "win32";
-  const home = [process.env.JAVA_HOME, isWin && "C:\\Program Files\\Android\\Android Studio\\jbr", !isWin && "/Applications/Android Studio.app/Contents/jbr/Contents/Home", !isWin && path.join(os.homedir(), "android-studio/jbr")]
+const isWin = process.platform === "win32";
+const javaHome = () =>
+  [process.env.JAVA_HOME, isWin && "C:\\Program Files\\Android\\Android Studio\\jbr", !isWin && "/Applications/Android Studio.app/Contents/jbr/Contents/Home", !isWin && path.join(os.homedir(), "android-studio/jbr")]
     .find((d) => d && fs.existsSync(path.join(d, "bin", isWin ? "javac.exe" : "javac")));
+// The hand mouse's camera window over other apps (PictureWindow.java): where it is and how big, worked out by
+// WindowPlace.java, run on this computer's Java.
+function checkCameraWindow() {
+  const home = javaHome();
+  const name = "The hand mouse's camera window (WindowPlace.java): a finger moves it and its marked corner or a pinch sizes it, always all of it on the screen, also with the phone turned; it's there and that big the next time; a flick's swipe starts beside it, not on it";
+  if (!home) return check(name, true, "no Java here: skipped");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-window-java-")), bin = (t) => path.join(home, "bin", isWin ? `${t}.exe` : t);
+  const c = spawnSync(bin("javac"), ["-nowarn", "-encoding", "UTF-8", "-d", dir, path.join(ROOT, "android/app/src/main/java/com/handtracker/app/WindowPlace.java"),
+    path.join(__dirname, "jvm/com/handtracker/app/WindowPlaceHarness.java")], { encoding: "utf8" });
+  const r = c.status === 0 ? spawnSync(bin("java"), ["-Dstdout.encoding=UTF-8", "-cp", dir, "com.handtracker.app.WindowPlaceHarness"], { encoding: "utf8" }) : c;
+  const said = `${r.stdout || ""}${r.stderr || ""}`.trim();
+  check(name, r.status === 0 && /^done \d+$/.test(said), said.slice(0, 600));
+}
+
+async function checkRigProtocolJava() {
+  const home = javaHome();
   const name = "The phone app as a rig over Bluetooth (BtRigProtocol.java) and bt-link-client.js speak the same link: the password's key made alike, a session, each request and answer sealed, a long answer deflated in frames that fit, a long request in frames, a picture whole; the wrong password told so; two devices at once";
   if (!home) return check(name, true, "no Java here: skipped");
   const out = {};
@@ -294,6 +310,7 @@ async function checkPlayApp() {
 async function run() {
   checkRigRulesMatch();
   await checkRigProtocolJava();
+  checkCameraWindow();
   execSync("node scripts/build-web.js", { cwd: ROOT, stdio: "inherit" });
   // Hand Mouse's files (its own app), served as app://hand-mouse/.
   execSync(`node scripts/build-web.js --hand-mouse --out "${MOUSE_WWW}"`, { cwd: ROOT, stdio: "inherit" });
