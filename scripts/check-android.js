@@ -903,6 +903,24 @@ async function run() {
     await frames(9, (i) => [hand(0.6, 1.08 - i * 0.06)]);
     await frames(25, [hand(0.6, 0.6)]);
     out.leaving = swipesSince(m);
+    // The hand lifted for a flick down doesn't swipe up first; lifted and left there, it does (a slow
+    // flick up). A flick down that ends out of the picture: coming back doesn't swipe up.
+    await frames(25, [hand(0.6, 0.6)]);
+    m = calls.length;
+    await frames(6, (i) => [hand(0.6, 0.6 - i * 0.025)]);
+    await frames(6, (i) => [hand(0.6, 0.475 + i * 0.06)]);
+    await frames(30, [hand(0.6, 0.775)]);
+    out.lifted = swipesSince(m);
+    m = calls.length;
+    await frames(6, (i) => [hand(0.6, 0.775 - i * 0.025)]);
+    await frames(30, [hand(0.6, 0.65)]);
+    out.slowUp = swipesSince(m);
+    m = calls.length;
+    await frames(5, (i) => [hand(0.6, 0.65 + i * 0.06)]);
+    await frames(8, []);
+    await frames(5, (i) => [hand(0.6, 0.89 - i * 0.06)]);
+    await frames(25, [hand(0.6, 0.65)]);
+    out.outOfView = swipesSince(m);
     // Tilted to the camera its fingers all look shorter: no curls, so the pointer goes on
     // following it; also while the camera takes it for the other hand for a moment.
     const tilted = (cx, cy, k, side = "Right") => ({ handedness: side, imageLandmarks: T.map(([x, y], i) => {
@@ -994,6 +1012,9 @@ async function run() {
   check("Control window: a quick flick of the open hand up swipes up and one down swipes down (inside the screen, away from its edges, no taps); the hand coming back doesn't swipe back, and slow movements or the hand jumping don't swipe",
     (controlled.flicks || []).join() === "up,down" && controlled.slowFlicks === 0 && controlled.flickTaps === 0 && controlled.flickInside,
     JSON.stringify({ flicks: controlled.flicks, slow: controlled.slowFlicks, taps: controlled.flickTaps, inside: controlled.flickInside }));
+  check("Control window: lifting the hand for a flick down swipes down only, not up first; a slow flick up still swipes; a flick that ends out of the picture doesn't swipe up as the hand comes back",
+    (controlled.lifted || []).join() === "down" && (controlled.slowUp || []).join() === "up" && (controlled.outOfView || ["?"]).length === 0,
+    JSON.stringify({ lifted: controlled.lifted, slowUp: controlled.slowUp, outOfView: controlled.outOfView }));
   check("Control window: small flicks one after the other each swipe, more than a third of the screen, and the hand coming back or leaving the picture doesn't; tilted, or taken for the other hand, it's still followed, with no taps",
     (controlled.repeats || []).join() === "up,up,up" && controlled.repeatTaps === 0 && controlled.flickLength >= 0.4 && (controlled.leaving || ["?"]).length === 0 &&
       controlled.tiltedPointers >= 10 && controlled.otherSidePointers >= 6 && controlled.tiltedTaps === 0,

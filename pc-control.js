@@ -149,8 +149,13 @@
   // its way out of the picture. The same way again counts as soon as the hand has come back; one
   // the other way within oppositeMs is the hand coming back, unless it's much quicker. A pointer's
   // small moves are short too, but slower than `speed` on average and `top` at most. A hand
-  // coming into the picture has to stand still once first.
-  const FLICK = { min: 0.5, speed: 3.8, top: 3.2, fast: 10.5, wholeMs: 195, moving: 1.8, jump: 26, oppositeMs: 700, strokeMs: 120 };
+  // coming into the picture has to stand still once first, also one that left it for a moment in
+  // the middle of a flick.
+  // Many lift their hand before they flick it down, or drop it before a flick up: that swiped the
+  // wrong way first. So a flick slower than `sure` waits, upMs or downMs at most, for one the other
+  // way: `turned` times as quick, that's the one meant and this one only led up to it (`led`), or
+  // else it's the hand coming back.
+  const FLICK = { min: 0.5, speed: 3.8, top: 3.2, fast: 10.5, wholeMs: 195, moving: 1.8, jump: 26, oppositeMs: 700, strokeMs: 120, sure: 8, upMs: 300, downMs: 200, turned: 1.3 };
   const mouse = {
     on: false,
     side: null, // the hand being followed
@@ -164,7 +169,7 @@
     freezeUntil: 0,
     dragging: false,
     swipe: null, // a swipe under way: { y, acc, trail }
-    flick: { prev: null, run: null, gap: 33, pointers: [], last: null }, // flicks (touchscreens)
+    flick: { prev: null, run: null, before: null, wait: null, gap: 33, pointers: [], last: null }, // flicks (touchscreens)
     touch: { length: 0, at: null, since: 0, rested: false, same: false, base: {} }, // the hand, on a touchscreen (touchHand)
     glide: 0, // the swipe's glide once let go (its timer)
     fingers: { index: null, middle: null }, // { base, curled, since, cancelled }
@@ -308,6 +313,7 @@
   }
 
   function updateMouse(hands, gestureOf, mirrored, aspect, now) {
+    if (touch) flickWait(now);
     const hand = pickHand(hands, now);
     if (!hand) {
       if (mouse.side && now - mouse.lastSeen > 600) {
@@ -490,12 +496,14 @@
     f.gap += (Math.min(ms, 200) - f.gap) * 0.1; // (the usual time between two looks)
     const v = (s.v = (s.y - prev.y) / h.length / (ms / 1000));
     if (!(ms > 0) || ms > Math.max(120, 2.2 * f.gap) || Math.abs(v) > FLICK.jump) {
+      if (f.run) h.rested = false; // (lost in the middle of a movement, out of the picture say: it'll be coming back)
       f.run = null; // (seen again after a while, or somewhere else at once: not a movement)
       return;
     }
     let run = f.run;
     if (run && (Math.sign(v) !== run.dir || Math.abs(v) < Math.max(FLICK.moving, 0.2 * run.top))) {
       if (!run.done) flickEnd(run, run.last, h, now);
+      if (Math.abs(run.last.y - run.from.y) > 0.25 * h.length) f.before = { dir: run.dir, top: run.top, t: run.last.t };
       run = f.run = null;
     }
     if (!run) {
@@ -508,7 +516,29 @@
     if (Math.abs(v) < 0.4 * run.top && !run.done) flickEnd(run, s, h, now);
     run.top = Math.max(run.top, Math.abs(v));
     run.last = s;
-    if (!run.done && run.dir < 0 && Math.abs(v) >= FLICK.fast) flick(run, s, h, now);
+    // (quicker than the hand came the other way just before)
+    const b = f.before;
+    run.led = !!b && b.dir !== run.dir && run.from.t - b.t < FLICK.upMs && run.top >= FLICK.turned * b.top;
+    if (!run.done && (run.dir < 0 || run.led) && Math.abs(v) >= FLICK.fast) flick(run, s, h, now);
+  }
+  // At each look, also those without the hand. A flick that was led up to counts when the hand left
+  // the picture in the middle of it; one that waits is swiped when nothing quicker has come after it.
+  function flickWait(now) {
+    const f = mouse.flick, w = f.wait, run = f.run && !f.run.done ? f.run : null;
+    if (run && run.led && now - run.last.t > Math.max(120, 2.2 * f.gap)) {
+      flick(run, run.last, mouse.touch, now);
+      run.done = true;
+      f.wait = null;
+    } else if (w) {
+      const back = run && run.dir !== w.sign;
+      if (back ? (run.led || Math.abs(run.last.v) >= 0.8 * run.top) && now < w.until + FLICK.wholeMs : now < w.until) return;
+      f.wait = null;
+      if (now < w.until + 1000) flickGo(w); // (not after a pause)
+    }
+  }
+  function flickGo({ dir, at, top, stroke }) {
+    mouse.flick.last = { dir, at, top };
+    desktop.pc.swipe(...stroke, FLICK.strokeMs).catch((err) => note(errText(err)));
   }
   // A run that slowed or turned: a flick if it was short.
   function flickEnd(run, to, h, now) {
@@ -528,8 +558,8 @@
     if (knuckles / tips < 0.25) return; // only the fingers moved: a hand closing or opening
     const dir = dy < 0 ? "up" : "down";
     run.done = true;
-    if (f.last && f.last.dir !== dir && run.from.t - f.last.at < FLICK.oppositeMs && top < 1.3 * f.last.top) return; // the hand coming back
-    f.last = { dir, at: now, top };
+    const last = f.wait || f.last;
+    if (last && last.dir !== dir && run.from.t - last.at < FLICK.oppositeMs && top < FLICK.turned * last.top) return; // the hand coming back
     for (const st of Object.values(mouse.fingers)) if (st) st.cancelled = true; // (no tap from it)
     // From where the pointer was before it: most of the screen, further the quicker it was, and
     // away from the screen's edges (Android's own swipes start there).
@@ -541,7 +571,11 @@
     a += shift;
     b += shift;
     const sx = Math.min(0.9, Math.max(0.1, before[1]));
-    desktop.pc.swipe(sx, a, sx, b, FLICK.strokeMs).catch((err) => note(errText(err)));
+    const swipe = { dir, sign: run.dir, at: now, top, stroke: [sx, a, sx, b] };
+    if (f.wait && !run.led) flickGo(f.wait);
+    f.wait = null; // (or it only led up to this one)
+    if (run.led || top >= FLICK.sure) flickGo(swipe);
+    else f.wait = { ...swipe, until: now + (dir === "up" ? FLICK.upMs : FLICK.downMs) };
   }
   function stopGlide() {
     clearInterval(mouse.glide);
