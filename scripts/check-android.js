@@ -918,7 +918,73 @@ async function run() {
     out.tiltedTaps = buttonsSince(m).length;
     return out;
   })()`).catch((err) => ({ error: String((err && err.message) || err) }));
+  // Any light (any-light.js): its rules on made-up cameras, their clock too; then on the page with a stand-in for its camera.
+  const light = await cjs(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const out = { on: !!AnyLight.state() };
+    // lit: how much of the light it needs for 30 pictures a second (as bright as they are now) there is.
+    const scene = async ({ lit, seen = () => true, busy = false, behind = false }, looks) => {
+      let t = 0, given = 0, at = { ev: 0, iso: null }, picture = { times: 1, soft: false };
+      const sets = [], rate = () => (busy ? 15 : at.iso !== null ? 30 : Math.min(30, (30 * lit) / Math.pow(2, at.ev)));
+      const rules = AnyLight.create({
+        now: () => t, frames: () => Math.floor(given), treat: (p) => (picture = p),
+        controls: () => ({ ev: { min: -2, max: 2 }, iso: { min: 100, max: 3200 } }),
+        set: async (w) => { sets.push(w.iso === null ? w.ev : "by hand"); at = w; },
+        measure: () => {
+          const y = (behind ? 35 : 118) * Math.pow(2, at.ev / 2.2);
+          return { mid: y, low: y / 2, bright: behind, seen: seen(at), hand: seen(at) ? y : null };
+        },
+      });
+      for (let i = 0; i < looks; i++) { t += AnyLight.STEP_MS; given += (rate() * AnyLight.STEP_MS) / 1000; await rules.look(); }
+      return [sets.join(), Math.round(rate()), Math.round(picture.times * 10) / 10, picture.soft ? "smoothed" : "as it is"].join(" | ");
+    };
+    out.lit = await scene({ lit: 2 }, 100);
+    out.dim = await scene({ lit: 0.4 }, 100);
+    out.dark = await scene({ lit: 0.15 }, 100);
+    out.lost = await scene({ lit: 0.4, seen: (at) => at.ev === 0 }, 12);
+    out.busy = await scene({ lit: 2, busy: true }, 100);
+    out.behind = await scene({ lit: 20, behind: true }, 100);
+    // The page's: 12 pictures a second until it's asked for darker ones. Its zoom is asked for again with them, and what
+    // the hands are found in is brightened, its grain smoothed.
+    const video = Object.assign(document.createElement("canvas"), { width: 64, height: 48, readyState: 4, videoWidth: 1280, videoHeight: 960 });
+    const asked = [], told = [], c = video.getContext("2d");
+    let given = 0, last = performance.now();
+    const quick = () => asked.length > 0 && asked[asked.length - 1].exposureCompensation < 0;
+    const paint = () => { c.fillStyle = quick() ? "#1e1e1e" : "#5a5a5a"; c.fillRect(0, 0, 64, 48); };
+    video.getVideoPlaybackQuality = () => {
+      const now = performance.now();
+      given += ((now - last) * (quick() ? 30 : 12)) / 1000;
+      last = now;
+      return { totalVideoFrames: Math.floor(given) };
+    };
+    paint();
+    const track = {
+      getSettings: () => ({ frameRate: 30, zoom: 2 }),
+      getCapabilities: () => ({ exposureMode: ["continuous", "manual"], exposureCompensation: { min: -2, max: 2, step: 0.1 } }),
+      applyConstraints: async (w) => { asked.push(w.advanced[0]); paint(); },
+    };
+    AnyLight.start({ tracker: { ...HandTracker, getTrack: () => track, onHandLandmarks: (cb) => told.push(cb) }, video });
+    const up = setInterval(() => told.forEach((cb) => cb({ hands: [hand(0.5, 0.6)] })), 100);
+    const ready = () => quick() && /brightness/.test(HandTracker.getPictureFilter()) && AnyLight.state().fps >= 24;
+    for (let i = 0; i < 100 && !ready(); i++) await sleep(100);
+    await sleep(1000); // (nothing more is asked for after that)
+    clearInterval(up);
+    out.page = { asked, filter: HandTracker.getPictureFilter(), fps: Math.round(AnyLight.state().fps) };
+    AnyLight.stop();
+    HandTracker.setPictureFilter("");
+    out.stopped = AnyLight.state() === null;
+    return out;
+    function hand(x, y) { return { imageLandmarks: Array.from({ length: 21 }, (_, i) => ({ x: x + (i % 5) * 0.02, y: y - (i % 4) * 0.03 })) }; }
+  })()`).catch((err) => ({ error: String((err && err.message) || err) }));
   controlWin.destroy();
+  check("The hand mouse in any light: in a lit room the camera's left alone; in dim light it's asked for darker, quicker pictures, or set by hand; what loses the hand or doesn't help is taken back; with a window behind, brighter ones; grain's smoothed only where there's little light",
+    light.on && light.lit === " | 30 | 1 | as it is" && light.dim === "-2 | 30 | 1 | smoothed" && /^-2,by hand[^|]* \| 30 \| 1 \| smoothed$/.test(light.dark) &&
+      light.lost === "-2,0 | 12 | 1 | smoothed" && /^-2,by hand,0 \| 15 \| 1 \| as it is$/.test(light.busy) && /^1,2 \| 30 \| 1\.\d \| smoothed$/.test(light.behind),
+    JSON.stringify(light));
+  check("The hand mouse in any light, on the control window's page: a slow camera's asked for darker pictures (its zoom kept), and what the hands are found in is brightened, its grain smoothed",
+    !!light.page && light.page.asked.length === 1 && JSON.stringify(light.page.asked[0]) === JSON.stringify({ exposureMode: "continuous", exposureCompensation: -2, zoom: 2 }) &&
+      /^blur\(4\.0px\) brightness\((2\.[5-9]|3)/.test(light.page.filter) && light.page.fps >= 24 && light.stopped,
+    JSON.stringify(light.page || light));
   check("The control window tracks with the camera and turns the hand mouse and gesture actions into taps and keys on the phone (a curl taps; Thumbs Up turns the volume up)",
     controlled.camera > 0 && controlled.mouse && controlled.pointers > 10 && (controlled.taps || []).includes("left click") && (controlled.keys || []).some((k) => /^volumeup/.test(k)),
     JSON.stringify(controlled));
@@ -1932,6 +1998,7 @@ async function checkOwnApps() {
       const video = document.getElementById("video");
       r.camera = !!(await until(() => video.srcObject && video.srcObject.getVideoTracks().some((t) => t.readyState === "live")));
       r.shown = !document.getElementById("stageWrap").hidden && !document.getElementById("gestureNow").hidden && document.getElementById("cameraRow").hidden;
+      r.anyLight = !!AnyLight.state();
       history.back();
       r.released = !!(await until(() => !HandMouse.mode() && !(video.srcObject && video.srcObject.getVideoTracks().some((t) => t.readyState === "live"))));
       r.chooser = !document.getElementById("chooser").hidden;
@@ -1975,7 +2042,7 @@ async function checkOwnApps() {
   w = await open(`app://hand-mouse/index.html?fakeplatform=ios&selftest=1`);
   try {
     const st = await w.selfTest();
-    out.mouseIos = { ...(await w.js(`({ platform: HandMouse.platform(), choices: ${shownChoices} })`)), selfTest: st && { ok: st.ok, rig: st.rig, full: st.full, small: st.small, moved: st.moved, error: st.error } };
+    out.mouseIos = { ...(await w.js(`({ platform: HandMouse.platform(), choices: ${shownChoices}, anyLight: !!AnyLight.state() })`)), selfTest: st && { ok: st.ok, rig: st.rig, full: st.full, small: st.small, moved: st.moved, error: st.error } };
   } catch (err) {
     out.mouseIos = { error: String((err && err.message) || err) };
   } finally {
@@ -2174,14 +2241,14 @@ async function checkOwnApps() {
   const ca = out.converterAndroid || {}, ci = out.converterIos || {};
   const da = out.modelsAndroid || {}, di = out.modelsIos || {};
   check("Hand Mouse (Android): its four choices only (this phone, a PC, Bluetooth mouse, My gestures); My gestures starts the camera, Back lets it go",
-    !ma.error && ma.platform === "android" && ma.choices === "phone,pc,bluetooth,gestures" && ma.noApp && ma.camera && ma.shown && ma.released && ma.chooser, JSON.stringify(ma));
+    !ma.error && ma.platform === "android" && ma.choices === "phone,pc,bluetooth,gestures" && ma.noApp && ma.camera && ma.shown && ma.anyLight && ma.released && ma.chooser, JSON.stringify(ma));
   check("Hand Mouse (Android): This phone's page has no gesture actions (A PC's has), and those set up there still run while it controls the phone; its hand mouse settings stay",
     !ma.error && ma.pcActions && ma.phone && ma.phone.part && !ma.phone.actions && ma.phone.hand && ma.phone.actionsRun, JSON.stringify(ma.phone || ma));
   check("Hand Mouse (Android): Accessibility opens only after its notice (what hand control does, nothing leaves the phone) is agreed to; Not now closes it",
     !ma.error && ma.notice && ma.notice.shown && ma.notice.openedFirst === 0 && ma.notice.closed && ma.notice.openedAfterAgree === 1 && /reads the text box/.test(ma.notice.text) && /Nothing it does or reads leaves this phone/.test(ma.notice.text),
     JSON.stringify(ma.notice || ma));
   check("Hand Mouse (iPhone): the hand browser and My gestures, and its self-test (the hand browser full screen, the small window moving off) passes, with no remote recording in it",
-    !mi.error && mi.platform === "ios" && mi.choices === "browser,gestures" && mi.selfTest && mi.selfTest.ok === true && mi.selfTest.rig && !!mi.selfTest.rig.skipped, JSON.stringify(mi));
+    !mi.error && mi.platform === "ios" && mi.choices === "browser,gestures" && mi.anyLight === false && mi.selfTest && mi.selfTest.ok === true && mi.selfTest.rig && !!mi.selfTest.rig.skipped, JSON.stringify(mi));
   const rp = ra.rigPage || {};
   check("Remote Recording (Android): Control a rig opens the computers' list with the way back to it; Be a rig opens Hand Tracker's page as a rig: only the cameras, Record and Several cameras, remote recording on, no camera until it's asked, and the way back, where remote recording stops",
     !ra.error && ra.choices === "control,rig" && ra.noApp && ra.control && ra.back && ra.back.shown && ra.back.text === "← Remote Recording" && ra.back.href === "remote-recording.html" && ra.backed && ra.rig && ra.home && ra.stopped &&

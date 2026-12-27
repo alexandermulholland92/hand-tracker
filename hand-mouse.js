@@ -378,6 +378,8 @@
       height: 480,
     });
     ready.catch(() => {}); // (said when a camera's wanted)
+    // (An Android phone's camera, in dim light or with a window behind you. "This phone" has its own window for it.)
+    if (platform === "android") global.AnyLight.start({ tracker: global.HandTracker, video: $("video") });
     let shownAt = 0;
     global.HandTracker.onHandLandmarks(({ hands }) => {
       gestures.update(hands);

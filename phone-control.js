@@ -92,6 +92,7 @@
       return;
     }
     show("");
+    global.AnyLight.start({ tracker: global.HandTracker, video: document.getElementById("video") }); // (dim light, a window behind…)
     global.HandTracker.onHandLandmarks(({ hands }) => {
       gestures.update(hands);
       const cam = global.HandTracker.getCamera();
