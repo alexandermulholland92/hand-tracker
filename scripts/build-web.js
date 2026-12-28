@@ -61,7 +61,7 @@ const APP_FILES = [
   "cluster.html", "cluster.js", // (Cluster's own app, on phones too)
   // (camera-tile.html loads them; a Kinect only runs in the computer apps)
   "kinect-view.js", "kinect-source.js", "body-tracker.js",
-  "camera-settings.js", "annotate-core.js", "annotate-ui.js", "take-names.js", "download-menu.js",
+  "camera-settings.js", "annotate-core.js", "annotate-ui.js", "recipe-core.js", "recipe-finder.js", "recipe-worker.js", "recipe-ui.js", "take-names.js", "download-menu.js",
   // (3D Models: photogrammetry's and scanning apps' models, looked around and shown with the live hands; 2026-12-01)
   "models.html", "models.js", "model-library.js", "model-import.js", "soft-3d.js", "model-view.js", "model-splat.js", "model-place.js", "model-export.js", "take-3d.js",
   "model-capture.js", "model-build.js", "model-depth.js", "model-scan.js", "model-mat.js", "model-mvs.js", "model-remote.js", "model-cluster.js", "model-ar.js",

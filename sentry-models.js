@@ -64,6 +64,16 @@
     const parts = Array.from({ length: Math.ceil(size / 8388608) }, (_, i) => `${name}.part${i + 1}`);
     MODELS[key] = { name, url: RELEASES + "sign-translator-1/" + name, size, sha256, site: "sign-models/" + name, parts, partBytes: 8388608 };
   }
+  // The Recipe page's (recipe-finder.js), from the recipe-models-1 release: OpenCLIP's ViT-B/32 taught on LAION-2B (MIT) made
+  // smaller for this app (its eyes in 8 bits, its words in 4), and its word pieces.
+  for (const [key, [name, size, sha256]] of Object.entries({
+    recipeEyes: ["recipe1-eyes.onnx", 95668572, "181fcf35072073696b7d708e4517692a5d978f622c0d2dc222b23325f9b8e79f"],
+    recipeWords: ["recipe1-words.onnx", 49985919, "3d3baada5cddea82e1c82e60af4b96250a254a65acd2bda28f3d8c070a15b90f"],
+  })) {
+    const parts = Array.from({ length: Math.ceil(size / 8388608) }, (_, i) => `${name}.part${i + 1}`);
+    MODELS[key] = { name, url: RELEASES + "recipe-models-1/" + name, size, sha256, site: "recipe-models/" + name, parts, partBytes: 8388608 };
+  }
+  MODELS.recipePieces = { name: "recipe1-pieces.txt", url: RELEASES + "recipe-models-1/recipe1-pieces.txt", size: 524605, sha256: "d308b7377a8ceaa9707a21614fe8c831b9196e197b7aeb69833359362907af02", site: "recipe-models/recipe1-pieces.txt" };
   const OLD = ["yolov8n_coco.onnx", "animals7.onnx", "nightlook5.onnx", "animals8.onnx", "nightlook6.onnx", "animals10.onnx", "nightlook8.onnx", "plants1.onnx", "plants1-names.json", "plants2.onnx", "plants2-names.json", "plants3.onnx", "plants3-names.json"]; // (sentry-models-1's second look, run 7's: sentry-models-2, run 8's: sentry-models-3, run 10's two: sentry-models-4, plant run 1's: plant-models-1, plant run 2's: plant-models-2, plant run 3's: plant-models-3)
   const DB = "hand-tracker-models"; // (a phone's IndexedDB: each model, by its name)
 

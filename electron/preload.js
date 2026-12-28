@@ -44,6 +44,9 @@ contextBridge.exposeInMainWorld("desktop", {
 
   showInFolder: (filePath) => ipcRenderer.invoke("shell:show-item", filePath),
 
+  // One short clip of a video on disk, for a recipe page (recipe-ui.js): job = { path, start, length, sound } -> its bytes (MP4).
+  recipeClip: (job) => ipcRenderer.invoke("recipe:clip", job),
+
   // XR glasses (electron/glasses.js, for glasses-view.js): the screens here, [{ id, label, w, h, internal, current }]; this
   // window moved to one of them, true once it's there; and back to where it was.
   glasses: {

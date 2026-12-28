@@ -770,6 +770,7 @@ The first runs the Cluster app against Cluster's real service with a Pi simulate
 | `multi-camera.js`, `camera-tile.html`, `camera-tile.js` | Several cameras at once, each tracked in its own tile |
 | `camera-settings.js` | Each camera's own settings on this computer's pages: under each tile's ⚙ and in the main page's Cameras section |
 | `annotate-core.js`, `annotate-ui.js`, `electron/annotate.js` | Annotate: picture quality, Claude's steps, hands in sight, useful footage, the review (Recording Converter) |
+| `recipe-core.js`, `recipe-finder.js`, `recipe-worker.js`, `recipe-ui.js` | Recipe page: reading a recipe, its steps' places in a video, the page itself; the free model that finds them on the device; its card (Recording Converter) |
 | `timing-check.js` | The timing check: how far apart the cameras' timings are, from a flashing beacon |
 | `camera-video.js` | One camera's video (with sound), for remote recording's takes |
 | `electron/storage.js` | The room left where remote recording saves its takes, and whether the computer has a battery |

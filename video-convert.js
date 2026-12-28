@@ -17,6 +17,7 @@
  *       onResult({ format, ok, ext, suffix, data: Uint8Array | Blob } | { format, ok: false, error })
  *         called as each format finishes, so callers can save it straight away;
  *         results then leave out the data.
+ *   await VideoConvert.clip(file, { start, length, sound })  -> Uint8Array: one short clip, an MP4 (a recipe page's)
  *   VideoConvert.cancel()           stops the conversion in progress
  *
  * file: a File, or a Blob plus options.name (used for its extension).
@@ -287,10 +288,29 @@
     return { results, canceled };
   }
 
+  // One short clip of a video, for a recipe page (recipe-core.js says how it's made): { start, length, sound } -> its
+  // bytes, an MP4.
+  async function clip(file, { start, length, sound = true, name, onLoading = () => {} }) {
+    if (!engine) onLoading();
+    const ff = await getEngine(), input = await attach(ff, file, name), out = `/clip-${jobCount}.mp4`;
+    try {
+      const { code, text } = await run(ff, global.RecipeCore.clipArgs({ start, length, sound }, input.path, out));
+      if (code !== 0) throw failure(text);
+      const data = await ff.readFile(out);
+      await ff.deleteFile(out);
+      return data;
+    } catch (err) {
+      if (isCrash(err)) discardEngine();
+      throw isCrash(err) ? new Error("The video converter crashed on this clip.") : err;
+    } finally {
+      await input.detach();
+    }
+  }
+
   function cancel() {
     canceled = true;
     discardEngine(); // stops the ffmpeg run in progress
   }
 
-  global.VideoConvert = { supported, formats, ready, probe, toPlayable, convert, cancel };
+  global.VideoConvert = { supported, formats, ready, probe, toPlayable, convert, clip, cancel };
 })(window);

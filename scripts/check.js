@@ -160,6 +160,8 @@ const STEPS = [
   ["camera-settings-tables", [], () => checkCameraSettingsTables()],
   ["annotate-core", [], () => checkAnnotateCore()],
   ["annotate", [], () => checkAnnotate()],
+  ["recipe-core", [], () => checkRecipeCore()],
+  ["recipe-page", [], () => checkRecipePage()],
   ["timing-check", [], ({ js }) => checkTimingCheck(js)],
   ["remote-recording", [], ({ js }) => checkRemoteRecording(js)],
   ["remote-oak-settings", [], ({ js }) => checkRemoteOakSettings(js)],
@@ -7630,6 +7632,169 @@ async function checkAnnotate() {
   check("…and a capture session's way: its video read over the web through a link asked for afresh for each look, its hands as just tracked",
     session.cameras && session.cameras[0][0] === "head-rgb" && session.cameras[0][1] === "flag" && session.cameras[0][2] >= 135 && session.steps === 4 && session.handsFrom === "take" && signed >= 4,
     JSON.stringify({ ...session, signed }));
+}
+
+// A recipe page's arithmetic (recipe-core.js): recipes as people paste them; words cut into OpenCLIP's pieces; each step's
+// place in the video, in the recipe's order, with talking in between; and the page, whatever's written in the recipe.
+function checkRecipeCore() {
+  const R = require("../recipe-core.js");
+  const read = (t) => {
+    const r = R.parse(t);
+    return [r.name, r.ingredients.join("|"), r.steps.join("|")].join(" / ");
+  };
+  const got = [
+    read("Scrambled eggs\n\nIngredients\n- 3 eggs\n- 1 tbsp butter\n\nSteps\n1. Crack the eggs\n2. Whisk until smooth"),
+    read("Chili Dogs\n2 lb hot dogs\n1 can beans\nPut the pan on the grill.\nPour in the cola."),
+    read("**Pasta**\nIngredients: pasta, 2 tomatoes; salt\nMethod:\nStep 1\nBoil the water.\nStep 2\nAdd the pasta.\nIt takes 9 minutes.\nNotes\nEat it hot"),
+    read("Soup\nChop the onions. Fry them for 5 minutes. Add the stock."),
+    read("Cake\nIngredients\n1. 2 cups flour\n2. 3 eggs\nDirections\nMix.\nBake it."),
+    read("1. Do this\n2. 2.5 cups of flour go in\nslowly"),
+    read(""),
+  ];
+  const want = ["Scrambled eggs / 3 eggs|1 tbsp butter / Crack the eggs|Whisk until smooth", "Chili Dogs / 2 lb hot dogs|1 can beans / Put the pan on the grill.|Pour in the cola.",
+    "Pasta / pasta|2 tomatoes|salt / Boil the water.|Add the pasta. It takes 9 minutes.", "Soup /  / Chop the onions.|Fry them for 5 minutes.|Add the stock.", "Cake / 2 cups flour|3 eggs / Mix.|Bake it.",
+    " /  / Do this|2.5 cups of flour go in slowly", " /  / "];
+  check("Recipe page: a recipe read into its name, ingredients and steps: under headings or not, numbered, bulleted, a line each or one paragraph", got.join("\n") === want.join("\n"), JSON.stringify(got));
+  // (a list of three merges: "e g" -> eg, "eg g</w>" -> egg, "a n" -> an)
+  const p = new R.Pieces("e g\neg g</w>\na n\n"), ids = (t) => [...p.cut(t)].map(Number);
+  const cut = ids("Egg an!"), long = ids("egg ".repeat(200));
+  check("…its words cut into the model's pieces, as many as it takes and no more", cut.length === 77 && cut.slice(0, 7).join() === [515, 513, 64, 333, 256, 516, 0].join() && long.length === 77 && long[75] === 513 && long[76] === 516, JSON.stringify(cut.slice(0, 8)));
+  // Three steps' stretches in a video of 80 s (a picture every 2 s), talking in between and a glimpse of the last at the start.
+  const axis = (k) => Float32Array.from({ length: 4 }, (_, i) => (i === k ? 1 : 0));
+  const at = (t) => axis(t < 4 ? 2 : t >= 10 && t < 30 ? 0 : t >= 36 && t < 44 ? 1 : t >= 50 && t < 74 ? 2 : 3);
+  const pictures = Array.from({ length: 40 }, (_, i) => at(i * 2));
+  const places = R.match(pictures, [axis(0), axis(1), axis(2)], { every: 2, longest: 12 }).map((c) => [c.start, c.end]);
+  const few = R.match(pictures.slice(0, 2), [axis(0), axis(1), axis(2)], { every: 2 });
+  const inside = ([a, b], from, to) => a >= from && b <= to && b - a <= 12;
+  check("…each step's clip found in the recipe's order, 12 s at most, whatever lies between them; a video with fewer pictures than steps shared out",
+    inside(places[0], 10, 30) && inside(places[1], 36, 44) && inside(places[2], 50, 74) && few.length === 3 && few.every((c) => c.end > c.start && c.end <= 4) && R.match([], [axis(0)])[0] === null, JSON.stringify({ places, few }));
+  const nasty = '</script><img src=x onerror=alert(1)>"&';
+  const html = R.page({ name: nasty, ingredients: [nasty], steps: [nasty, "Second"] }, [{ video: Uint8Array.from([1, 2, 3, 250]), poster: "data:image/jpeg;base64,AA==", seconds: 4 }, null]).join("");
+  check("…the page: each step beside its clip, one with none just its words, and nothing in a recipe can be more than words",
+    !html.includes("<img") && (html.match(/<\/script>/g) || []).length === 2 && html.includes('id="clip1">AQID+g==</script>') && !html.includes('id="clip2"') && /<li class="words"><p><b>2\.<\/b> Second/.test(html) && /default-src 'none'/.test(html), String(html.length));
+}
+
+// A recipe page made in the Recording Converter, from a video of three colours with grey in between, 480 x 270 with sound.
+// The model is stood in for (its real one is 146 MB: scripts/build-recipe-models.py says how it was tried): its files, and
+// a worker that finds a picture and a word alike by the picture's colour. The rest is the app's own: the video gone through,
+// a clip moved by hand, the clips cut, and the page saved, opened on its own and played.
+async function checkRecipePage() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-recipe-"));
+  const vid = path.join(dir, "Colours.mp4");
+  const scene = (c, s) => ["-f", "lavfi", "-i", `color=c=${c}:size=480x270:rate=15:duration=${s}`];
+  spawnSync(exporter.ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", ...scene("gray", 6), ...scene("red", 16), ...scene("gray", 4), ...scene("green", 10), ...scene("blue", 20), "-f", "lavfi", "-i", "sine=frequency=440:duration=56",
+    "-filter_complex", "[0:v][1:v][2:v][3:v][4:v]concat=n=5:v=1:a=0[v]", "-map", "[v]", "-map", "5:a", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vid]);
+  const win = new BrowserWindow({ show: false, width: 1000, height: 1600, webPreferences: { preload: path.join(__dirname, "..", "electron", "preload.js"), sandbox: true, contextIsolation: true } });
+  let r = {}, page = {};
+  try {
+    await win.loadURL("app://hand-tracker/viewer.html");
+    r = await win.webContents.executeJavaScript(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const until = async (fn, ms = 60000) => { for (let i = 0; i < ms / 100; i++) { const v = await fn(); if (v) return v; await sleep(100); } return null; };
+      const $ = (id) => document.getElementById(id);
+      const out = { asked: [], pictures: 0 };
+      try { localStorage.removeItem("hand-tracker:recipes"); } catch {}
+      // The stand-in: a phrase is told by the letters its pieces spell (no merges: a piece is a letter), a picture by its colour.
+      let here = false;
+      SentryModels.has = async () => here;
+      SentryModels.bytes = async (which, onBytes) => (out.asked.push(which), onBytes && onBytes(1), (here = here || which === "recipeEyes"), new Uint8Array([10]));
+      const Real = window.Worker, letters = new RecipeCore.Pieces(""), names = [...letters.ids.keys()];
+      window.Worker = class {
+        constructor(url) { if (url !== "recipe-worker.js") return new Real(url); }
+        terminate() { this.gone = true; }
+        postMessage(m) {
+          let v = null;
+          if (m.read) {
+            const text = [...m.read].map(Number).filter((n) => n > 0 && n < names.length).map((n) => names[n].replace("</w>", " ")).join("");
+            v = ["red", "green", "blue"].map((c) => (text.includes(c) ? 1 : 0));
+          } else if (m.look) {
+            out.pictures++;
+            const i = (112 * 224 + 112) * 4, p = m.look, grey = Math.min(p[i], p[i + 1], p[i + 2]);
+            v = [p[i] - grey, p[i + 1] - grey, p[i + 2] - grey].map((x) => x / 255);
+          }
+          setTimeout(() => !this.gone && this.onmessage({ data: { id: m.id, ok: true, out: v && Float32Array.from(v) } }), 1);
+        }
+      };
+      const bytes = Uint8Array.from(atob(${JSON.stringify(fs.readFileSync(vid).toString("base64"))}), (c) => c.charCodeAt(0));
+      await RecordingViewer.openVideo(new File([bytes], "Colours.mp4"), ${JSON.stringify(vid)});
+      const st = () => RecipeUI._state();
+      out.before = { find: $("recipeFind").disabled, make: $("recipeMakeRow").hidden };
+      $("recipeText").value = "Three colours\\n\\nIngredients\\n1 pot of paint\\n\\nSteps\\n1. Show the red\\n2. Show the green\\n3. Show the blue\\n4. Leave it to dry";
+      $("recipeText").dispatchEvent(new Event("input"));
+      await until(() => /downloads/.test($("recipeFind").textContent), 3000);
+      out.said = $("recipeSaid").textContent;
+      out.button = $("recipeFind").textContent;
+      out.makeOff = $("recipeMake").disabled;
+      // (stopped once, then gone through)
+      $("recipeFind").click();
+      await until(() => out.pictures > 1, 10000);
+      $("recipeStop").click();
+      await until(() => !st().busy, 5000);
+      out.stopped = $("recipeSaid").textContent;
+      out.pictures = 0;
+      $("recipeFind").click();
+      await until(() => !st().busy);
+      out.clips = st().clips.map((c) => c && [c.start, c.end]);
+      out.found = $("recipeSaid").textContent;
+      // The last step has no clip; the green's is moved: from 27 s to 30 s.
+      const act = (i, a) => document.querySelector('.recipe-step[data-i="' + i + '"] button[data-act="' + a + '"]').click();
+      const to = async (t) => { const v = $("videoPreview"), there = new Promise((r) => v.addEventListener("seeked", r, { once: true })); v.currentTime = t; await there; };
+      act(3, "none");
+      await to(27); act(1, "start"); await to(30); act(1, "end");
+      out.moved = st().clips.map((c) => c && [c.start, c.end]);
+      out.shown = [...document.querySelectorAll(".recipe-time")].map((e) => e.textContent);
+      $("recipeMake").click();
+      await until(() => !st().busy);
+      out.note = $("recipeNote").textContent;
+      out.results = $("recipeResults").textContent;
+      // The same video opened again: its recipe and clips are still there.
+      await RecordingViewer.openVideo(new File([bytes], "Colours.mp4"), ${JSON.stringify(vid)});
+      out.again = { text: /^Three colours/.test($("recipeText").value), clips: JSON.stringify(st().clips.map((c) => c && [c.start, c.end])) === JSON.stringify(out.moved) };
+      window.Worker = Real;
+      return out;
+    })()`, true);
+    const file = path.join(outDir, "Three colours.html");
+    if (fs.existsSync(file)) {
+      const first = path.join(dir, "first.mp4");
+      fs.writeFileSync(first, Buffer.from(fs.readFileSync(file, "utf8").match(/id="clip1">([^<]+)</)[1], "base64"));
+      const { hasAudio, videoCodec } = await exporter.probe(first);
+      // The page on its own, with nothing of the app's behind it.
+      const alone = new BrowserWindow({ show: false, width: 390, height: 844 });
+      try {
+        await alone.loadFile(file);
+        page = await alone.webContents.executeJavaScript(`(async () => {
+          const out = { title: document.title, heading: document.querySelector("h1").textContent, steps: [...document.querySelectorAll(".steps > li")].map((l) => l.textContent.trim()), ingredients: document.querySelectorAll(".ingredients li").length, clips: [], fits: document.documentElement.scrollWidth <= innerWidth };
+          const videos = [...document.querySelectorAll("video")];
+          for (const v of videos) {
+            if (!v.videoWidth) await new Promise((r) => (v.addEventListener("loadeddata", r, { once: true }), v.addEventListener("error", r, { once: true }), setTimeout(r, 8000)));
+            const there = new Promise((r) => (v.addEventListener("seeked", r, { once: true }), setTimeout(r, 5000)));
+            v.currentTime = v.duration / 2;
+            await there;
+            const c = Object.assign(document.createElement("canvas"), { width: 8, height: 8 }), g = c.getContext("2d");
+            g.drawImage(v, 0, 0, 8, 8);
+            const p = g.getImageData(4, 4, 1, 1).data;
+            out.clips.push({ size: v.videoWidth + "x" + v.videoHeight, seconds: Math.round(v.duration * 10) / 10, colour: ["red", "green", "blue"][[0, 1, 2].sort((a, b) => p[b] - p[a])[0]], poster: v.poster.startsWith("data:image/jpeg") });
+          }
+          return out;
+        })()`, true);
+        Object.assign(page, { hasAudio, videoCodec });
+      } finally {
+        alone.destroy();
+      }
+    }
+  } catch (err) {
+    r = { ...r, error: String((err && err.message) || err) };
+  } finally {
+    win.destroy();
+  }
+  const c = r.clips || [], inside = (x, from, to) => !!x && x[0] >= from && x[1] <= to && x[1] - x[0] >= 4 && x[1] - x[0] <= 12;
+  check("Recipe page (Recording Converter): a pasted recipe read, its model's download said first; looking through the video can be stopped; each step's clip found where it's shown, in the recipe's order",
+    !r.error && r.before.find && r.before.make && r.makeOff && r.said === "Three colours: 1 ingredient, 4 steps" && /downloads 146 MB once/.test(r.button) && r.stopped === "Stopped." && r.asked.slice(0, 3).join() === "recipePieces,recipeWords,recipeEyes" &&
+      r.pictures === 28 && c.length === 4 && inside(c[0], 6, 22) && inside(c[1], 26, 36) && inside(c[2], 36, 56) && /^4 steps found\. Play each one/.test(r.found), JSON.stringify({ ...r, moved: undefined }));
+  check("…a clip moved by hand (Start here, End here) and one left out, kept for that video; the page saved as one file",
+    r.moved && r.moved[3] === null && r.moved[1].join() === "27,30" && r.shown[1] === "0:27 – 0:30" && r.shown[3] === "no clip yet" && /Saved to/.test(r.note) && /Three colours\.html/.test(r.results) && r.again && r.again.text && r.again.clips, JSON.stringify({ moved: r.moved, shown: r.shown, note: r.note, results: r.results, again: r.again }));
+  check("…which opens on its own in a phone-sized window: each step's clip beside it (H.264, with the video's sound), playing what it should, and the last step just its words",
+    page.title === "Three colours" && page.steps && page.steps.length === 4 && page.steps[3] === "4. Leave it to dry" && page.ingredients === 1 && page.fits && page.clips.map((x) => x.colour).join() === "red,green,blue" && page.clips.every((x) => x.size === "480x270" && x.poster) && page.hasAudio && /h264/.test(page.videoCodec) && Math.abs(page.clips[1].seconds - 3) < 0.2, JSON.stringify(page));
 }
 
 async function checkOakCrashAgain(js) {
