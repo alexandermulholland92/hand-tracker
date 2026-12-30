@@ -13,6 +13,7 @@ const os = require("os");
 const path = require("path");
 
 const VideoFormats = require("../video-formats.js");
+const RecipeCore = require("../recipe-core.js");
 
 const FORMATS = VideoFormats.FORMATS;
 const FORMAT_IDS = new Set(FORMATS.map((f) => f.id));
@@ -374,6 +375,25 @@ async function gridVideo(job, onProgress = () => {}) {
   return { path: job.out, size, layout: `${cols} × ${rows}`, sound, ...extra };
 }
 
+// One short clip of a video (a recipe page's: recipe-core.js says how it's made) -> its bytes, an MP4.
+async function clip(inputPath, { start, length, sound = true }) {
+  if (!(Number(start) >= 0) || !(Number(length) > 0) || Number(length) > RecipeCore.LONGEST_CLIP) throw new Error("That isn't a clip.");
+  if (!(await isAvailable())) throw new Error("ffmpeg isn't available, so clips can't be made.");
+  const out = path.join(os.tmpdir(), `hand-tracker-clip-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`);
+  try {
+    await new Promise((resolve, reject) => {
+      const proc = spawn(ffmpegPath, ["-hide_banner", "-loglevel", "error", "-nostdin", ...RecipeCore.clipArgs({ start, length, sound: sound !== false }, inputPath, out)], { windowsHide: true });
+      let stderr = "";
+      proc.stderr.on("data", (d) => (stderr = (stderr + d).slice(-2000)));
+      proc.on("error", reject);
+      proc.on("close", (code) => (code === 0 ? resolve() : reject(new Error(stderr.trim().split(/\r?\n/).pop() || `ffmpeg exited with code ${code}`))));
+    });
+    return await fs.promises.readFile(out);
+  } finally {
+    await fs.promises.rm(out, { force: true }).catch(() => {});
+  }
+}
+
 function cancel() {
   cancelRequested = true;
   if (current) {
@@ -404,4 +424,4 @@ async function convertForPlayback(inputPath, outDir, onProgress) {
   return out;
 }
 
-module.exports = { FORMATS, exportVideo, convertFile, probe, convertForPlayback, finishClip, gridVideo, gridLayout, gridPlaces, cancel, isAvailable, sanitizeBaseName, uniquePath, ffmpegPath };
+module.exports = { FORMATS, exportVideo, convertFile, probe, convertForPlayback, finishClip, clip, gridVideo, gridLayout, gridPlaces, cancel, isAvailable, sanitizeBaseName, uniquePath, ffmpegPath };

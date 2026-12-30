@@ -107,7 +107,7 @@ const SHORTCUTS = { mouse: "CommandOrControl+Alt+M", keyboard: "CommandOrControl
 const ALLOWED_PERMISSIONS = new Set(["media", "fullscreen", "clipboard-sanitized-write", "bluetooth", "hid"]);
 // Motion capture exports, and remote recording's and Sentry mode's videos and photos.
 // (wav: the baby monitor's sound clips, baby-monitor.js)
-const SAVE_EXTENSIONS = new Set(["json", "csv", "bvh", "glb", "c3d", "trc", "npz", "mcap", "webm", "mp4", "jpg", "wav", "mkv",
+const SAVE_EXTENSIONS = new Set(["html", "json", "csv", "bvh", "glb", "c3d", "trc", "npz", "mcap", "webm", "mp4", "jpg", "wav", "mkv",
   // (3D Models' formats, 2026-12-01: model-export.js; an OBJ's pictures as png or jpg)
   "gltf", "obj", "mtl", "ply", "stl", "usdz", "png",
   // (3D Models' marker mat to print: model-mat.js)
@@ -2439,11 +2439,11 @@ function registerIpc() {
     return { ok: res.ok, status: res.status };
   });
   // Sentry's models (electron/sentry-models.js: "finder" or "second"), the plant namer's ("plants" and "plantNames", a
-  // beta: plant-namer.js) and Sign Reader's (sign-reader.js, and its full translation's: sign-translator.js): its bytes,
+  // beta: plant-namer.js), the Recipe page's (recipe-finder.js) and Sign Reader's (sign-reader.js, and its full translation's: sign-translator.js): its bytes,
   // downloaded the first time (how many are here so far is told as they come). Its full translation can be taken off again.
   handle("sentry:model", async (event, which) => {
     const { sentryModel } = require("./sentry-models");
-    if (!["finder", "second", "plants", "plantNames", "signs", "spelling", "sentences", "sentencePieces", ...SIGN_PIECES].includes(which)) throw new Error("Which model?");
+    if (!["finder", "second", "plants", "plantNames", "signs", "spelling", "sentences", "sentencePieces", "recipeEyes", "recipeWords", "recipePieces", ...SIGN_PIECES].includes(which)) throw new Error("Which model?");
     const told = (n) => event.sender.isDestroyed() || event.sender.send("sentry:model-bytes", which, n);
     return new Uint8Array(await sentryModel(app.getPath("userData"), (url) => net.fetch(url), which, undefined, told));
   });
@@ -2710,6 +2710,8 @@ function registerIpc() {
   });
   // job.token: a folder already chosen (files:choose-folder), for converting a queue of videos
   // into one; job.trim: { start, length } seconds, for synced videos.
+  // One short clip of a video, for a recipe page (recipe-ui.js): { path, start, length, sound } -> its bytes, an MP4.
+  handle("recipe:clip", async (_event, { path: inputPath, start, length, sound } = {}) => new Uint8Array(await exporter.clip(videoFileArg(inputPath), { start, length, sound })));
   handle("video:convert-file", async (event, job) => {
     const inputPath = videoFileArg(job.path);
     const trim = job.trim && Number.isFinite(Number(job.trim.start)) && Number(job.trim.length) > 0
