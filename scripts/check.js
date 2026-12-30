@@ -7725,7 +7725,14 @@ async function checkRecipePage() {
       out.said = $("recipeSaid").textContent;
       out.button = $("recipeFind").textContent;
       out.makeOff = $("recipeMake").disabled;
-      // (stopped once, then gone through)
+      // (stopped while its model's still coming, then while it looks, then gone through)
+      const bytesOf = SentryModels.bytes;
+      SentryModels.bytes = () => new Promise(() => {});
+      $("recipeFind").click();
+      await sleep(200);
+      $("recipeStop").click();
+      out.stoppedEarly = !!(await until(() => !st().busy, 2000)) && $("recipeSaid").textContent;
+      SentryModels.bytes = bytesOf;
       $("recipeFind").click();
       await until(() => out.pictures > 1, 10000);
       $("recipeStop").click();
@@ -7789,7 +7796,7 @@ async function checkRecipePage() {
   }
   const c = r.clips || [], inside = (x, from, to) => !!x && x[0] >= from && x[1] <= to && x[1] - x[0] >= 4 && x[1] - x[0] <= 12;
   check("Recipe page (Recording Converter): a pasted recipe read, its model's download said first; looking through the video can be stopped; each step's clip found where it's shown, in the recipe's order",
-    !r.error && r.before.find && r.before.make && r.makeOff && r.said === "Three colours: 1 ingredient, 4 steps" && /downloads 146 MB once/.test(r.button) && r.stopped === "Stopped." && r.asked.slice(0, 3).join() === "recipePieces,recipeWords,recipeEyes" &&
+    !r.error && r.before.find && r.before.make && r.makeOff && r.said === "Three colours: 1 ingredient, 4 steps" && /downloads 146 MB once/.test(r.button) && r.stoppedEarly === "Stopped." && r.stopped === "Stopped." && r.asked.slice(0, 3).join() === "recipePieces,recipeWords,recipeEyes" &&
       r.pictures === 28 && c.length === 4 && inside(c[0], 6, 22) && inside(c[1], 26, 36) && inside(c[2], 36, 56) && /^4 steps found\. Play each one/.test(r.found), JSON.stringify({ ...r, moved: undefined }));
   check("…a clip moved by hand (Start here, End here) and one left out, kept for that video; the page saved as one file",
     r.moved && r.moved[3] === null && r.moved[1].join() === "27,30" && r.shown[1] === "0:27 – 0:30" && r.shown[3] === "no clip yet" && /Saved to/.test(r.note) && /Three colours\.html/.test(r.results) && r.again && r.again.text && r.again.clips, JSON.stringify({ moved: r.moved, shown: r.shown, note: r.note, results: r.results, again: r.again }));

@@ -48,8 +48,9 @@
         this.worker.postMessage({ id, ...msg }, transfer);
       }).finally(() => this.busy--);
     }
-    async load(which, bytes) {
-      const file = bytes.slice().buffer;
+    // (last: the bytes themselves are given over, not a copy: on a phone there's room for them once)
+    async load(which, bytes, last = false) {
+      const file = last && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
       await this.ask({ load: which, file }, [file]);
       return this;
     }
@@ -141,13 +142,20 @@
     const check = () => {
       if (mine !== job) throw stopped();
     };
-    ending = () => workers.forEach((w) => w.end());
+    // (a stop is answered at once, a download still coming too: that ends by itself, and is there the next time)
+    let halt = null;
+    const halted = new Promise((_, reject) => (halt = () => reject(stopped())));
+    halted.catch(() => {});
+    ending = () => {
+      halt();
+      workers.forEach((w) => w.end());
+    };
     try {
       // Its files, downloaded the first time (kept by sentry-models.js).
       const all = size();
       let before = 0;
       const got = async (key) => {
-        const bytes = await global.SentryModels.bytes(key, (n) => mine === job && tell({ stage: "get", at: Math.min(1, (before + n) / all), left: null }));
+        const bytes = await Promise.race([halted, global.SentryModels.bytes(key, (n) => mine === job && tell({ stage: "get", at: Math.min(1, (before + n) / all), left: null }))]);
         check();
         before += models()[key].size;
         return bytes;
@@ -156,18 +164,16 @@
       // The words first, then the eyes in their place: never both in memory at once.
       const first = new Worked();
       workers.push(first);
-      await first.load("words", await got(WORDS));
+      await first.load("words", await got(WORDS), true);
       tell({ stage: "read", at: 0, left: null });
       const wanted = await meanings(first, pieces, steps);
       check();
       const eyes = await got(EYES);
-      await first.load("eyes", eyes);
-      const cores = (global.navigator && global.navigator.hardwareConcurrency) || 4, low = handheld();
-      for (let i = 1; i < (low ? 1 : Math.max(1, Math.min(3, Math.floor(cores / 2)))); i++) {
+      const cores = (global.navigator && global.navigator.hardwareConcurrency) || 4, low = handheld(), many = low ? 1 : Math.max(1, Math.min(3, Math.floor(cores / 2)));
+      for (let i = 0; i < many; i++) {
         check();
-        const w = new Worked();
-        workers.push(w);
-        await w.load("eyes", eyes);
+        if (i) workers.push(new Worked());
+        await workers[i].load("eyes", eyes, i === many - 1);
       }
       check();
       film = await open(source);
