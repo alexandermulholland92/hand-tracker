@@ -7856,7 +7856,9 @@ async function checkRecipeBuilder(js) {
     out.converter = await withLimit(win.webContents.executeJavaScript(`(async () => {
       const bytes = Uint8Array.from(atob(${JSON.stringify(fs.readFileSync(vid).toString("base64"))}), (c) => c.charCodeAt(0));
       await RecordingViewer.openVideo(new File([bytes], "Pancakes.wmv"), ${JSON.stringify(vid)});
-      return { video: document.getElementById("videoPreview").videoWidth, cards: [...document.querySelectorAll(".card .section-label")].map((e) => e.textContent), recipe: !!document.getElementById("recipeCard") || !!window.RecipeUI };
+      const v = document.getElementById("videoPreview");
+      for (let i = 0; i < 300 && !v.videoWidth; i++) await new Promise((r) => setTimeout(r, 100)); // (its copy's made after it's opened)
+      return { video: v.videoWidth, cards: [...document.querySelectorAll(".card .section-label")].map((e) => e.textContent), recipe: !!document.getElementById("recipeCard") || !!window.RecipeUI };
     })()`, true), "the video in the Recording Converter");
   } catch (err) {
     out.error = String((err && err.stack) || err);

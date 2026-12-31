@@ -404,7 +404,7 @@ A video of a dish being cooked and its recipe, made into one page with a short c
 3. Look each clip over: **▶ Play** it, move it by hand (play the video to the right moment, then **Start here** and **End here**), or leave a step with just its words (**No clip**). The clips can also be set this way without finding them first.
 4. **Make the page**: one HTML file with the clips inside, which opens in any browser with nothing else. The clips are cut by the computer apps' own ffmpeg, and by ffmpeg.wasm elsewhere.
 
-The recipe and its clips are kept on that device for that video, and the last recipe pasted is there for the next. `scripts/build-recipe-models.py` makes the model's files for the release. Tried in the Windows and Linux apps and on the website; not yet on a real phone, iPhone or Mac.
+The recipe and its clips are kept on that device for that video, and the last recipe pasted is there for the next. `scripts/build-recipe-models.py` makes the model's files for the release. Tried in the Windows and Linux apps and on the website. On a real Android phone its link and page have been tried, not a whole recipe; not yet on an iPhone or Mac.
 
 ### OptiTrack .tak takes
 
