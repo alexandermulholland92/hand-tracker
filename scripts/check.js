@@ -3019,7 +3019,7 @@ async function checkWebsiteDownloads(js) {
         return shown;
       };
       return { unversioned, apps, files, android: await pick("Hand Tracker", "Android"), pi: await pick("Remote Recording", "Raspberry Pi"), iphone: await pick("Hand Mouse", "iPhone"),
-        converter: await pick("Recording Converter", "Android"), models: await pick("3D Models", "Linux"), plants: await pick("Plant & Fungus Namer", "Raspberry Pi"), signs: await pick("Sign Reader", "Mac (Apple chip)"), chrome: await pick("Chrome extension", "Chrome, Edge"),
+        converter: await pick("Recording Converter", "Android"), models: await pick("3D Models", "Linux"), plants: await pick("Plant & Fungus Namer", "Raspberry Pi"), signs: await pick("Sign Reader", "Mac (Apple chip)"), recipes: await pick("Recipe Builder", "Android"), chrome: await pick("Chrome extension", "Chrome, Edge"),
         cluster32: await pick("Cluster", "Android (32-bit)") };
     })()`, true), "the website's Download menu");
   } catch (err) {
@@ -3033,11 +3033,11 @@ async function checkWebsiteDownloads(js) {
   const with32 = (list, file) => (list.splice(list.indexOf(`Android=${file}-1.2.3.apk`) + 1, 0, `Android (32-bit)=${file}32-1.2.3.apk`), list);
   const cluster = with32(each("Cluster", "hand-tracker-cluster"), "Cluster");
   const files = [...with32(each("HandTracker", "hand-tracker"), "HandTracker"), ...each("HandMouse", "hand-mouse"), ...each("RemoteRecording", "remote-recording"), ...each("RecordingConverter", "recording-converter"),
-    ...each("3DModels", "3d-models"), ...each("PlantFungusNamer", "plant-fungus-namer"), ...each("SignReader", "sign-reader"), ...cluster, ...each("ClusterCall", "cluster-call"), "Chrome, Edge=HandTracker-1.2.3-chrome-extension.zip"];
+    ...each("3DModels", "3d-models"), ...each("PlantFungusNamer", "plant-fungus-namer"), ...each("SignReader", "sign-reader"), ...each("RecipeBuilder", "recipe-builder"), ...cluster, ...each("ClusterCall", "cluster-call"), "Chrome, Edge=HandTracker-1.2.3-chrome-extension.zip"];
   const shown = (p, title, again, words) => p && p.open && p.menuClosed && p.dialog && p.closed && p.title === title && p.again === again && words.every((w) => p.steps.includes(w));
   check("The website's Download menu (not in the app): each app's file for each device on the Latest build release, named with the website's version (just the release's page without one); picking one shows how to install it on that device",
     !out.error && out.inApp === true && (s.unversioned || []).join() === "https://github.com/alexandermulholland92/hand-tracker/releases/tag/latest-build" &&
-      (s.apps || []).join() === "Hand Tracker,Hand Mouse,Remote Recording,Recording Converter,3D Models,Plant & Fungus Namer,Sign Reader,Cluster,Cluster Call,Chrome extension" && (s.files || []).join() === files.join() &&
+      (s.apps || []).join() === "Hand Tracker,Hand Mouse,Remote Recording,Recording Converter,3D Models,Plant & Fungus Namer,Sign Reader,Recipe Builder,Cluster,Cluster Call,Chrome extension" && (s.files || []).join() === files.join() &&
       shown(s.android, "Hand Tracker for Android", "HandTracker-1.2.3.apk", ["HandTracker-1.2.3.apk", "install unknown apps", "Allow restricted settings"]) &&
       shown(s.pi, "Remote Recording for Raspberry Pi", "remote-recording_1.2.3_arm64.deb", ["sudo apt install ./remote-recording_1.2.3_arm64.deb", "Open Remote Recording from the app menu"]) &&
       shown(s.iphone, "Hand Mouse for iPhone and iPad", "HandMouse-1.2.3-ios-unsigned.ipa", ["Sideloadly", "VPN & Device Management", "7 days"]) &&
@@ -3045,6 +3045,7 @@ async function checkWebsiteDownloads(js) {
       shown(s.models, "3D Models for Linux", "3d-models_1.2.3_amd64.deb", ["sudo apt install ./3d-models_1.2.3_amd64.deb", "Open 3D Models from the app menu"]) &&
       shown(s.plants, "Plant & Fungus Namer for Raspberry Pi", "plant-fungus-namer_1.2.3_arm64.deb", ["sudo apt install ./plant-fungus-namer_1.2.3_arm64.deb", "Open Plant & Fungus Namer from the app menu"]) &&
       shown(s.signs, "Sign Reader for Mac", "SignReader-1.2.3-mac-arm64.dmg", ["drag Sign Reader into Applications", "Allow the camera"]) &&
+      shown(s.recipes, "Recipe Builder for Android", "RecipeBuilder-1.2.3.apk", ["RecipeBuilder-1.2.3.apk", "install unknown apps"]) && !/camera/i.test(s.recipes.steps) &&
       shown(s.chrome, "Hand Tracker Chrome extension", "HandTracker-1.2.3-chrome-extension.zip", ["Load unpacked", "Developer mode"]) &&
       shown(s.cluster32, "Cluster for Android (32-bit)", "Cluster32-1.2.3.apk", ["Cluster32-1.2.3.apk", "install unknown apps"]),
     JSON.stringify(out));

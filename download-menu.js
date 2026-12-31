@@ -26,6 +26,8 @@
     { name: "Plant & Fungus Namer", file: "PlantFungusNamer", deb: "plant-fungus-namer", mouse: false, camera: true },
     // (Sign Reader, 2026-12-25: it reads the signs its camera sees)
     { name: "Sign Reader", file: "SignReader", deb: "sign-reader", mouse: false, camera: true },
+    // (Recipe Builder, 2026-12-31: it opens a video that's there already)
+    { name: "Recipe Builder", file: "RecipeBuilder", deb: "recipe-builder", mouse: false, camera: false },
     // (Cluster on Android: built for 64-bit phones, its Python and the rest being built for those, and for 32-bit ones
     // on its own, 2026-12-05: Cluster32-*.apk)
     { name: "Cluster", file: "Cluster", deb: "hand-tracker-cluster", mouse: false, camera: false, android32: "Cluster32" },

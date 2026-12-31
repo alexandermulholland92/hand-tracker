@@ -33,6 +33,7 @@ APPS = (
     ("3d-models", "3D Models", "models"),
     ("plant-fungus-namer", "Plant & Fungus Namer", "plants"),
     ("sign-reader", "Sign Reader", "signs"),
+    ("recipe-builder", "Recipe Builder", "recipes"),
     ("hand-tracker-cluster", "Cluster", "cluster"),
     ("cluster-call", "Cluster Call", "clustercall"),
 )

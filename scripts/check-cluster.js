@@ -240,7 +240,7 @@ app.whenReady().then(async () => {
     // Hand Tracker's apps on the Pi (modules/installs.py): an Install button only for each one not there.
     const installButtons = buttons.filter((b) => /^Install /.test(b));
     check("The Pi's missing apps each have an Install button (none for one it has)",
-      installButtons.length > 0 && installButtons.every((b) => ["Install Hand Tracker", "Install Hand Mouse", "Install Remote Recording", "Install Recording Converter", "Install 3D Models", "Install Plant & Fungus Namer", "Install Sign Reader", "Install Cluster", "Install Cluster Call"].includes(b)),
+      installButtons.length > 0 && installButtons.every((b) => ["Install Hand Tracker", "Install Hand Mouse", "Install Remote Recording", "Install Recording Converter", "Install 3D Models", "Install Plant & Fungus Namer", "Install Sign Reader", "Install Recipe Builder", "Install Cluster", "Install Cluster Call"].includes(b)),
       installButtons);
     // This computer's apps: Cluster here, each of the others with a download of this system's file.
     const mine = await until(() => js(`(async () => {
