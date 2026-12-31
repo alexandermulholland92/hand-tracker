@@ -36,7 +36,9 @@ public class MainActivity extends BridgeActivity {
         boolean plants = getResources().getBoolean(R.bool.plants_app);
         // Sign Reader neither.
         boolean signs = getResources().getBoolean(R.bool.signs_app);
-        boolean converter = getResources().getBoolean(R.bool.recording_converter) || cluster || call || models || plants || signs;
+        // Recipe Builder neither.
+        boolean recipes = getResources().getBoolean(R.bool.recipes_app);
+        boolean converter = getResources().getBoolean(R.bool.recording_converter) || cluster || call || models || plants || signs || recipes;
         // (Hand Tracker itself: none of the apps of its own)
         boolean full = !converter && !getResources().getBoolean(R.bool.remote_recording) && !getResources().getBoolean(R.bool.hand_mouse);
         registerPlugin(RemotePlugin.class);

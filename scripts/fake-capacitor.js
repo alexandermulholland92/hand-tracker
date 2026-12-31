@@ -705,13 +705,13 @@
   const RigLink = {
     rigRequest: (o) => (calls.push(["riglink.rigRequest", o.rig, o.path]), Remote.rigRequest(o)),
   };
-  // ?fakeapp=mouse | remote | converter | models | plants | signs: the Android app of its own's plugins only
+  // ?fakeapp=mouse | remote | converter | models | plants | signs | recipes: the Android app of its own's plugins only
   // (MainActivity.java): Hand Mouse has no remote recording's, Remote Recording no hand mouse's,
   // Recording Converter neither, 3D Models neither, with Cluster's way to your devices (its builds there),
-  // Plant & Fungus Namer and Sign Reader neither, with the app's own full screen (Screen: ScreenPlugin.java, every app's, stood
-  // in for there).
+  // Plant & Fungus Namer, Sign Reader and Recipe Builder neither, with the app's own full screen (Screen: ScreenPlugin.java,
+  // every app's, stood in for there).
   // (Kept for later pages too.)
-  const fakeApp = (/[?&]fakeapp=(mouse|remote|converter|models|plants|signs)\b/.exec(location.search) || [])[1] || sessionStorage.getItem("__fakeApp") || "full";
+  const fakeApp = (/[?&]fakeapp=(mouse|remote|converter|models|plants|signs|recipes)\b/.exec(location.search) || [])[1] || sessionStorage.getItem("__fakeApp") || "full";
   sessionStorage.setItem("__fakeApp", fakeApp);
   // Capacitor's own web requests (both apps have it): here a file from the checks' model cache (check-android.js puts the
   // plant namer's there, and hands it over as base64, as the app's bridge does: a big file read here, in the page's
@@ -824,9 +824,9 @@
     const script = require("fs").readFileSync(require("path").join(__dirname, "../android/app/src/neckband/assets/neckband-camera.js"), "utf8");
     new Function("camera", script)({ id: "neckband-0", name: "Neckband's camera", listed: neckband === "listed", width: 1280, height: 960, frameRate: 30, software });
   }
-  const androidPlugins = { Filesystem, Share, NatNet, Remote, Udp, PhoneControl, RigServer, SentryWatch, BtHid, BtLink, ...(fakeApp === "full" ? { ClusterCall, Cluster } : fakeApp === "models" ? { Cluster } : ["plants", "signs"].includes(fakeApp) ? { Screen } : {}) };
-  if (["mouse", "converter", "models", "plants", "signs"].includes(fakeApp)) for (const k of ["NatNet", "RigServer", "SentryWatch", "BtLink"]) delete androidPlugins[k];
-  if (["remote", "converter", "models", "plants", "signs"].includes(fakeApp)) for (const k of ["Udp", "PhoneControl", "BtHid"]) delete androidPlugins[k];
+  const androidPlugins = { Filesystem, Share, NatNet, Remote, Udp, PhoneControl, RigServer, SentryWatch, BtHid, BtLink, ...(fakeApp === "full" ? { ClusterCall, Cluster } : fakeApp === "models" ? { Cluster } : ["plants", "signs", "recipes"].includes(fakeApp) ? { Screen } : {}) };
+  if (["mouse", "converter", "models", "plants", "signs", "recipes"].includes(fakeApp)) for (const k of ["NatNet", "RigServer", "SentryWatch", "BtLink"]) delete androidPlugins[k];
+  if (["remote", "converter", "models", "plants", "signs", "recipes"].includes(fakeApp)) for (const k of ["Udp", "PhoneControl", "BtHid"]) delete androidPlugins[k];
   // (The self-test too: Remote Recording's goes from its first page to its rig, which runs it;
   // Recording Converter's from its first page to the converter.)
   const selfTest = /[?&]selftest=1\b/.test(location.search) || sessionStorage.getItem("__fakeSelfTest") === "1";

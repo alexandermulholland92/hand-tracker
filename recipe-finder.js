@@ -88,7 +88,8 @@
     video.style.cssText = ONE_PIXEL;
     document.body.append(video);
     try {
-      const ready = once(video, "loadeddata", 20000, "the video took too long to open");
+      // (a minute: the page has shown this video already, so it opens; a phone busy with its first start took over 20 s)
+      const ready = once(video, "loadeddata", 60000, "the video took too long to open");
       video.src = url;
       await ready;
       if (!video.videoWidth) throw new Error("there's no picture in that video that this device can show");

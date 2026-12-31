@@ -62,6 +62,8 @@ const APPS = {
   plants: { name: "Plant & Fungus Namer", page: "plant-fungus-namer.html", id: "com.handtracker.plants", slug: "plant-fungus-namer", size: { width: 940, height: 960 } },
   // (Sign Reader: its page alone, 2026-12-25; sign-reader-app.html marks it as the app's and opens sign-reader.html)
   signs: { name: "Sign Reader", page: "sign-reader-app.html", id: "com.handtracker.signs", slug: "sign-reader", size: { width: 940, height: 960 } },
+  // (Recipe Builder: its page alone, 2026-12-31; recipe-builder-app.html marks it as the app's and opens recipe-builder.html)
+  recipes: { name: "Recipe Builder", page: "recipe-builder-app.html", id: "com.handtracker.recipes", slug: "recipe-builder", size: { width: 920, height: 960 } },
   // (Cluster: the Raspberry Pis running Cluster's service, cluster/node: cluster.html)
   cluster: { name: "Cluster", page: "cluster.html", id: "com.handtracker.cluster", slug: "hand-tracker-cluster", size: { width: 1080, height: 920 } },
   // (Cluster Call: calls between your own devices over Tailscale: cluster-call.html, electron/cluster-call.js)
@@ -396,7 +398,7 @@ function buildMenu() {
       submenu: [
         {
           label: "Open Recording Converter",
-          visible: !["mouse", "converter", "cluster", "models", "plants", "signs"].includes(APP.kind), // (the converter's own app is it; 3D Models, Plant & Fungus Namer and Sign Reader are their page alone)
+          visible: !["mouse", "converter", "cluster", "models", "plants", "signs", "recipes"].includes(APP.kind), // (the converter's own app is it; 3D Models, Plant & Fungus Namer, Sign Reader and Recipe Builder are their page alone)
           accelerator: "CmdOrCtrl+Shift+O",
           click: () => createWindow("viewer.html", { width: 920, height: 960 }),
         },
@@ -474,6 +476,7 @@ const OUR_APPS = [
   { kind: "models", name: "3D Models", file: "3DModels", deb: "3d-models" },
   { kind: "plants", name: "Plant & Fungus Namer", file: "PlantFungusNamer", deb: "plant-fungus-namer" },
   { kind: "signs", name: "Sign Reader", file: "SignReader", deb: "sign-reader" },
+  { kind: "recipes", name: "Recipe Builder", file: "RecipeBuilder", deb: "recipe-builder" },
   { kind: "cluster", name: "Cluster", file: "Cluster", deb: "hand-tracker-cluster" },
   { kind: "clustercall", name: "Cluster Call", file: "ClusterCall", deb: "cluster-call" },
 ];

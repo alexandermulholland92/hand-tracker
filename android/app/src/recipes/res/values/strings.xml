@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- Recipe Builder (the "recipes" flavor): its own names, over src/main's. -->
+<resources>
+    <string name="app_name">Recipe Builder</string>
+    <string name="title_activity_main">Recipe Builder</string>
+    <string name="package_name">com.handtracker.recipes</string>
+    <string name="custom_url_scheme">com.handtracker.recipes</string>
+</resources>

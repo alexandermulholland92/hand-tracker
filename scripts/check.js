@@ -5141,7 +5141,7 @@ async function checkRemoteOakSettings(js) {
   check("Remote recording's page: an OAK camera's Picture can be Colour | depth (side by side): it starts so, and its tile's picture is twice as wide",
     sd.found && sd.w > 0 && sd.h > 0 && sd.w / sd.h > 3 && sd.fps > 0, JSON.stringify(sd));
   check("Remote recording's page: each OAK camera has its own settings (a Settings button on its row: hand model, hands, depth, frame rate, objects, Show objects (on unless turned off; only drawing them, not how the camera starts), picture, night vision and infrared dots); set there, it starts with them and the other with the usual ones; changed while they run, only that one starts again; not while recording; anything else is refused",
-    !out.error && out.buttons && out.buttons.filter((b) => b.startsWith("oak:")).join() === [A, B].join() && out.buttons.length > 2 && out.seen && out.opened && ["model", "hands", "depth", "fps", "detect", "showObjects", "picture", "night", "dots"].every((k) => out.rows.includes(k)) &&
+    !out.error && out.buttons && [A, B].every((id) => out.buttons.includes(id)) && out.buttons.length > 2 && /* (and an OAK camera an earlier step made up, when it's still listed) */ out.seen && out.opened && ["model", "hands", "depth", "fps", "detect", "showObjects", "picture", "night", "dots"].every((k) => out.rows.includes(k)) &&
       out.before.a.showObjects === true && out.set.a.showObjects === false && out.set.b.showObjects === true && !("showObjects" in sa) &&
       out.before.a && out.before.a.night === "auto" && out.before.a.hands === 2 && out.before.a.depth === true && out.before.webcam === undefined &&
       out.refused.join() === "400,400,400" &&
@@ -6169,6 +6169,8 @@ async function checkRemoteLauncher(js) {
       // name; its own switch, then the one for every computer, hide them (remembered); on again.
       const key = new URL(keyed.url).hash.replace("#k=", "");
       const command = (body) => fetch(`http://127.0.0.1:${port}/api/command`, { method: "POST", headers: { "X-Key": key, "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
+      // (its two OAK cameras picked here: the webcam's own checks before this one leave only the webcam picked)
+      for (const id of ["oak:SIMULATED-OAK-A", "oak:SIMULATED-OAK-B"]) await command({ action: "pick", pick: { id, use: true } });
       await command({ action: "mode", mode: "freeform" });
       out.camerasOn = await command({ action: "cameras" });
       await win.loadURL(launcherUrl);
@@ -9013,7 +9015,8 @@ async function checkOptiTrack(js) {
 //    Record and Several cameras; remote recording on; no camera until it's asked).
 //  - Recording Converter: the Recording Converter, Annotate in it, and its own check (viewer.js
 //    selfTest: a recording converted to every motion format and read back).
-//  - 3D Models and Plant & Fungus Namer: each its page alone, opened by the app's first page, and its own check.
+//  - 3D Models, Plant & Fungus Namer, Sign Reader and Recipe Builder: each its page alone, opened by the app's first page,
+//    and its own check.
 async function checkOwnApps() {
   const open = async (page) => {
     const win = new BrowserWindow({
@@ -9190,6 +9193,40 @@ async function checkOwnApps() {
     }
   }
 
+  // Recipe Builder (its own app, 2026-12-31): the same, and its own check: a video of three colours, which no page can play,
+  // opened as a copy, a recipe of them found in it with the model as the app gets it, and the page made of it and saved.
+  {
+    const win = new BrowserWindow({ show: false, width: 920, height: 960, webPreferences: OWN_PAGE });
+    const js = (code) => win.webContents.executeJavaScript(code, true);
+    const vid = path.join(outDir, "self-test.y4m"), saved = path.join(outDir, "Self-test.html");
+    let models = null;
+    try {
+      models = await serveModels();
+      const landed = new Promise((resolve) => win.webContents.on("did-finish-load", () => win.webContents.getURL().endsWith("/recipe-builder.html") && resolve(true)));
+      win.loadURL("app://hand-tracker/recipe-builder-app.html").catch(() => {});
+      out.recipes = { landed: await Promise.race([landed, sleep(15000).then(() => false)]) };
+      // (its video put on disk, where the app's own ffmpeg reads it)
+      fs.writeFileSync(vid, Buffer.from(await js(`(async () => {
+        ${UNTIL}
+        await until(() => window.RecipeBuilder);
+        const url = await new Promise((r) => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(RecipeBuilder.colours()); });
+        return url.slice(url.indexOf(",") + 1);
+      })()`), "base64"));
+      Object.assign(out.recipes, await js(`(async () => {
+        const r = { title: document.title, heading: document.querySelector("h1").textContent, back: !!document.querySelector("a.back-link") };
+        r.selfTest = await RecipeBuilder.selfTest({ path: ${JSON.stringify(vid)} });
+        return r;
+      })()`));
+      out.recipes.canGoBack = (win.webContents.navigationHistory || win.webContents).canGoBack();
+      out.recipes.saved = fs.existsSync(saved) && fs.statSync(saved).size;
+    } catch (err) {
+      out.recipes = { ...(out.recipes || {}), error: String((err && err.message) || err) };
+    } finally {
+      win.destroy();
+      if (models) models.close();
+    }
+  }
+
   // The library Hand Tracker and 3D Models share on a computer (electron/model-store.js; the user: "Share on
   // computers"): two stores on one folder, as the two apps are: what one keeps the other lists and reads, and is told
   // of; taken out by one, gone for the other; no file half written left behind; a name that isn't a model's refused.
@@ -9319,6 +9356,11 @@ async function checkOwnApps() {
     !sg.error && sg.landed && sg.title === "Sign Reader" && sg.heading === "Sign Reader" && !sg.back &&
       sg.selfTest && sg.selfTest.ok === true && sg.selfTest.ownApp === true && sg.selfTest.models === "ready" && sg.selfTest.full && sg.selfTest.window && sg.selfTest.read && sg.selfTest.read.sign === 73,
     JSON.stringify(sg));
+  const rc = out.recipes || {}, rs = rc.selfTest || {};
+  check("Recipe Builder (Windows, Mac, Linux): its first page opens its page as the app's (no way back to a tracker); its own check: a video no page can play opened as a copy, each step of a recipe found in it with the model, in the recipe's order, and the page made of them and saved",
+    !rc.error && rc.landed && rc.title === "Recipe Builder" && rc.heading === "Recipe Builder" && !rc.back && !rc.canGoBack &&
+      rs.ok === true && rs.ownApp === true && /^3 steps found/.test(rs.said) && rs.found.every(Boolean) && rc.saved === rs.page && rs.page > 1000,
+    JSON.stringify(rc));
   const md = out.models || {}, ss = out.sharedStore || {}, sp = out.sharedPage || {};
   check("3D Models (Windows, Mac, Linux): its first page opens the 3D Models page as the app's (no way back to a tracker), with its computers and Cluster's devices (each a window of its own), the library it shares; its own check: a box from an STL kept, read back, shown, saved in every format and taken out",
     !md.error && md.landed && md.title === "3D Models" && !md.back && md.menu && md.computers === "remote.html _blank" && md.cluster === "cluster.html?in=3d-models _blank" && md.shared === true &&

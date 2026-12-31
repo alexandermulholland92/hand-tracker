@@ -19,6 +19,7 @@
  *   node scripts/build-web.js --plants --out <dir>       # Plant & Fungus Namer on a phone: its first page as
  *                                                       # index.html, and only its files
  *   node scripts/build-web.js --signs --out <dir>        # Sign Reader on a phone, the same way
+ *   node scripts/build-web.js --recipes --out <dir>      # Recipe Builder on a phone, the same way
  *   node scripts/build-web.js --play --out <dir>         # Hand Tracker for Google Play (the Android
  *                                                       # "play" flavor, scripts/build-play.js): all of
  *                                                       # it but the hidden dashboard features
@@ -56,7 +57,8 @@ const APP_FILES = [
   "sign-reader.html", "sign-reader-page.js", "sign-reader.js", "sign-reader-worker.js", "sign-stream.js", "sign-points.js", "sign-words.js", "sign-sentences.js",
   "sign-reader-app.html", "sign-reader-app.js", "body-finder-worker.js", "models/pose_landmarker_lite.task", "models/face_landmarker.task",
   "sign-crops.js", "sign-translator.js", "sign-translator-worker.js", "sign-translator-page.js", "sign-remote.js", // (its full translation, an add-on)
-  "recipe-builder.html", "recipe-builder-page.js", // (Recipe Builder: its page; its card and the rest are below; 2026-12-30)
+  // (Recipe Builder: its page, and its own app's first page; its card and the rest are below; 2026-12-30)
+  "recipe-builder.html", "recipe-builder-page.js", "recipe-builder-app.html", "recipe-builder-app.js",
   "remote-recording.html", "remote-recording.js", "recording-converter.html", "recording-converter.js",
   "3d-models.html", "3d-models.js", // (3D Models' own app: its first page, 2026-12-02)
   "cluster.html", "cluster.js", // (Cluster's own app, on phones too)
@@ -106,6 +108,12 @@ const SIGNS_FILES = ["favicon.png", "apple-touch-icon.png", "sign-reader-app.js"
   "sign-crops.js", "sign-translator.js", "sign-translator-worker.js", "sign-translator-page.js", "model-remote.js", "sign-remote.js",
   "hand-tracker.js", "hands-cpu-worker.js", "tflite-onnx.js", "wasm-memory.js", "app-parts.js", "body-tracker.js", "body-finder-worker.js", "models/pose_landmarker_lite.task", "models/face_landmarker.task",
   "sentry-models.js", "mobile-bridge.js", "screen-modes.js", "glasses.js", "glasses-view.js", "theme.css", "appearance.js"];
+// Recipe Builder on a phone (the Android app's "recipes" flavor, the iPhone's ios-variant.js recipes): the same way, with
+// ONNX Runtime for its model and the video converter, which every page it makes needs, in the app (its parts: writeSplit).
+const RECIPES = process.argv.includes("--recipes");
+const RECIPES_FILES = ["favicon.png", "apple-touch-icon.png", "recipe-builder-app.js", "recipe-builder.html", "recipe-builder-page.js", "recipe-ui.js", "recipe-core.js", "recipe-finder.js", "recipe-worker.js", "wasm-memory.js",
+  "export-ui.js", "video-formats.js", "video-native.js", "app-parts.js", "video-convert.js", "sentry-models.js", "mobile-bridge.js", "theme.css", "appearance.js"];
+const RECIPES_LIBRARIES = (list) => [...PLANTS_LIBRARIES(list), ...list.filter((rel) => rel.startsWith("node_modules/@ffmpeg/"))];
 const SIGNS_LIBRARIES = (list) => [...HAND_MOUSE_LIBRARIES(list), ...list.filter((rel) => rel.startsWith("node_modules/@mediapipe/tasks-vision/"))];
 const PLANTS_LIBRARIES = (list) => list.filter((rel) => rel.startsWith("node_modules/onnxruntime-web/dist/"));
 // (with ONNX Runtime's WebAssembly build: the hands found on the processor where there's no WebGL, hands-cpu-worker.js)
@@ -204,6 +212,7 @@ const pages = HAND_MOUSE ? [["hand-mouse.html", "index.html"], ...HAND_MOUSE_FIL
   : CLUSTER ? [["cluster.html", "index.html"], ...CLUSTER_FILES.map((f) => [f, f])]
   : PLANTS ? [["plant-fungus-namer.html", "index.html"], ...PLANTS_FILES.map((f) => [f, f])]
   : SIGNS ? [["sign-reader-app.html", "index.html"], ...SIGNS_FILES.map((f) => [f, f])]
+  : RECIPES ? [["recipe-builder-app.html", "index.html"], ...RECIPES_FILES.map((f) => [f, f])]
   : [...APP_FILES.filter((f) => !(PLAY && PLAY_LEFT_OUT.includes(f))), ...(arg("--website") ? WEBSITE_FILES : [])].map((f) => [f, f]);
 for (const [from, rel] of pages) {
   // Pictures byte for byte: read as text, every byte over 127 became three (U+FFFD), which broke the
@@ -224,7 +233,7 @@ for (const [from, rel] of pages) {
   }
   write(rel, Buffer.from(text, "utf8"));
 }
-for (const rel of HAND_MOUSE ? HAND_MOUSE_LIBRARIES(LIBRARY_FILES) : PLANTS ? PLANTS_LIBRARIES(LIBRARY_FILES) : SIGNS ? SIGNS_LIBRARIES(LIBRARY_FILES) : CLUSTER ? [] : LIBRARY_FILES) write(vendorPath(rel), read(rel));
+for (const rel of HAND_MOUSE ? HAND_MOUSE_LIBRARIES(LIBRARY_FILES) : PLANTS ? PLANTS_LIBRARIES(LIBRARY_FILES) : SIGNS ? SIGNS_LIBRARIES(LIBRARY_FILES) : RECIPES ? RECIPES_LIBRARIES(LIBRARY_FILES) : CLUSTER ? [] : LIBRARY_FILES) write(vendorPath(rel), read(rel));
 
 // The website's pages name their scripts and stylesheets with a version ("?v=" and the start of the file's checksum),
 // and its scripts their workers and what those load: Cloudflare keeps a .js or .css file in a visitor's browser for 4
@@ -268,8 +277,9 @@ function versionNames() {
 }
 if (arg("--website")) versionNames();
 
-if (HAND_MOUSE || CLUSTER || PLANTS || SIGNS) {
-  console.log(`${path.relative(ROOT, OUT)}/ ready (${HAND_MOUSE ? "Hand Mouse" : PLANTS ? "Plant & Fungus Namer" : SIGNS ? "Sign Reader" : "Cluster"}): ${count} files, ${(bytes / 1024 / 1024).toFixed(1)} MB`);
+if (HAND_MOUSE || CLUSTER || PLANTS || SIGNS || RECIPES) {
+  if (RECIPES) writeSplit();
+  console.log(`${path.relative(ROOT, OUT)}/ ready (${HAND_MOUSE ? "Hand Mouse" : PLANTS ? "Plant & Fungus Namer" : SIGNS ? "Sign Reader" : RECIPES ? "Recipe Builder" : "Cluster"}): ${count} files, ${(bytes / 1024 / 1024).toFixed(1)} MB`);
   process.exit(0);
 }
 // The website's own copies of the models a page can't download from GitHub (sentry-models.js's with a site: the plant
@@ -300,15 +310,18 @@ async function websiteModels(dir) {
 }
 
 for (const rel of GUNZIP_FILES) write(vendorPath(rel).replace(/\.gz$/, ""), zlib.gunzipSync(read(rel)));
-for (const rel of SPLIT_FILES) {
-  const data = read(rel);
-  const parts = [];
-  for (let at = 0, n = 1; at < data.length; at += PART_BYTES, n++) {
-    const name = `${path.basename(rel)}.part${n}`;
-    write(path.join(path.dirname(vendorPath(rel)), name), data.subarray(at, at + PART_BYTES));
-    parts.push(name);
+writeSplit();
+function writeSplit() {
+  for (const rel of SPLIT_FILES) {
+    const data = read(rel);
+    const parts = [];
+    for (let at = 0, n = 1; at < data.length; at += PART_BYTES, n++) {
+      const name = `${path.basename(rel)}.part${n}`;
+      write(path.join(path.dirname(vendorPath(rel)), name), data.subarray(at, at + PART_BYTES));
+      parts.push(name);
+    }
+    write(`${vendorPath(rel)}.json`, Buffer.from(JSON.stringify({ size: data.length, parts })));
   }
-  write(`${vendorPath(rel)}.json`, Buffer.from(JSON.stringify({ size: data.length, parts })));
 }
 
 (arg("--website") ? websiteModels(path.resolve(arg("--website"))) : Promise.resolve())
