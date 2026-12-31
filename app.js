@@ -1967,7 +1967,7 @@
   async function main() {
     // (Cluster Call, Cluster, 3D Models, Plant & Fungus Namer and Sign Reader at the top: Hand Tracker's, not Remote
     // Recording's rig, which shows this page too)
-    if (/[?&]rig=1(&|$)/.test(location.search)) for (const id of ["clusterCallLink", "clusterLink", "modelsLink", "plantsLink", "signsLink"]) if (document.getElementById(id)) document.getElementById(id).hidden = true;
+    if (/[?&]rig=1(&|$)/.test(location.search)) for (const id of ["clusterCallLink", "clusterLink", "modelsLink", "plantsLink", "signsLink", "recipesLink"]) if (document.getElementById(id)) document.getElementById(id).hidden = true;
     videoFileInput.accept = VideoFormats.IMPORT_ACCEPT;
     setToggle(overlayToggle, overlayOn, "Overlay");
     setToggle(mirrorToggle, mirrorOn, "Mirror");
@@ -1987,8 +1987,8 @@
         viewerLink.removeAttribute("target");
         viewerLink.textContent = "Recording Converter";
       }
-      // (3D Models, Plant & Fungus Namer and Sign Reader too: each has its own way back)
-      for (const [id, name] of [["modelsLink", "3D Models"], ["plantsLink", "Plant & Fungus Namer"], ["signsLink", "Sign Reader"]]) {
+      // (3D Models, Plant & Fungus Namer, Sign Reader and Recipe Builder too: each has its own way back)
+      for (const [id, name] of [["modelsLink", "3D Models"], ["plantsLink", "Plant & Fungus Namer"], ["signsLink", "Sign Reader"], ["recipesLink", "Recipe Builder"]]) {
         const link = document.getElementById(id);
         if (!link) continue;
         link.removeAttribute("target");

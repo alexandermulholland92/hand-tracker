@@ -56,6 +56,7 @@ const APP_FILES = [
   "sign-reader.html", "sign-reader-page.js", "sign-reader.js", "sign-reader-worker.js", "sign-stream.js", "sign-points.js", "sign-words.js", "sign-sentences.js",
   "sign-reader-app.html", "sign-reader-app.js", "body-finder-worker.js", "models/pose_landmarker_lite.task", "models/face_landmarker.task",
   "sign-crops.js", "sign-translator.js", "sign-translator-worker.js", "sign-translator-page.js", "sign-remote.js", // (its full translation, an add-on)
+  "recipe-builder.html", "recipe-builder-page.js", // (Recipe Builder: its page; its card and the rest are below; 2026-12-30)
   "remote-recording.html", "remote-recording.js", "recording-converter.html", "recording-converter.js",
   "3d-models.html", "3d-models.js", // (3D Models' own app: its first page, 2026-12-02)
   "cluster.html", "cluster.js", // (Cluster's own app, on phones too)

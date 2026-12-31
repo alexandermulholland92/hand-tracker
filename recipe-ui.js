@@ -1,6 +1,6 @@
 /**
- * recipe-ui.js — the Recording Converter's Recipe page: a video of a dish being cooked and its recipe, made into one page
- * with a short clip next to each step. The recipe's pasted beside the video; its steps are found in the video on this
+ * recipe-ui.js — the recipe's card, on Recipe Builder's page (recipe-builder.html) and in the Recording Converter: a video
+ * of a dish being cooked and its recipe, made into one page with a short clip next to each step. The recipe's pasted beside the video; its steps are found in the video on this
  * device (recipe-finder.js) or set by hand; each clip can be played and moved; and the page (recipe-core.js) is saved as
  * one HTML file with the clips inside, which opens in any browser with nothing else. On every device: the clips are cut
  * by the computer apps' own ffmpeg, elsewhere by ffmpeg.wasm (video-convert.js).

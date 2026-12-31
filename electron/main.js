@@ -99,6 +99,7 @@ const PAGES = new Map([
   ["models.html", { width: 1240, height: 900 }], // (3D Models: 2026-12-01)
   ["plant-namer.html", { width: 940, height: 960 }], // (Plant & Fungus Namer: 2026-12-23)
   ["sign-reader.html", { width: 940, height: 960 }], // (Sign Reader: 2026-12-25)
+  ["recipe-builder.html", { width: 920, height: 960 }], // (Recipe Builder: 2026-12-30)
 ]);
 // Keys that work even while the app is minimized: the hand mouse and the floating keyboard on/off.
 const SHORTCUTS = { mouse: "CommandOrControl+Alt+M", keyboard: "CommandOrControl+Alt+K" };
