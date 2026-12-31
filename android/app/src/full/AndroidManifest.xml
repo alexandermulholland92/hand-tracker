@@ -10,10 +10,10 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Hand Tracker's own apps with calls (signed with the same key) asking each other which takes them. -->
     <permission
-        android:name="com.handtracker.permission.CALL_HOST"
+        android:name="${ownPermission}.CALL_HOST"
         android:label="Hand Tracker's apps' calls"
         android:protectionLevel="signature" />
-    <uses-permission android:name="com.handtracker.permission.CALL_HOST" />
+    <uses-permission android:name="${ownPermission}.CALL_HOST" />
     <!-- 3D Models' AR (src/ar: Google's ARCore): optional, so the app still installs on phones without it -->
     <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
     <queries>
@@ -43,7 +43,7 @@
             android:name=".CallHostProvider"
             android:authorities="${applicationId}.callhost"
             android:exported="true"
-            android:permission="com.handtracker.permission.CALL_HOST" />
+            android:permission="${ownPermission}.CALL_HOST" />
         <!-- 3D Models' AR (src/ar): a model seen in the room, and an object scanned with the phone's depth -->
         <meta-data android:name="com.google.ar.core" android:value="optional" />
         <activity

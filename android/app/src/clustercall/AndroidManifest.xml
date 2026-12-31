@@ -6,17 +6,17 @@
      goes on (ClusterCallPlugin.java). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-    <permission android:name="com.handtracker.permission.APP_STATE" tools:node="remove" />
-    <uses-permission android:name="com.handtracker.permission.APP_STATE" tools:node="remove" />
+    <permission android:name="${ownPermission}.APP_STATE" tools:node="remove" />
+    <uses-permission android:name="${ownPermission}.APP_STATE" tools:node="remove" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Hand Tracker and Cluster have its calls too (their Cluster Call page, Cluster's Call tab): which of the phone's
          apps with calls takes them, asked between them (CallHostProvider.java, a signature permission). -->
     <permission
-        android:name="com.handtracker.permission.CALL_HOST"
+        android:name="${ownPermission}.CALL_HOST"
         android:label="Hand Tracker's apps' calls"
         android:protectionLevel="signature" />
-    <uses-permission android:name="com.handtracker.permission.CALL_HOST" />
+    <uses-permission android:name="${ownPermission}.CALL_HOST" />
     <queries>
         <package android:name="com.handtracker.app" />
         <package android:name="com.handtracker.cluster" />
@@ -49,6 +49,6 @@
             android:name=".CallHostProvider"
             android:authorities="${applicationId}.callhost"
             android:exported="true"
-            android:permission="com.handtracker.permission.CALL_HOST" />
+            android:permission="${ownPermission}.CALL_HOST" />
     </application>
 </manifest>

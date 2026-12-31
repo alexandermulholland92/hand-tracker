@@ -9,8 +9,8 @@ import android.os.Bundle;
 
 /**
  * Which of the phone's apps with calls takes them (CallHost.java): how this one is, and what it's asked by the others.
- * Only Hand Tracker's own apps may ask: they're signed with the same key (the signature permission
- * com.handtracker.permission.CALL_HOST).
+ * Only Hand Tracker's own apps may ask: they're signed with the same key (the signature permission this provider has in
+ * the app's manifest, CALL_HOST).
  *   call("state") -> { ok, app, open, inCall, host, background, running }
  *   call("letGo") -> { ok } (it stops taking calls, unless it's in one: { ok: false, inCall: true })
  *   call("poke") -> { ok } (it looks again now)
@@ -24,7 +24,8 @@ public class CallHostProvider extends ContentProvider {
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
-        if (getContext() == null || getContext().checkCallingPermission(CallHost.PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+        String own = getReadPermission(); // (its name: the manifest's, build.gradle's ownPermission)
+        if (getContext() == null || own == null || getContext().checkCallingPermission(own) != PackageManager.PERMISSION_GRANTED) {
             throw new SecurityException("Only Hand Tracker's own apps ask this.");
         }
         return CallHost.answer(getContext(), method);

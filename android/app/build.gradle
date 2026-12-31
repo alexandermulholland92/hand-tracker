@@ -52,7 +52,12 @@ android {
         // The commit a GitHub build is made from (empty for one made here), in each app's manifest:
         // Cluster tells from it whether the "Latest build" release is newer (AppUpdates.java).
         def sha = System.getenv("GITHUB_SHA") ?: ""
-        manifestPlaceholders = [buildCommit: (sha ==~ /[0-9a-f]{40}/) ? sha : ""]
+        // How the names of the apps' own permissions start (APP_STATE and CALL_HOST in their manifests). Android lets
+        // only apps signed with the same key declare the same one, and Google signs its copy of Hand Tracker with
+        // another: with one name for both, Google Play's Hand Tracker and Cluster each refused to install beside the
+        // other (INSTALL_FAILED_DUPLICATE_PERMISSION; the user, 2026-12-30). So Google Play's has its own (play,
+        // below), and the two must stay different.
+        manifestPlaceholders = [buildCommit: (sha ==~ /[0-9a-f]{40}/) ? sha : "", ownPermission: "com.handtracker.github.permission"]
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -127,6 +132,8 @@ android {
             // Google Play's own count of its uploads (each upload needs a higher one; the user, 2026-12-02: 2 for the
             // second bundle). The APKs installed yourself keep defaultConfig's.
             versionCode 3
+            // (the names it was published with, and its alone since 2026-12-30: defaultConfig's ownPermission)
+            manifestPlaceholders = [ownPermission: "com.handtracker.permission"]
         }
     }
     sourceSets {

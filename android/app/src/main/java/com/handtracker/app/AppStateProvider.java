@@ -14,11 +14,10 @@ import android.os.SystemClock;
  * (remote-record-ui.js, through RigServerPlugin.setBusy) as it starts, and every 30 seconds while it
  * records or saves; it counts as busy until 2 minutes after the last time it said so (the take's
  * files written meanwhile, or a page that went away). Only Hand Tracker's own apps may ask: they're
- * signed with the same key (the signature permission com.handtracker.permission.APP_STATE).
+ * signed with the same key (the signature permission this provider has in the app's manifest, APP_STATE).
  *   call("busy") -> { busy }
  */
 public class AppStateProvider extends ContentProvider {
-    static final String PERMISSION = "com.handtracker.permission.APP_STATE";
     private static final long GRACE_MS = 2 * 60 * 1000;
     private static volatile long busyAt = -1;
 
@@ -37,7 +36,8 @@ public class AppStateProvider extends ContentProvider {
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
-        if (getContext() == null || getContext().checkCallingPermission(PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+        String own = getReadPermission(); // (its name: the manifest's, build.gradle's ownPermission)
+        if (getContext() == null || own == null || getContext().checkCallingPermission(own) != PackageManager.PERMISSION_GRANTED) {
             throw new SecurityException("Only Hand Tracker's own apps ask this.");
         }
         Bundle out = new Bundle();
