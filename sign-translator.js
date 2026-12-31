@@ -347,6 +347,7 @@
     try {
       const open = once(video, "loadeddata", 20000, "the video took too long to open");
       video.src = url;
+      video.load(); // (an iPhone reads only a video's length, and never its pictures, until it's told to load or play)
       await Promise.all([open, engine.open((text) => tell({ waiting: text }))]); // (another computer: what it's doing first)
       if (!video.videoWidth) throw new Error("there's no picture in that video that this device can show");
       if (!Number.isFinite(video.duration)) {

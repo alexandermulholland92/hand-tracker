@@ -417,6 +417,7 @@
     el.onerror = failed;
     if (clip) video.loop = true;
     el.src = fileUrl;
+    if (clip) video.load(); // (an iPhone reads only a video's length, and never its pictures, until it's told to load or play)
   }
 
   const clock = (s) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}` : "–");

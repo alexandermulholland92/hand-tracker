@@ -201,6 +201,7 @@
     video.muted = true;
     video.playsInline = true;
     video.src = URL.createObjectURL(file);
+    video.load(); // (an iPhone reads only a video's length, and never its pictures, until it's told to load or play)
     try {
       await new Promise((resolve, reject) => {
         video.onloadedmetadata = resolve;
