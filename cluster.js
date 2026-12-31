@@ -2597,8 +2597,11 @@
       return isNaN(d) ? "" : d.toLocaleDateString([], { month: "short", day: "numeric" });
     };
     const mb = (n) => (n / 1e6).toFixed(n < 1e7 ? 1 : 0);
+    // (a copy that isn't GitHub's, such as Google Play's Hand Tracker: signed with another key, so none of GitHub's builds
+    // goes over it: Google Play updates its own; AppUpdates.elsewhere)
+    const elsewhere = (a) => !!a.installed && typeof a.elsewhere === "string";
     // (an app with no build stamp, from before apps had one, counts as newest once put on after the build came out)
-    const newer = (a) => !!(a.installed && st.latest && st.latest.apps[a.pkg] && (a.commit ? a.commit !== st.latest.commit : !(a.updated >= Date.parse(st.latest.published))));
+    const newer = (a) => !!(a.installed && !elsewhere(a) && st.latest && st.latest.apps[a.pkg] && (a.commit ? a.commit !== st.latest.commit : !(a.updated >= Date.parse(st.latest.published))));
     const missing = (a) => !!(!a.installed && st.latest && st.latest.apps[a.pkg]);
     const names = (pkgs) => pkgs.map((p) => (st.apps.find((a) => a.pkg === p) || { name: p }).name).join(", ");
     const build = () => (st.latest ? `build ${short(st.latest.commit)}${st.latest.published ? `, ${day(st.latest.published)}` : ""}` : "");
@@ -2804,14 +2807,16 @@
       const again = el("button", { textContent: "Look again", disabled: st.busy });
       again.onclick = () => look();
       const rows = st.apps.map((a) => {
-        const here = !a.installed ? "not on this phone" : a.commit ? `this phone: build ${short(a.commit)}` : `this phone: an older build${a.updated ? ` (from ${day(a.updated)})` : ""}`;
+        const here = !a.installed ? "not on this phone"
+          : elsewhere(a) ? (a.elsewhere ? `this phone: from ${a.elsewhere}, which updates it` : "this phone: a copy signed with another key (uninstall it to have GitHub's)")
+            : a.commit ? `this phone: build ${short(a.commit)}` : `this phone: an older build${a.updated ? ` (from ${day(a.updated)})` : ""}`;
         const line = st.line[a.pkg];
         let button = null;
         if (newer(a) || missing(a)) {
           button = el("button", { textContent: a.installed ? "Update" : "Install", disabled: st.busy });
           button.onclick = () => update([a.pkg]);
         }
-        const state = a.installed && st.latest && !newer(a) && st.latest.apps[a.pkg] ? " · up to date"
+        const state = elsewhere(a) ? "" : a.installed && st.latest && !newer(a) && st.latest.apps[a.pkg] ? " · up to date"
           : newer(a) ? (st.silent && a.ours ? " · updates by itself" : " · Android asks once: Update") : "";
         return el("div", { className: "app-row" },
           el("div", { className: "what" }, el("b", {}, a.name), ` — ${here}${state}`, line ? el("div", { className: "line" + (line.bad ? " bad" : "") }, line.text) : null),

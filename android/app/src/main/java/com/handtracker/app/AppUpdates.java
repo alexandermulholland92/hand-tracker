@@ -134,6 +134,9 @@ final class AppUpdates {
                 o.put("self", a[0].equals(ctx.getPackageName()));
                 // (whether Cluster installed it last: then it updates without asking, from Android 12)
                 o.put("ours", ours(ctx, a[0]));
+                // (one that isn't GitHub's: left alone, here and on the page)
+                String from = elsewhere(ctx, a[0]);
+                if (from != null) o.put("elsewhere", from);
             } catch (PackageManager.NameNotFoundException e) {
                 o.put("installed", false);
             }
@@ -150,6 +153,17 @@ final class AppUpdates {
 
     static boolean ours(Context ctx, String pkg) {
         return pkg.equals(ctx.getPackageName()) || ctx.getPackageName().equals(installerOf(ctx.getPackageManager(), pkg));
+    }
+
+    // Where the copy on this phone comes from when it isn't one of GitHub's builds: "Google Play", or "" for anywhere
+    // else; null for GitHub's, signed with the same key as this Cluster. Android puts no app over one signed with
+    // another key, so GitHub's builds can't update such a copy: Google Play updates its own, and any other has to be
+    // uninstalled first (the user, 2026-12-30, of Google Play's Hand Tracker, which Cluster offered an update that
+    // failed: "yes fix it").
+    static String elsewhere(Context ctx, String pkg) {
+        PackageManager pm = ctx.getPackageManager();
+        if (pm.checkSignatures(ctx.getPackageName(), pkg) != PackageManager.SIGNATURE_NO_MATCH) return null;
+        return "com.android.vending".equals(installerOf(pm, pkg)) ? "Google Play" : "";
     }
 
     @SuppressWarnings("deprecation")
@@ -395,6 +409,9 @@ final class AppUpdates {
                 try {
                     JSONObject asset = assets.optJSONObject(pkg);
                     if (asset == null) throw new Exception("It isn't in GitHub's newest build.");
+                    // (before its download: it couldn't go over this one)
+                    String from = elsewhere(ctx, pkg);
+                    if (from != null) throw new Exception(from.isEmpty() ? "This phone's copy is signed with another key: uninstall it to have GitHub's." : "This phone's copy is from " + from + ", which updates it.");
                     progress.tell(pkg, "download", 0, asset.optLong("size", -1), null);
                     File apk = download(ctx, pkg, asset, progress);
                     progress.tell(pkg, "install", apk.length(), apk.length(), null);
@@ -537,7 +554,7 @@ final class AppUpdates {
             for (int i = 0; i < apps.length(); i++) {
                 JSONObject a = apps.getJSONObject(i);
                 String pkg = a.getString("pkg");
-                if (!a.optBoolean("installed") || upToDate(a, latest) || !assets.has(pkg)) continue;
+                if (!a.optBoolean("installed") || a.has("elsewhere") || upToDate(a, latest) || !assets.has(pkg)) continue;
                 if (checked.contains(pkg)) {
                     checking.add(a.getString("name"));
                     continue;

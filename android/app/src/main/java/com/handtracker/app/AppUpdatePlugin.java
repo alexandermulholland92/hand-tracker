@@ -26,8 +26,9 @@ import java.util.concurrent.Executors;
  * Tracker apps, itself too, from GitHub's "Latest build" release (AppUpdates.java; cluster.js:
  * This phone's apps). They also update by themselves on Wi-Fi, a look every 10 minutes, unless the
  * phone is recording (AppUpdateJob.java).
- *   apps() -> { apps: [{ pkg, name, installed, commit, updated, self, ours }], canInstall,
+ *   apps() -> { apps: [{ pkg, name, installed, commit, updated, self, ours, elsewhere }], canInstall,
  *       recording (an app's name, or null), auto (what the last look did), silent (Android 12+) }
+ *       (elsewhere: only on a copy that isn't GitHub's, "Google Play" or "", which Cluster leaves alone)
  *   latest() -> { commit, published, apps: { pkg: { asset, size, sha256, url } } } (GitHub's API asked only
  *       for a build not seen yet: AppUpdates.latest(ctx))
  *   install({ pkgs, force? }) -> { done: [pkg], failed: [{ pkg, error }], asks: [pkg] }: each

@@ -76,6 +76,8 @@ Hand Tracker page. Hand Tracker's own Cluster page has none.
     didn't install itself, or installs one. Until then, those apps wait for **Update**, with a
     notification once for each build. From Android 12, an app Cluster installed updates without
     asking after that.
+  - **A copy from Google Play** is left alone: it's signed with another key, so none of GitHub's builds
+    can go over it, and Google Play updates it. To have GitHub's Hand Tracker instead, uninstall it first.
   - Each app's build is in its manifest (`com.handtracker.build`, the GitHub commit it was made from;
     `android/app/build.gradle`). An app from before that shows as "an older build".
 - **iPhone:** an app can't install apps there, so only a notice that a newer build is out (one with

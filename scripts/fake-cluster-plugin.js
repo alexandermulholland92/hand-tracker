@@ -74,8 +74,8 @@ window.Capacitor = {
 };
 
 // Cluster's AppUpdates plugin (AppUpdatePlugin.java) on Android, when FAKE_APPS is set: this phone's
-// apps (FAKE_APPS: [{ pkg, name, installed, commit, updated, ours }], kept here: an install gives an app
-// the newest build), GitHub's newest build (FAKE_LATEST), and installs in AppUpdates.APPS' order
+// apps (FAKE_APPS: [{ pkg, name, installed, commit, updated, ours, elsewhere }], kept here: an install gives an app
+// the newest build, but one from elsewhere, such as Google Play's, takes none), GitHub's newest build (FAKE_LATEST), and installs in AppUpdates.APPS' order
 // (Cluster last), with its "progress" as they go; recorded in window.__appInstalls, and the notifications
 // asked for in window.__notices. window.__appRecording: an app recording now (it refuses then, as the
 // plugin does); window.__appAuto: what the hourly look did last. FAKE_PLATFORM=ios: Cluster's iPhone
@@ -101,7 +101,14 @@ if (process.env.FAKE_APPS && platform === "android") {
       const list = ORDER.filter((p) => pkgs.includes(p));
       window.__appInstalls.push(list);
       const done = [];
+      const failed = [];
       for (const pkg of list) {
+        const { elsewhere } = apps.find((a) => a.pkg === pkg) || {};
+        if (elsewhere !== undefined) {
+          failed.push({ pkg, error: `This phone's copy is from ${elsewhere}, which updates it.` });
+          tellApps({ pkg, stage: "failed", got: 0, size: 0, error: failed[failed.length - 1].error });
+          continue;
+        }
         const size = latest.apps[pkg].size;
         tellApps({ pkg, stage: "download", got: Math.round(size / 2), size });
         await new Promise((r) => setTimeout(r, 50));
@@ -110,7 +117,7 @@ if (process.env.FAKE_APPS && platform === "android") {
         done.push(pkg);
         tellApps({ pkg, stage: "done", got: 0, size: 0 });
       }
-      return { done, failed: [] };
+      return { done, failed };
     },
     async allowInstalls() {},
     // (Hand Tracker ↗: an app started, if it's here; recorded in window.__appLaunches)

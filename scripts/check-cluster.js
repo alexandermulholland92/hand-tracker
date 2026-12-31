@@ -992,6 +992,41 @@ app.whenReady().then(async () => {
     check("Install: an app not on this phone put on it", !!installedOne, (await installs()) + " | " + (await appList()));
     check("...and with nothing older left, no notice", await until(() => hjs("document.getElementById('appNotice').hidden && document.getElementById('phoneAppsBtn').textContent === \"This phone's apps\"")));
     handset.destroy();
+    // A copy from Google Play (the user, 2026-12-30, told that Cluster offers GitHub's update for Google Play's Hand
+    // Tracker, which fails: "yes fix it"): signed with another key, so Cluster leaves it alone, as any copy that isn't
+    // GitHub's, and the others update as before
+    const older = Date.now() - 86400000;
+    process.env.FAKE_APPS = JSON.stringify([
+      { pkg: "com.handtracker.app", name: "Hand Tracker", installed: true, commit: OLD, updated: older, elsewhere: "Google Play" },
+      { pkg: "com.handtracker.mouse", name: "Hand Mouse", installed: true, commit: NEW, updated: Date.now(), ours: true },
+      { pkg: "com.handtracker.converter", name: "Recording Converter", installed: true, commit: OLD, updated: older, elsewhere: "" },
+      { pkg: "com.handtracker.cluster", name: "Cluster", installed: true, commit: OLD, updated: older, self: true, ours: true },
+    ]);
+    const played = new BrowserWindow({ show: false, width: 400, height: 860, webPreferences: { preload: path.join(__dirname, "fake-cluster-plugin.js"), contextIsolation: false, sandbox: false } });
+    await played.loadURL("app://hand-tracker/cluster.html");
+    const gjs = (code) => played.webContents.executeJavaScript(code, true);
+    await gjs("window.confirm = () => true; null");
+    const playNotice = await until(() => gjs("!document.getElementById('appNotice').hidden && document.getElementById('appNotice').innerText"), 20000);
+    check("Google Play's Hand Tracker on the phone: the notice names only the older apps that are GitHub's",
+      !!playNotice && /are out \(build bbbbbbb[^)]*\): Cluster\./.test(playNotice) && !/Hand Tracker|Recording Converter/.test(playNotice.replace("Hand Tracker apps", "")) &&
+        /\(1 newer\)/.test(await gjs("document.getElementById('phoneAppsBtn').textContent")), playNotice);
+    await gjs("[...document.querySelectorAll('#appNotice button')].find((b) => b.textContent === 'See all').click(); null");
+    const playRows = await until(async () => {
+      const rows = await gjs("[...document.querySelectorAll('#phoneAppsBox .app-row')].map((r) => [r.querySelector('.what').innerText.trim(), [...r.querySelectorAll('button')].map((b) => b.textContent).join()])");
+      return rows.length === 4 && /up to date/.test(rows[1][0]) && rows;
+    });
+    check("...its row says Google Play updates it, with no Update; another copy that isn't GitHub's says what helps",
+      !!playRows && playRows[0].join("|") === "Hand Tracker — this phone: from Google Play, which updates it|" &&
+        playRows[2].join("|") === "Recording Converter — this phone: a copy signed with another key (uninstall it to have GitHub's)|" && playRows[3][1] === "Update", playRows);
+    await gjs("[...document.querySelectorAll('#phoneAppsBox button')].find((b) => b.textContent === 'Update all (1)').click(); null");
+    const playAll = await until(async () => (await gjs("JSON.stringify(window.__appInstalls)")) === '[["com.handtracker.cluster"]]' && /Cluster: updated to build bbbbbbb/.test(await gjs("document.getElementById('message').textContent")));
+    check("...Update all leaves both alone, and with nothing older of GitHub's left there's no notice",
+      !!playAll && !!(await until(() => gjs("document.getElementById('appNotice').hidden && document.getElementById('phoneAppsBtn').textContent === \"This phone's apps\""))),
+      await gjs("JSON.stringify([window.__appInstalls, document.getElementById('message').textContent, document.getElementById('phoneAppsBtn').textContent])"));
+    await gjs("document.getElementById('handTrackerLink').click(); null");
+    check("...and Hand Tracker ↗ starts it", !!(await until(() => gjs("(window.__appLaunches || []).join() === 'com.handtracker.app' && /Opening Hand Tracker/.test(document.getElementById('message').textContent)"))),
+      await gjs("JSON.stringify([window.__appLaunches, document.getElementById('message').textContent])"));
+    played.destroy();
     // Hand Tracker ↗ on Android (the user's answer: "The Hand Tracker app"): not on this phone, Cluster offers it and
     // installs it from the latest build, as Install does; there, Hand Tracker ↗ starts it (AppUpdates.launch)
     process.env.FAKE_APPS = JSON.stringify([{ pkg: "com.handtracker.app", name: "Hand Tracker", installed: false },
