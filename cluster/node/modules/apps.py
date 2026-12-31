@@ -71,6 +71,7 @@ ALLOWED = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "::1/128", "100.64.0
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.+-]{0,59}$")
 
 _lock = threading.RLock()
+_settings_lock = threading.Lock()  # (Transmission's settings file, written by one at a time: act_limits)
 _beats = {}  # (on the home) Pi -> its last word: {at, running, free, why, canRun, target, cpu}
 _run = {"contact": 0, "beat": 0, "names": None, "where": None, "starting": False, "caps": None, "error": None, "home": None}
 _fwd = {"server": None, "target": None, "error": None}
@@ -1363,17 +1364,19 @@ def act_limits(node, args):
         ask_tr(node, "session-set", change)
     except (RuntimeError, OSError) as e:
         return {"ok": False, "error": str(e)}
-    # (its settings file too, as Transmission writes it when it stops: kept if it stops another way)
+    # (its settings file too, as Transmission writes it when it stops: kept if it stops another way. One change at a
+    # time: two at the same moment wrote it over each other, and what was left couldn't be read any more, 2026-12-31)
     path = os.path.join(config_dir(node), "settings.json")
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            s = json.load(f)
-        s.update(change)
-        with open(path + ".new", "w", encoding="utf-8") as f:
-            json.dump(s, f, indent=4, sort_keys=True)
-        os.replace(path + ".new", path)
-    except (OSError, ValueError):
-        pass
+    with _settings_lock:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                s = json.load(f)
+            s.update(change)
+            with open(path + ".new", "w", encoding="utf-8") as f:
+                json.dump(s, f, indent=4, sort_keys=True)
+            os.replace(path + ".new", path)
+        except (OSError, ValueError):
+            pass
     _wake(node)  # (read again now)
     said = []
     if "download-queue-enabled" in change or "download-queue-size" in change:

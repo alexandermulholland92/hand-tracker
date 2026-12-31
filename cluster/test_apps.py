@@ -472,6 +472,21 @@ def main():
         saved = json.load(open(os.path.join(config, "settings.json")))
         check("...and kept in its settings, for wherever it runs next", saved.get("download-queue-size") == 2 and saved.get("peer-limit-global") == 80, saved)
         check("...said in words", "at most 2 at once" in a.get("message", "") and "80 peers" in a.get("message", ""), a)
+        # Four changed at the same moment (2026-12-31: written over each other, its settings were left broken).
+        broken = []
+        for n in (*range(1, 20), 0):
+            at_once = [threading.Thread(target=act, args=(pi_port, "limits", {k: v + n}))
+                       for k, v in (("downloadQueueSize", 2), ("seedQueueSize", 5), ("peerLimit", 80), ("peerLimitPerTorrent", 25))]
+            for t in at_once:
+                t.start()
+            for t in at_once:
+                t.join()
+            try:
+                saved = json.load(open(os.path.join(config, "settings.json")))
+            except ValueError as e:
+                broken.append(str(e))
+        kept = [saved.get(k) for k in ("download-queue-size", "seed-queue-size", "peer-limit-global", "peer-limit-per-torrent")]
+        check("...and four of them changed at the same moment, again and again: its settings stay whole, with all four", not broken and kept == [2, 5, 80, 25], (broken[:3], kept))
         code, a = act(pi_port, "limits", {"peerLimit": 5000})
         code2, a2 = act(pi_port, "limits", {"downloadQueueSize": "lots"})
         check("...but not beyond what makes sense", code != 200 and code2 != 200, (a, a2))
