@@ -58,6 +58,11 @@ foreach(tool InterfaceCOLMAP DensifyPointCloud ReconstructMesh TextureMesh)
 	set_source_files_properties(${tool}/${tool}.cpp PROPERTIES COMPILE_DEFINITIONS main=${tool}_main)
 endforeach()
 target_link_libraries(openmvs PRIVATE MVS)
+# (its parts on 16 KB pages, for 64-bit phones that have them: said here, as OpenMVS's Utils.cmake sets
+# CMAKE_EXE_LINKER_FLAGS afresh with Clang, and what the workflow gives there is lost)
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+  target_link_options(openmvs PRIVATE -Wl,-z,max-page-size=16384)
+endif()
 """
         cmake.write_text(text, encoding="utf-8")
     # The compiler's version is read from its --version text: the NDK's starts "Android (13691557, ...) clang version
