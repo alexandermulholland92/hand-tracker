@@ -1,11 +1,13 @@
 # COLMAP 3.11.1 and OpenMVS 2.4.0 for Android phones and tablets (the user, 2026-12-05: "build it for the phone builds
 # too", all of: a phone building a 3D model itself, phones as Cluster's builders, 64- and 32-bit ARM). Built with the
 # NDK and vcpkg's libraries (.github/android-photogrammetry: its list of them, Android 9 on, all static), one zip per
-# processor kept as this run's artifact; published on the photogrammetry-tools-android-1 pre-release only when asked
+# processor kept as this run's artifact; published on the photogrammetry-tools-android-2 pre-release only when asked
 # (Run workflow, publish), once tried on real phones; scripts/build-android.js puts them in the phone apps then, their
 # SHA-256 checked. In each zip: libcolmap.so (COLMAP) and libopenmvs.so (OpenMVS's InterfaceCOLMAP, DensifyPointCloud,
 # ReconstructMesh and TextureMesh as one program: openmvs <tool> <its arguments>), named as Android's own libraries
 # so the apps can carry and run them, and the licences of what's in them.
+# (-2, 2026-12-30: the 64-bit ones laid out for phones whose memory comes in 16 KB pages, which Google Play asks of every
+# update from 2027-02-01; the 32-bit ones, on 4 KB pages only, linked as they were.)
 name: COLMAP + OpenMVS for Android
 
 on:
@@ -17,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish the zips on the photogrammetry-tools-android-1 pre-release (never replacing one there)"
+        description: "Publish the zips on the photogrammetry-tools-android-2 pre-release (never replacing one there)"
         type: boolean
         default: false
 
@@ -32,7 +34,7 @@ env:
   VCPKG_COMMIT: 0e54c56a29db185d784a3afeb864b8ca822c1866
   COLMAP_VERSION: "3.11.1"
   OPENMVS_VERSION: "2.4.0"
-  RELEASE: photogrammetry-tools-android-1
+  RELEASE: photogrammetry-tools-android-2
 
 jobs:
   build:
@@ -45,8 +47,10 @@ jobs:
         include:
           - abi: arm64-v8a
             triplet: arm64-android-ht
+            link: "-static-openmp -Wl,-z,max-page-size=16384"
           - abi: armeabi-v7a
             triplet: arm-neon-android-ht
+            link: "-static-openmp"
     steps:
       - uses: actions/checkout@v4
 
@@ -106,7 +110,7 @@ jobs:
             -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
             -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DVCPKG_INSTALLED_DIR="$INSTALLED" -DVCPKG_MANIFEST_MODE=OFF \
             -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
-            -DCMAKE_EXE_LINKER_FLAGS="-static-openmp" \
+            -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.link }}" \
             -DGUI_ENABLED=OFF -DOPENGL_ENABLED=OFF -DCUDA_ENABLED=OFF -DCGAL_ENABLED=OFF -DTESTS_ENABLED=OFF \
             -DIPO_ENABLED=OFF -DCCACHE_ENABLED=OFF -DUNINSTALL_ENABLED=OFF -DOPENMP_ENABLED=ON
           cmake --build colmap-build --target colmap_main -- -k 0
@@ -125,7 +129,7 @@ jobs:
             -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
             -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DVCPKG_INSTALLED_DIR="$INSTALLED" -DVCPKG_MANIFEST_MODE=OFF \
             -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
-            -DCMAKE_EXE_LINKER_FLAGS="-static-openmp" -DVCG_ROOT="${vcg%/vcg/complex/complex.h}" \
+            -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.link }}" -DVCG_ROOT="${vcg%/vcg/complex/complex.h}" \
             -DOpenMVS_USE_CUDA=OFF -DOpenMVS_USE_PYTHON=OFF -DOpenMVS_USE_BREAKPAD=OFF -DOpenMVS_BUILD_VIEWER=OFF \
             -DOpenMVS_ENABLE_TESTS=OFF -DOpenMVS_ENABLE_IPO=OFF -DOpenMVS_USE_OPENMP=ON
           cmake --build openmvs-build --target openmvs -- -k 0
@@ -152,6 +156,15 @@ jobs:
                 *) [ -f "$out/$need" ] || { echo "$(basename "$f") needs $need, which isn't beside it"; exit 1; } ;; esac
             done
           done
+          # (64-bit: each part of each file on 16 KB pages, or phones that have them can't load it)
+          if [ "${{ matrix.abi }}" = arm64-v8a ]; then
+            for f in "$out"/lib*.so; do
+              parts=$("$bin/llvm-readelf" -lW "$f" | awk '$1 == "LOAD" { print $NF }')
+              echo "$(basename "$f"): its parts on pages of" $parts
+              [ -n "$parts" ] || { echo "$(basename "$f"): no parts found"; exit 1; }
+              for a in $parts; do [ $((a)) -ge 16384 ] || { echo "$(basename "$f") isn't ready for 16 KB pages"; exit 1; }; done
+            done
+          fi
           cp "$RUNNER_TEMP/colmap-$COLMAP_VERSION/COPYING.txt" "$out/licences/colmap.txt"
           cp "$RUNNER_TEMP/openMVS-$OPENMVS_VERSION/LICENSE" "$out/licences/openmvs.txt"
           cp "$RUNNER_TEMP/openMVS-$OPENMVS_VERSION/COPYRIGHT.md" "$out/licences/openmvs-copyright.md"
