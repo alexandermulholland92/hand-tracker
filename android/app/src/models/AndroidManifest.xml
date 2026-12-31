@@ -7,8 +7,8 @@
      devices go over sockets of their own, RemotePlugin's and ClusterPlugin's: no plain-HTTP setting needed.) -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-    <permission android:name="com.handtracker.permission.APP_STATE" tools:node="remove" />
-    <uses-permission android:name="com.handtracker.permission.APP_STATE" tools:node="remove" />
+    <permission android:name="${ownPermission}.APP_STATE" tools:node="remove" />
+    <uses-permission android:name="${ownPermission}.APP_STATE" tools:node="remove" />
     <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
     <application>
         <service android:name=".PhoneControlService" tools:node="remove" />

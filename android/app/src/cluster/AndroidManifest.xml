@@ -24,10 +24,10 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <permission
-        android:name="com.handtracker.permission.CALL_HOST"
+        android:name="${ownPermission}.CALL_HOST"
         android:label="Hand Tracker's apps' calls"
         android:protectionLevel="signature" />
-    <uses-permission android:name="com.handtracker.permission.CALL_HOST" />
+    <uses-permission android:name="${ownPermission}.CALL_HOST" />
     <queries>
         <package android:name="com.handtracker.app" />
         <package android:name="com.handtracker.mouse" />
@@ -60,7 +60,7 @@
             android:name=".CallHostProvider"
             android:authorities="${applicationId}.callhost"
             android:exported="true"
-            android:permission="com.handtracker.permission.CALL_HOST" />
+            android:permission="${ownPermission}.CALL_HOST" />
         <service android:name=".PhoneControlService" tools:node="remove" />
         <service android:name=".HandControlService" tools:node="remove" />
         <service android:name=".SentryWatchService" tools:node="remove" />

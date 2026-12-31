@@ -77,7 +77,7 @@
             android:name=".AppStateProvider"
             android:authorities="${applicationId}.state"
             android:exported="true"
-            android:permission="com.handtracker.permission.APP_STATE" />
+            android:permission="${ownPermission}.APP_STATE" />
 
         <!-- A dashboard's own sign-in page (Capture Sessions, Live Rigs). -->
         <activity
@@ -99,12 +99,14 @@
 
     <!-- Permissions -->
 
-    <!-- Hand Tracker's own apps (signed with the same key) asking each other's state: AppStateProvider.java. -->
+    <!-- Hand Tracker's own apps (signed with the same key) asking each other's state: AppStateProvider.java.
+         (ownPermission: how its name starts, build.gradle's: Google Play's Hand Tracker, signed with another key, has
+         its own, or Android would refuse it beside the others.) -->
     <permission
-        android:name="com.handtracker.permission.APP_STATE"
+        android:name="${ownPermission}.APP_STATE"
         android:label="Hand Tracker's apps' state"
         android:protectionLevel="signature" />
-    <uses-permission android:name="com.handtracker.permission.APP_STATE" />
+    <uses-permission android:name="${ownPermission}.APP_STATE" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- OptiTrack Motive's live stream arrives by UDP multicast on Wi-Fi, which Android

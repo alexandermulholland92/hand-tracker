@@ -21,12 +21,12 @@ import java.util.concurrent.Executors;
  *   an app in a call (or ringing) keeps them until that's over; then the app in front; then the first whose service
  *   waits in the background (Ring when closed on); then the first whose service runs.
  * The apps ask each other through CallHostProvider (a signature permission: only Hand Tracker's own apps, signed with the
- * same key, may ask). The one that takes them picks up what the one before kept (its links to hand-tracker.com, your
+ * same key, may ask; Google Play's Hand Tracker, signed with another, can't, so beside it the first to take them keeps
+ * them). The one that takes them picks up what the one before kept (its links to hand-tracker.com, your
  * devices as a computer announced them: whichever copy is newest), so the phone stays one device there. An app whose
  * service another one's would stand in for in the background stops its own (one "Ready for calls" notification).
  */
 final class CallHost {
-    static final String PERMISSION = "com.handtracker.permission.CALL_HOST";
     static final String[] ORDER = {"com.handtracker.clustercall", "com.handtracker.cluster", "com.handtracker.app"};
     private static final Map<String, String> NAMES = new LinkedHashMap<>();
 
