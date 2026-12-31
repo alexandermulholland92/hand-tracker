@@ -127,8 +127,8 @@
 </header>
 <main>
 <p class="lead">Hand tracking, motion capture, touch-free control of a phone or computer, video conversion, camera
-rigs worked from another device, 3D models from photos, plant naming, sign language captions, and a home cluster of
-Pis, computers and phones. The tracking runs on your own device.</p>
+rigs worked from another device, 3D models from photos, plant naming, sign language captions, recipe pages from
+cooking videos, and a home cluster of Pis, computers and phones. The tracking runs on your own device.</p>
 <div class="ways">
   <a class="open-it" href="./">Open Hand Tracker</a>
   <a class="play-badge" href="https://play.google.com/store/apps/details?id=com.handtracker.app" target="_blank" rel="noopener"><img src="google-play-badge.png" width="646" height="250" alt="Get it on Google Play" /></a>
@@ -159,8 +159,8 @@ Pis, computers and phones. The tracking runs on your own device.</p>
 <div class="grid">
 <div class="app"><button data-app="Hand Tracker">Hand Tracker ↓</button><p>The complete suite:
 tracking, recording, device control, remote rigs, conversion,
-Sentry and theremin. On Google Play for Android. Links to the
-other apps’ pages at the top.</p></div>
+Sentry and theremin. On Google Play for Android. Links to
+Recipe Builder and the other apps’ pages at the top.</p></div>
 <div class="app"><button data-app="Hand Mouse">Hand Mouse ↓</button><p>Pointer control,
 floating keyboard, gesture actions, and custom gestures.
 Choose the control target on launch. In Google Play closed testing.</p></div>
@@ -196,7 +196,7 @@ The standalone converter has its own queue.</li>
 <li><a href="./">Browser version</a>:
 Chrome, Edge, or Safari. Tracking stays on-device. Its header opens this
 overview, Recording Converter, 3D Models, Plant &amp; Fungus Namer, Sign Reader,
-Cluster Call, and Cluster; Cluster and Cluster Call work there through
+Recipe Builder, Cluster Call, and Cluster; Cluster and Cluster Call work there through
 one of your own devices on Tailscale.</li>
 <li>Desktop conversion uses bundled FFmpeg. Web/Android uses
 FFmpeg.wasm, about 32 MB on first use, and available device encoders.
@@ -265,12 +265,12 @@ Opening index.html directly from disk will not work.</p>
 <ul>
 <li><b>Hand Tracker</b> is
 <a href="https://play.google.com/store/apps/details?id=com.handtracker.app" target="_blank" rel="noopener">on Google Play</a>
-for Android phones and tablets. It’s a paid app there (US$0.99 on December 26, 2026); the browser version and
+for Android phones and tablets. It’s a paid app there (US$0.99 on December 30, 2026); the browser version and
 the files on this page are free.</li>
-<li>Google Play’s copy is updated apart from these files, so it can be older: the one there on December 26
-is from before Sign Reader. It doesn’t have Gaussian splats either.</li>
-<li>It’s signed differently, so remove a copy installed from a file before installing Google Play’s,
-and the other way round.</li>
+<li>Google Play’s copy is updated apart from these files, so it can be older: the one there on December 30
+has Sign Reader, but not Recipe Builder yet. It doesn’t have Gaussian splats either.</li>
+<li>It’s signed differently, so remove a Hand Tracker installed from a file before installing Google Play’s,
+and the other way round. The other apps on this page can stay beside it; if it won’t install, update them first.</li>
 <li><b>Hand Mouse</b> is in Google Play’s closed testing.</li>
 <li>Both show a notice explaining hand control before opening
 Accessibility settings, as Google Play requires.</li>
@@ -533,9 +533,11 @@ through uinput; X11 uses xdotool. Linux typing follows a US keyboard.</div>
 <tr><td>PC from Android</td><td>Same-network Wi-Fi pairing by
 QR/code. Messages are signed; sessions prevent replay.
 New code unpairs phones; Android keeps the key in its Keystore.</td></tr>
-<tr><td>Android itself</td><td>Overlay pointer and camera window.
+<tr><td>Android itself</td><td>Overlay pointer and a small camera window, which can be dragged
+anywhere and made bigger or smaller.
 Index curl taps; open-hand flick scrolls; curl and move drags;
-middle curl long-presses; fist holds position. Gesture actions
+middle curl long-presses; fist holds position. In dim light it asks
+the camera for shorter, sharper pictures and brightens them. Gesture actions
 support navigation, media, screenshots, and typing.</td></tr>
 <tr><td>iPhone / iPad</td><td>Windows, Linux, or Android can act
 as a Bluetooth mouse/keyboard. Enable AssistiveTouch on iOS.
@@ -843,7 +845,8 @@ the Hand Tracker apps a Pi doesn’t have yet, install from the app.</li>
 <li><b>Wi-Fi:</b> the network each Pi is on, and its own hotspot’s band
 (2.4 or 5 GHz) and how many devices are on it.</li>
 <li><b>Jobs:</b> work shared across devices, such as the animal model
-on clips, video conversion, 3D model builds, or any command. Results
+on clips, video conversion, 3D model builds, or any command, with what it
+printed shown on its card. Results
 come back as one zip. Failed conversions go first in line.</li>
 <li><b>Convert for every device:</b> converts videos in a Pi’s Videos
 folder that some device (for example Jellyfin clients) can’t play.</li>
@@ -869,6 +872,10 @@ meeting point with Cloudflare’s relay.</li>
 <li>Zoom, Sharp/Smooth switch, a bitrate slider (0.5–10 Mb/s) per
 picture, full screen, and picture-in-picture. The button bar and your
 own picture can be made small or resized.</li>
+<li>Sound has a volume for what you hear and one for your microphone, and
+changes the microphone, speaker or headset during the call. A computer can
+also send the sound it’s playing: all of it from the Windows and Mac apps,
+one tab’s from Chrome or Edge, and none from the Linux app.</li>
 </ul>
 </div>
 </details>
@@ -876,7 +883,7 @@ own picture can be made small or resized.</li>
 <details class="part">
 <summary><span class="num">15</span><span class="title">
 <h2>Extras</h2>
-<small>Sign Reader, Plant &amp; Fungus Namer, and theremin</small>
+<small>Sign Reader, Plant &amp; Fungus Namer, Recipe Builder, and theremin</small>
 </span></summary>
 <div class="content">
 <h3>Sign Reader (beta)</h3>
@@ -927,6 +934,21 @@ Area, California or North America). Counted as often as each kind is
 seen there, its first guess was right 83% of the time in the Bay Area,
 80% in California and 76% in North America. It never says whether
 anything is safe to eat.</p>
+<h3>Recipe Builder</h3>
+<p>Makes one page from a video of a dish being cooked and its recipe, with a
+short clip next to each step. It’s a page rather than an app of its own:
+<a href="recipe-builder.html">open Recipe Builder</a>, or tap its link at the top of
+Hand Tracker.</p>
+<ul>
+<li>Open the video and paste the recipe. A model on the device then finds
+each step’s part of the video, with nothing sent anywhere. The model is
+downloaded once (146 MB).</li>
+<li>It knows what things look like, not what’s right, so look each clip
+over: play it, move its start and end, or leave a step with just its words.
+On one real cooking video it found five steps of six.</li>
+<li>The page is one HTML file with the clips inside, which opens in any
+browser.</li>
+</ul>
 <h3>Theremin mode</h3>
 <p>Your hands play a theremin in front of the camera. Four ways to
 play: like a real theremin, both hands up and down, distance from the
@@ -992,13 +1014,22 @@ tried on a phone yet, nor with somebody signing at the camera live. The full
 translation was measured on those clips and on recorded sentences by
 three interpreters, on a computer, and also run there the way a phone
 does it.</li>
+<li>Recipe Builder has been tried in the Windows and Linux apps and on the
+website. On a real Android phone its page has been opened, but no recipe made
+yet. It hasn’t been tried on an iPhone or a Mac.</li>
+<li>Cluster Call’s Sound settings were tried between copies of the app on one
+computer, not yet in a real call, on a phone or on a Mac.</li>
+<li>Google Play’s Hand Tracker was installed beside the other apps on an
+emulated phone, not yet on a real one.</li>
 <li>When 3D Models was added, its Kinect and website AR paths had not
 been tried on real hardware.</li>
 <li>Black gloves were tested on photos recoloured as gloves, not on real
 gloves. Finger counts Two, Three and Four were checked on simulated
 hands only.</li>
 <li>Phone control and PC-from-phone were checked with stand-ins for the
-phone’s own parts.</li>
+phone’s own parts. What phone control does in dim light was measured with
+darkened recordings on a computer; how much it
+helps on a real phone hasn’t been measured yet.</li>
 <li>Webcam distances are estimates, not calibrated measurements.
 Multiple cameras reduce tracking speed.</li>
 </ul>
@@ -1007,7 +1038,7 @@ Multiple cameras reduce tracking speed.</li>
 </details>
 </main>
 <footer>
-<p>Updated December 26, 2026, from Hand Tracker’s <a href="https://github.com/alexandermulholland92/hand-tracker">code and README</a>
+<p>Updated December 30, 2026, from Hand Tracker’s <a href="https://github.com/alexandermulholland92/hand-tracker">code and README</a>
 and its own tests. What hasn’t been tried on real devices is under Testing limits.</p>
 <p>Google Play and the Google Play logo are trademarks of Google LLC.</p>
 <label title="How the app looks: Auto follows this device's light or dark setting. Remembered on this device.">Appearance <select id="appearanceSelect" data-appearance></select></label>
