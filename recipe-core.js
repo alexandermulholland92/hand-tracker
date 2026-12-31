@@ -1,5 +1,5 @@
 /**
- * recipe-core.js — the arithmetic of a recipe page (the Recording Converter's Recipe page: recipe-ui.js; the same in the
+ * recipe-core.js — the arithmetic of a recipe page (Recipe Builder's: recipe-ui.js; the same in the
  * page, the workers and the app): a pasted recipe read into its name, ingredients and steps; words cut into the pieces its
  * model reads; each step's place in the video, in the recipe's order; and the page itself, one HTML file with its clips
  * inside.

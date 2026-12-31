@@ -7,7 +7,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <!-- Recipe Builder (the user, 2026-12-30: "Can you make the recipe builder its own page with its name at the top like the
      others?"): a video of a dish being cooked and its recipe, made into one page with a clip next to each step. It opens
-     the video (recipe-builder-page.js); the rest is the same card the Recording Converter has (recipe-ui.js). -->
+     the video (recipe-builder-page.js); the rest is the recipe's card (recipe-ui.js). -->
 <meta http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' data: blob: https://cloudflareinsights.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'" />
 <title>Recipe Builder</title>
@@ -64,7 +64,7 @@
   .results li.fail .mark { color: var(--danger-text); }
   .results li button { padding: 3px 9px; font-size: 11.5px; }
 
-  /* The recipe, and each step's clip (recipe-ui.js; as viewer.html has them) */
+  /* The recipe, and each step's clip (recipe-ui.js) */
   #recipeText { width: 100%; resize: vertical; font: inherit; font-size: 13px; line-height: 1.5; padding: 8px 10px; }
   #recipeCard .field { margin-top: 10px; }
   #recipeSaid.error { color: var(--danger-text); }

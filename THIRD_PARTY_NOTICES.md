@@ -82,9 +82,9 @@ photographer, licence and sighting are listed in `plants4-credits.csv.gz` on the
 species' scientific and common names, genera and families are iNaturalist's. Neither the photos
 nor the model are part of the apps. ONNX Runtime Web runs it (below).
 
-## The Recipe page's model
+## Recipe Builder's model
 
-The Recipe page's model (`recipe1-eyes.onnx`, `recipe1-words.onnx` and its word pieces, `recipe1-pieces.txt`, on this
+Recipe Builder's model (`recipe1-eyes.onnx`, `recipe1-words.onnx` and its word pieces, `recipe1-pieces.txt`, on this
 project's recipe-models-1 release, downloaded with a checksum the first time it's wanted) is OpenCLIP's ViT-B/32
 (`vit_b_32-laion2b_e16`) by the OpenCLIP authors (<https://github.com/mlfoundations/open_clip>), Copyright (c) 2012-2021
 Gabriel Ilharco, Mitchell Wortsman, Nicholas Carlini, Rohan Taori, Achal Dave, Vaishaal Shankar, John Miller, Hongseok

@@ -1,4 +1,4 @@
-# Builds the Recipe page's model (recipe-finder.js, recipe-worker.js) from OpenCLIP's ViT-B/32, taught on LAION-2B
+# Builds Recipe Builder's model (recipe-finder.js, recipe-worker.js) from OpenCLIP's ViT-B/32, taught on LAION-2B
 # (laion2b_e16, MIT), as two ONNX files and a list:
 #
 #   recipe1-eyes.onnx    a picture (1 x 3 x 224 x 224, as OpenCLIP prepares it) -> 512 numbers, its weights in 8 bits

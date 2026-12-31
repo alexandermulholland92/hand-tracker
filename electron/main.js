@@ -2440,7 +2440,7 @@ function registerIpc() {
     return { ok: res.ok, status: res.status };
   });
   // Sentry's models (electron/sentry-models.js: "finder" or "second"), the plant namer's ("plants" and "plantNames", a
-  // beta: plant-namer.js), the Recipe page's (recipe-finder.js) and Sign Reader's (sign-reader.js, and its full translation's: sign-translator.js): its bytes,
+  // beta: plant-namer.js), Recipe Builder's (recipe-finder.js) and Sign Reader's (sign-reader.js, and its full translation's: sign-translator.js): its bytes,
   // downloaded the first time (how many are here so far is told as they come). Its full translation can be taken off again.
   handle("sentry:model", async (event, which) => {
     const { sentryModel } = require("./sentry-models");

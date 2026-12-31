@@ -1,9 +1,10 @@
 /**
- * recipe-ui.js — the recipe's card, on Recipe Builder's page (recipe-builder.html) and in the Recording Converter: a video
- * of a dish being cooked and its recipe, made into one page with a short clip next to each step. The recipe's pasted beside the video; its steps are found in the video on this
- * device (recipe-finder.js) or set by hand; each clip can be played and moved; and the page (recipe-core.js) is saved as
- * one HTML file with the clips inside, which opens in any browser with nothing else. On every device: the clips are cut
- * by the computer apps' own ffmpeg, elsewhere by ffmpeg.wasm (video-convert.js).
+ * recipe-ui.js — the recipe's card on Recipe Builder's page (recipe-builder.html; in the Recording Converter until
+ * 2026-12-30: the user, "Only on its own page"): a video of a dish being cooked and its recipe, made into one page with a
+ * short clip next to each step. The recipe's pasted beside the video; its steps are found in the video on this device
+ * (recipe-finder.js) or set by hand; each clip can be played and moved; and the page (recipe-core.js) is saved as one HTML
+ * file with the clips inside, which opens in any browser with nothing else. On every device: the clips are cut by the
+ * computer apps' own ffmpeg, elsewhere by ffmpeg.wasm (video-convert.js).
  *
  *   RecipeUI.card()                               // its markup
  *   RecipeUI.attach({ file, path, video })        // file: the video opened; path: where it is on disk (the computer apps);
@@ -26,8 +27,8 @@
   function card() {
     return `
       <div class="card" id="recipeCard">
-        <div class="section-label">Recipe page</div>
-        <div class="note">If this is someone cooking, paste the recipe and get it back as a page with a short clip next to each step. It's all done on this device: the video isn't sent anywhere.</div>
+        <div class="section-label">Recipe</div>
+        <div class="note">Paste the recipe and get it back as a page with a short clip next to each step. It's all done on this device: the video isn't sent anywhere.</div>
         <label class="field">Recipe <textarea id="recipeText" rows="8" spellcheck="false" placeholder="Scrambled eggs&#10;&#10;Ingredients&#10;3 eggs&#10;&#10;Steps&#10;1. Crack the eggs into a bowl&#10;2. Whisk until smooth&#10;3. Cook on low heat, stirring slowly"></textarea></label>
         <div class="toolbar">
           <button id="recipeFind" class="primary" disabled>Find the steps</button>

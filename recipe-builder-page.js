@@ -1,8 +1,7 @@
 /**
  * recipe-builder-page.js — Recipe Builder's page (recipe-builder.html; the user, 2026-12-30: "Can you make the recipe builder
  * its own page with its name at the top like the others?"): opens a video of a dish being cooked (picked, or dropped
- * anywhere on the page) and puts the recipe's card under it (recipe-ui.js, which does the rest: the same card as on a video
- * opened in the Recording Converter, with what's kept for a video there on both).
+ * anywhere on the page) and puts the recipe's card under it (recipe-ui.js, which does the rest).
  *
  * A video the page can't play (an iPhone's HEVC in some browsers, say) gets a copy it can: made by the computer apps' own
  * ffmpeg, elsewhere by ffmpeg.wasm (video-convert.js). The clips are still cut from the video itself.

@@ -64,7 +64,7 @@
     const parts = Array.from({ length: Math.ceil(size / 8388608) }, (_, i) => `${name}.part${i + 1}`);
     MODELS[key] = { name, url: RELEASES + "sign-translator-1/" + name, size, sha256, site: "sign-models/" + name, parts, partBytes: 8388608 };
   }
-  // The Recipe page's (recipe-finder.js), from the recipe-models-1 release: OpenCLIP's ViT-B/32 taught on LAION-2B (MIT) made
+  // Recipe Builder's (recipe-finder.js), from the recipe-models-1 release: OpenCLIP's ViT-B/32 taught on LAION-2B (MIT) made
   // smaller for this app (its eyes in 8 bits, its words in 4), and its word pieces.
   for (const [key, [name, size, sha256]] of Object.entries({
     recipeEyes: ["recipe1-eyes.onnx", 95668572, "181fcf35072073696b7d708e4517692a5d978f622c0d2dc222b23325f9b8e79f"],

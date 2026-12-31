@@ -1855,13 +1855,19 @@ async function checkPlantNamerPhone(js) {
     JSON.stringify(out.error ? { error: out.error, step: out.step } : { together: tg, where: wh }));
 }
 
-// Recipe Builder (recipe-builder.html, 2026-12-30) on a phone, from Hand Tracker's app: linked at the top of its page and
-// opened in place, with the way back to the tracker; a video opened, a clip set by hand, and the page of it made (its clip
-// cut by ffmpeg.wasm) and saved on the phone.
+// Recipe Builder (recipe-builder.html, 2026-12-30) on a phone, from Hand Tracker's app: its link at the top tapped as soon as
+// the tracker's page is there, opened in place, and back again; a video opened, a clip set by hand, and the page of it made
+// (its clip cut by ffmpeg.wasm) and saved on the phone.
 async function checkRecipeBuilderPhone() {
   const vid = path.join(outDir, "phone-pancakes.mp4"), out = {}, errors = [];
-  const phone = () => new BrowserWindow({ show: false, width: 412, height: 915, useContentSize: true, webPreferences: { preload: path.join(__dirname, "fake-capacitor.js"), contextIsolation: false, sandbox: false, backgroundThrottling: false } });
-  let win = phone();
+  const phone = (preload, sandbox) => new BrowserWindow({ show: false, width: 412, height: 915, useContentSize: true, webPreferences: { preload: path.join(__dirname, preload), contextIsolation: false, sandbox, backgroundThrottling: false } });
+  let win = phone("plain-phone.js", true); // (going from page to page: plain-phone.js says why)
+  const lands = (page) => new Promise((resolve) => {
+    const wc = win.webContents, done = () => new URL(wc.getURL()).pathname === page && (wc.off("did-finish-load", done), resolve(true));
+    wc.on("did-finish-load", done);
+    wc.once("render-process-gone", (_event, d) => resolve(`its page is gone (${d.reason})`));
+    setTimeout(() => resolve(false), 20000);
+  });
   const js = (code) => Promise.race([win.webContents.executeJavaScript(code, true), sleep(120000).then(() => Promise.reject(new Error("no answer in 120 s")))]);
   try {
     spawnSync(require("../electron/exporter.js").ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=480x270:rate=15:duration=8", "-c:v", "libx264", "-pix_fmt", "yuv420p", vid]);
@@ -1871,8 +1877,15 @@ async function checkRecipeBuilderPhone() {
       for (let i = 0; i < 100 && a && a.hasAttribute("target"); i++) await new Promise((r) => setTimeout(r, 100)); // (app.js sets it for the phone)
       return a && a.offsetParent ? [a.getAttribute("href"), a.target, a.textContent].join("|") : null;
     })()`);
-    win.destroy(); // (its page in a window of its own here: the tracker's was still starting)
-    win = phone();
+    let landed = lands("/recipe-builder.html");
+    await js('document.getElementById("recipesLink").click(); true');
+    out.opened = await landed;
+    out.there = await js('document.querySelector("h1").textContent');
+    landed = lands("/index.html");
+    await js('document.querySelector("a.back-link").click(); true');
+    out.returned = await landed;
+    win.destroy();
+    win = phone("fake-capacitor.js", false);
     win.webContents.on("console-message", (...args) => {
       const d = args[0] && typeof args[0].message === "string" ? args[0] : { level: args[1], message: args[2] };
       if (d.level === "error" || d.level === 3) errors.push(d.message.slice(0, 200));
@@ -1902,8 +1915,8 @@ async function checkRecipeBuilderPhone() {
   } finally {
     win.destroy();
   }
-  check("Recipe Builder on a phone: linked at the top, opened in place with a Back link, and it fits the screen; a clip set by hand and the page of it made and saved on the phone",
-    !out.error && out.link === "recipe-builder.html||Recipe Builder" && out.at === "/recipe-builder.html" && out.heading === "Recipe Builder" && out.back === "index.html" && out.wide && out.plays && out.saved === 1 &&
+  check("Recipe Builder on a phone: its link at the top opens it in place, and Back the tracker again; it fits the screen; a clip set by hand and the page of it made and saved on the phone",
+    !out.error && out.link === "recipe-builder.html||Recipe Builder" && out.opened === true && out.there === "Recipe Builder" && out.returned === true && out.at === "/recipe-builder.html" && out.heading === "Recipe Builder" && out.back === "index.html" && out.wide && out.plays && out.saved === 1 &&
       /^Saved to Documents\/Hand Tracker/.test(out.note || "") && out.page > 10000 && out.fits && !errors.length,
     JSON.stringify({ ...out, errors }));
 }

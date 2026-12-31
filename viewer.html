@@ -167,17 +167,6 @@
   .ann-actions button { padding: 2px 8px; }
   .ann-edit-label, .ann-edit-desc { width: 100%; box-sizing: border-box; margin-bottom: 4px; }
   .ann-edit-start, .ann-edit-end { width: 6em; }
-  /* Recipe page (recipe-ui.js): the recipe, and each step's clip. */
-  #recipeText { width: 100%; resize: vertical; font: inherit; font-size: 13px; line-height: 1.5; padding: 8px 10px; }
-  #recipeCard .field { margin-top: 10px; }
-  #recipeSaid.error { color: var(--danger-text); }
-  .recipe-steps { display: flex; flex-direction: column; margin: 4px 0 12px; }
-  .recipe-step { padding: 10px 0; border-top: 1px solid var(--border-soft); }
-  .recipe-words { font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
-  .recipe-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px; font-size: 12px; }
-  .recipe-tools button { padding: 4px 10px; font-size: 12px; }
-  .recipe-time { font-variant-numeric: tabular-nums; min-width: 7.5em; opacity: 0.8; }
-  .recipe-step.empty .recipe-time { opacity: 0.55; }
   .q-pass, .q-ok { color: #2f9e44; } .q-flag { color: #e8590c; } .q-fail, .q-reject { color: #e03131; }
 </style>
 </head>
@@ -257,11 +246,6 @@
 <script src="camera-roles.js"></script>
 <script src="annotate-core.js"></script>
 <script src="annotate-ui.js"></script>
-<!-- A cooking video and its recipe made into a page with a clip for each step (recipe-ui.js, 2026-12-28) -->
-<script src="sentry-models.js"></script>
-<script src="recipe-core.js"></script>
-<script src="recipe-finder.js"></script>
-<script src="recipe-ui.js"></script>
 <!-- The take in 3D, inside the 3D model it was recorded with (take-3d.js, 2026-12-01) -->
 <script src="node_modules/three/build/three.min.js"></script>
 <script src="node_modules/three/examples/js/controls/OrbitControls.js"></script>
