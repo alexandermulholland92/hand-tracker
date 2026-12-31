@@ -1137,7 +1137,6 @@
         <button id="videoGlasses" hidden title="For XR glasses such as VITURE's, plugged into this device: the video over the whole of their screen, staying where it is as you turn your head; a 3D video (two pictures side by side) with one for each eye">Glasses</button>
         <div id="videoStatus" class="note"></div>
       </div>
-      ${window.RecipeUI ? RecipeUI.card() : ""}
       ${annotatable(video.path) ? AnnotateUI.card() : ""}
       <div class="card">
         <div class="section-label">Convert to</div>
@@ -1163,7 +1162,6 @@
       });
     }
     $("exportName").value = baseNameOf(file.name);
-    if (window.RecipeUI) RecipeUI.attach({ file, path: video.path, video: preview });
     if (annotatable(video.path)) AnnotateUI.attach({ path: video.path, video: preview });
 
     const appInfo = desktop ? await desktop.getInfo().catch(() => null) : null;

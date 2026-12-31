@@ -374,6 +374,9 @@ async function run() {
   // (... -- --only neckband: just the Pro Neckband's own camera)
   if (/neckband/i.test(only)) return checkNeckbandCamera();
 
+  // (... -- --only recipe: just Recipe Builder's page)
+  if (/recipe/i.test(only)) return checkRecipeBuilderPhone();
+
   // Phone-sized window (a typical 412×915 dp Android screen).
   const win = new BrowserWindow({
     width: 412, height: 915, useContentSize: true,
@@ -421,6 +424,7 @@ async function run() {
   await check32BitMemory(js);
   await checkPlantNamerPhone(js);
   await checkSignReaderPhone(js);
+  await checkRecipeBuilderPhone();
   check("Converter link opens in place and buttons say Save",
     await js("!document.querySelector('a[href=\"viewer.html\"]').hasAttribute('target') && exportBtn.textContent.startsWith('Save') && motionExportBtn.textContent.startsWith('Save')"));
   const build = await js("document.getElementById('buildInfo').textContent");
@@ -1849,6 +1853,72 @@ async function checkPlantNamerPhone(js) {
     !out.error && /Pacific poison oak.*2 photos together/.test(tg.said || "") && tg.asks === "true,image/*" && tg.kept === 1 && tg.window && tg.fits && tg.leftOut &&
       na.place === "north-america" && na.said && na.page === "North America" && na.share < bay.share && bay.place === "bay-area" && bay.said && bay.page === "the Bay Area" && Math.abs(bay.share - wh.before) < 1e-6 && wh.fits,
     JSON.stringify(out.error ? { error: out.error, step: out.step } : { together: tg, where: wh }));
+}
+
+// Recipe Builder (recipe-builder.html, 2026-12-30) on a phone, from Hand Tracker's app: its link at the top tapped as soon as
+// the tracker's page is there, opened in place, and back again; a video opened, a clip set by hand, and the page of it made
+// (its clip cut by ffmpeg.wasm) and saved on the phone.
+async function checkRecipeBuilderPhone() {
+  const vid = path.join(outDir, "phone-pancakes.mp4"), out = {}, errors = [];
+  const phone = (preload, sandbox) => new BrowserWindow({ show: false, width: 412, height: 915, useContentSize: true, webPreferences: { preload: path.join(__dirname, preload), contextIsolation: false, sandbox, backgroundThrottling: false } });
+  let win = phone("plain-phone.js", true); // (going from page to page: plain-phone.js says why)
+  const lands = (page) => new Promise((resolve) => {
+    const wc = win.webContents, done = () => new URL(wc.getURL()).pathname === page && (wc.off("did-finish-load", done), resolve(true));
+    wc.on("did-finish-load", done);
+    wc.once("render-process-gone", (_event, d) => resolve(`its page is gone (${d.reason})`));
+    setTimeout(() => resolve(false), 20000);
+  });
+  const js = (code) => Promise.race([win.webContents.executeJavaScript(code, true), sleep(120000).then(() => Promise.reject(new Error("no answer in 120 s")))]);
+  try {
+    spawnSync(require("../electron/exporter.js").ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=480x270:rate=15:duration=8", "-c:v", "libx264", "-pix_fmt", "yuv420p", vid]);
+    await win.loadURL(`app://${HOST}/index.html`);
+    out.link = await js(`(async () => {
+      const a = document.getElementById("recipesLink");
+      for (let i = 0; i < 100 && a && a.hasAttribute("target"); i++) await new Promise((r) => setTimeout(r, 100)); // (app.js sets it for the phone)
+      return a && a.offsetParent ? [a.getAttribute("href"), a.target, a.textContent].join("|") : null;
+    })()`);
+    let landed = lands("/recipe-builder.html");
+    await js('document.getElementById("recipesLink").click(); true');
+    out.opened = await landed;
+    out.there = await js('document.querySelector("h1").textContent');
+    landed = lands("/index.html");
+    await js('document.querySelector("a.back-link").click(); true');
+    out.returned = await landed;
+    win.destroy();
+    win = phone("fake-capacitor.js", false);
+    win.webContents.on("console-message", (...args) => {
+      const d = args[0] && typeof args[0].message === "string" ? args[0] : { level: args[1], message: args[2] };
+      if (d.level === "error" || d.level === 3) errors.push(d.message.slice(0, 200));
+    });
+    await win.loadURL(`app://${HOST}/recipe-builder.html`);
+    Object.assign(out, await js(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), $ = (id) => document.getElementById(id), back = document.querySelector("a.back-link");
+      const out = { at: location.pathname, heading: document.querySelector("h1").textContent, back: back && back.getAttribute("href"), wide: document.documentElement.scrollWidth <= innerWidth };
+      try { localStorage.removeItem("hand-tracker:recipes"); } catch {}
+      const bytes = Uint8Array.from(atob(${JSON.stringify(fs.readFileSync(vid).toString("base64"))}), (c) => c.charCodeAt(0)), v = $("videoPreview");
+      out.plays = await RecipeBuilder.openVideo(new File([bytes], "Pancakes.mp4"));
+      $("recipeText").value = "Phone pancakes\\n\\nSteps\\n1. Mix it all\\n2. Fry it";
+      $("recipeText").dispatchEvent(new Event("input"));
+      const act = (a) => document.querySelector('.recipe-step[data-i="0"] button[data-act="' + a + '"]').click();
+      const to = async (t) => { const there = new Promise((r) => v.addEventListener("seeked", r, { once: true })); v.currentTime = t; await there; };
+      await to(2); act("start"); await to(5); act("end");
+      $("recipeMake").click();
+      for (let i = 0; i < 900 && RecipeUI._state().busy; i++) await sleep(100);
+      out.note = $("recipeNote").textContent;
+      out.saved = document.querySelectorAll("#recipeResults li.ok").length;
+      out.page = RecipeUI._state().page ? RecipeUI._state().page.size : 0;
+      out.fits = document.documentElement.scrollWidth <= innerWidth;
+      return out;
+    })()`));
+  } catch (err) {
+    out.error = String((err && err.message) || err);
+  } finally {
+    win.destroy();
+  }
+  check("Recipe Builder on a phone: its link at the top opens it in place, and Back the tracker again; it fits the screen; a clip set by hand and the page of it made and saved on the phone",
+    !out.error && out.link === "recipe-builder.html||Recipe Builder" && out.opened === true && out.there === "Recipe Builder" && out.returned === true && out.at === "/recipe-builder.html" && out.heading === "Recipe Builder" && out.back === "index.html" && out.wide && out.plays && out.saved === 1 &&
+      /^Saved to Documents\/Hand Tracker/.test(out.note || "") && out.page > 10000 && out.fits && !errors.length,
+    JSON.stringify({ ...out, errors }));
 }
 
 // Sign Reader (sign-reader.html, 2026-12-25) on a phone, from Hand Tracker's app: linked at the top of its page and opened

@@ -162,6 +162,7 @@ const STEPS = [
   ["annotate", [], () => checkAnnotate()],
   ["recipe-core", [], () => checkRecipeCore()],
   ["recipe-page", [], () => checkRecipePage()],
+  ["recipe-builder", [], ({ js }) => checkRecipeBuilder(js)],
   ["timing-check", [], ({ js }) => checkTimingCheck(js)],
   ["remote-recording", [], ({ js }) => checkRemoteRecording(js)],
   ["remote-oak-settings", [], ({ js }) => checkRemoteOakSettings(js)],
@@ -7674,7 +7675,7 @@ function checkRecipeCore() {
     !html.includes("<img") && (html.match(/<\/script>/g) || []).length === 2 && html.includes('id="clip1">AQID+g==</script>') && !html.includes('id="clip2"') && /<li class="words"><p><b>2\.<\/b> Second/.test(html) && /default-src 'none'/.test(html), String(html.length));
 }
 
-// A recipe page made in the Recording Converter, from a video of three colours with grey in between, 480 x 270 with sound.
+// A recipe page made in Recipe Builder, from a video of three colours with grey in between, 480 x 270 with sound.
 // The model is stood in for (its real one is 146 MB: scripts/build-recipe-models.py says how it was tried): its files, and
 // a worker that finds a picture and a word alike by the picture's colour. The rest is the app's own: the video gone through,
 // a clip moved by hand, the clips cut, and the page saved, opened on its own and played.
@@ -7687,7 +7688,7 @@ async function checkRecipePage() {
   const win = new BrowserWindow({ show: false, width: 1000, height: 1600, webPreferences: { preload: path.join(__dirname, "..", "electron", "preload.js"), sandbox: true, contextIsolation: true } });
   let r = {}, page = {};
   try {
-    await win.loadURL("app://hand-tracker/viewer.html");
+    await win.loadURL("app://hand-tracker/recipe-builder.html");
     r = await win.webContents.executeJavaScript(`(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const until = async (fn, ms = 60000) => { for (let i = 0; i < ms / 100; i++) { const v = await fn(); if (v) return v; await sleep(100); } return null; };
@@ -7716,7 +7717,7 @@ async function checkRecipePage() {
         }
       };
       const bytes = Uint8Array.from(atob(${JSON.stringify(fs.readFileSync(vid).toString("base64"))}), (c) => c.charCodeAt(0));
-      await RecordingViewer.openVideo(new File([bytes], "Colours.mp4"), ${JSON.stringify(vid)});
+      await RecipeBuilder.openVideo(new File([bytes], "Colours.mp4"), ${JSON.stringify(vid)});
       const st = () => RecipeUI._state();
       out.before = { find: $("recipeFind").disabled, make: $("recipeMakeRow").hidden };
       $("recipeText").value = "Three colours\\n\\nIngredients\\n1 pot of paint\\n\\nSteps\\n1. Show the red\\n2. Show the green\\n3. Show the blue\\n4. Leave it to dry";
@@ -7755,7 +7756,7 @@ async function checkRecipePage() {
       out.note = $("recipeNote").textContent;
       out.results = $("recipeResults").textContent;
       // The same video opened again: its recipe and clips are still there.
-      await RecordingViewer.openVideo(new File([bytes], "Colours.mp4"), ${JSON.stringify(vid)});
+      await RecipeBuilder.openVideo(new File([bytes], "Colours.mp4"), ${JSON.stringify(vid)});
       out.again = { text: /^Three colours/.test($("recipeText").value), clips: JSON.stringify(st().clips.map((c) => c && [c.start, c.end])) === JSON.stringify(out.moved) };
       window.Worker = Real;
       return out;
@@ -7795,13 +7796,83 @@ async function checkRecipePage() {
     win.destroy();
   }
   const c = r.clips || [], inside = (x, from, to) => !!x && x[0] >= from && x[1] <= to && x[1] - x[0] >= 4 && x[1] - x[0] <= 12;
-  check("Recipe page (Recording Converter): a pasted recipe read, its model's download said first; looking through the video can be stopped; each step's clip found where it's shown, in the recipe's order",
+  check("Recipe Builder: a pasted recipe read, its model's download said first; looking through the video can be stopped; each step's clip found where it's shown, in the recipe's order",
     !r.error && r.before.find && r.before.make && r.makeOff && r.said === "Three colours: 1 ingredient, 4 steps" && /downloads 146 MB once/.test(r.button) && r.stoppedEarly === "Stopped." && r.stopped === "Stopped." && r.asked.slice(0, 3).join() === "recipePieces,recipeWords,recipeEyes" &&
       r.pictures === 28 && c.length === 4 && inside(c[0], 6, 22) && inside(c[1], 26, 36) && inside(c[2], 36, 56) && /^4 steps found\. Play each one/.test(r.found), JSON.stringify({ ...r, moved: undefined }));
   check("…a clip moved by hand (Start here, End here) and one left out, kept for that video; the page saved as one file",
     r.moved && r.moved[3] === null && r.moved[1].join() === "27,30" && r.shown[1] === "0:27 – 0:30" && r.shown[3] === "no clip yet" && /Saved to/.test(r.note) && /Three colours\.html/.test(r.results) && r.again && r.again.text && r.again.clips, JSON.stringify({ moved: r.moved, shown: r.shown, note: r.note, results: r.results, again: r.again }));
   check("…which opens on its own in a phone-sized window: each step's clip beside it (H.264, with the video's sound), playing what it should, and the last step just its words",
     page.title === "Three colours" && page.steps && page.steps.length === 4 && page.steps[3] === "4. Leave it to dry" && page.ingredients === 1 && page.fits && page.clips.map((x) => x.colour).join() === "red,green,blue" && page.clips.every((x) => x.size === "480x270" && x.poster) && page.hasAudio && /h264/.test(page.videoCodec) && Math.abs(page.clips[1].seconds - 3) < 0.2, JSON.stringify(page));
+}
+
+// Recipe Builder's page (recipe-builder.html; the user, 2026-12-30: "make the recipe builder its own page with its name at the
+// top like the others"): linked at the top; a video dropped on it that no page can play gets a copy that does; a clip set by
+// hand, and the page made of it, cut from the video itself. The Recording Converter has no recipe card ("Only on its own page").
+// (Finding the steps: checkRecipePage.)
+async function checkRecipeBuilder(js) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hand-tracker-builder-"));
+  const vid = path.join(dir, "Pancakes.wmv"), saved = path.join(outDir, "Check pancakes.html");
+  const out = {}, errors = [];
+  let win = null;
+  try {
+    const made = spawnSync(exporter.ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=480x270:rate=15:duration=8", "-f", "lavfi", "-i", "sine=frequency=440:duration=8", "-c:v", "wmv2", "-b:v", "1M", "-c:a", "wmav2", vid], { encoding: "utf8" });
+    if (made.status !== 0) throw new Error(`the test video: ${(made.stderr || "").slice(-300)}`);
+    out.link = await js(`(() => { const a = document.getElementById("recipesLink"); return { shown: !!(a && a.offsetParent), href: a && a.getAttribute("href"), text: a && a.textContent, after: a && a.previousElementSibling.id }; })()`);
+    win = new BrowserWindow({ show: false, width: 920, height: 960, webPreferences: OWN_PAGE });
+    win.webContents.on("console-message", (...args) => {
+      const d = args[0] && typeof args[0].message === "string" ? args[0] : { level: args[1], message: args[2] };
+      if (d.level === "error" || d.level === 3) errors.push(d.message.slice(0, 200));
+    });
+    await win.loadURL("app://hand-tracker/recipe-builder.html");
+    out.page = await withLimit(win.webContents.executeJavaScript(`(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), $ = (id) => document.getElementById(id);
+      const until = async (fn, ms = 60000) => { for (let i = 0; i < ms / 100; i++) { const v = fn(); if (v) return v; await sleep(100); } return null; };
+      try { localStorage.removeItem("hand-tracker:recipes"); } catch {}
+      const out = { title: document.title, heading: document.querySelector("header h1").textContent, back: !!document.querySelector("a.back-link"), empty: $("videoCard").hidden && !$("recipeCard") };
+      const bytes = Uint8Array.from(atob(${JSON.stringify(fs.readFileSync(vid).toString("base64"))}), (c) => c.charCodeAt(0));
+      const file = new File([bytes], "Pancakes.wmv"), v = $("videoPreview");
+      // (dropped: the card's there at once; a file made here isn't on disk, so the page's opened as the picker does next)
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      document.body.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+      out.dropped = !!$("recipeCard") && !$("videoCard").hidden;
+      out.plays = await RecipeBuilder.openVideo(file, ${JSON.stringify(vid)});
+      out.copy = { size: v.videoWidth + "x" + v.videoHeight, said: $("videoStatus").textContent, name: $("videoMeta").textContent.split(" · ")[0], button: $("openBtn").textContent };
+      $("recipeText").value = "Check pancakes\\n\\nIngredients\\n1 egg\\n\\nSteps\\n1. Mix it all\\n2. Fry it";
+      $("recipeText").dispatchEvent(new Event("input"));
+      const act = (i, a) => document.querySelector('.recipe-step[data-i="' + i + '"] button[data-act="' + a + '"]').click();
+      const to = async (t) => { const there = new Promise((r) => v.addEventListener("seeked", r, { once: true })); v.currentTime = t; await there; };
+      await to(2); act(0, "start"); await to(5); act(0, "end");
+      out.shown = [...document.querySelectorAll(".recipe-time")].map((e) => e.textContent);
+      $("recipeMake").click();
+      await until(() => !RecipeUI._state().busy);
+      out.note = $("recipeNote").textContent;
+      out.fits = document.documentElement.scrollWidth <= innerWidth;
+      return out;
+    })()`, true), "Recipe Builder's page");
+    out.saved = fs.existsSync(saved) ? { heading: />Check pancakes<\/h1>/.test(fs.readFileSync(saved, "utf8")), clips: (fs.readFileSync(saved, "utf8").match(/id="clip\d+">/g) || []).length } : null;
+    // The same video in the Recording Converter: converted as before, with no recipe card.
+    await win.loadURL("app://hand-tracker/viewer.html");
+    out.converter = await withLimit(win.webContents.executeJavaScript(`(async () => {
+      const bytes = Uint8Array.from(atob(${JSON.stringify(fs.readFileSync(vid).toString("base64"))}), (c) => c.charCodeAt(0));
+      await RecordingViewer.openVideo(new File([bytes], "Pancakes.wmv"), ${JSON.stringify(vid)});
+      const v = document.getElementById("videoPreview");
+      for (let i = 0; i < 300 && !v.videoWidth; i++) await new Promise((r) => setTimeout(r, 100)); // (its copy's made after it's opened)
+      return { video: v.videoWidth, cards: [...document.querySelectorAll(".card .section-label")].map((e) => e.textContent), recipe: !!document.getElementById("recipeCard") || !!window.RecipeUI };
+    })()`, true), "the video in the Recording Converter");
+  } catch (err) {
+    out.error = String((err && err.stack) || err);
+  } finally {
+    if (win && !win.isDestroyed()) win.destroy();
+  }
+  const p = out.page || {}, c = p.copy || {}, want = "0:02 – 0:05,no clip yet";
+  check("Recipe Builder's page: linked at the top, after Sign Reader; its name at its own top; a video dropped on it shows the recipe's card; one no page can play gets a copy that does",
+    !out.error && out.link && out.link.shown && out.link.href === "recipe-builder.html" && out.link.text === "Recipe Builder ↗" && out.link.after === "signsLink" && p.title === "Recipe Builder" && p.heading === "Recipe Builder" && !p.back && p.empty && p.dropped &&
+      p.plays === true && c.size === "480x270" && c.said === "" && c.name === "Pancakes.wmv" && c.button === "Open another video…" && p.fits && !errors.length,
+    JSON.stringify({ error: out.error, link: out.link, ...p, errors }));
+  check("…a clip set by hand and the page made of it, saved as one file; the same video in the Recording Converter has no recipe card",
+    !out.error && p.shown && p.shown.join() === want && /^Saved to/.test(p.note || "") && out.saved && out.saved.heading && out.saved.clips === 1 && out.converter && out.converter.video === 480 && out.converter.cards.length > 0 && !out.converter.recipe,
+    JSON.stringify({ shown: p.shown, note: p.note, saved: out.saved, converter: out.converter }));
 }
 
 async function checkOakCrashAgain(js) {

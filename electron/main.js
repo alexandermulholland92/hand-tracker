@@ -99,6 +99,7 @@ const PAGES = new Map([
   ["models.html", { width: 1240, height: 900 }], // (3D Models: 2026-12-01)
   ["plant-namer.html", { width: 940, height: 960 }], // (Plant & Fungus Namer: 2026-12-23)
   ["sign-reader.html", { width: 940, height: 960 }], // (Sign Reader: 2026-12-25)
+  ["recipe-builder.html", { width: 920, height: 960 }], // (Recipe Builder: 2026-12-30)
 ]);
 // Keys that work even while the app is minimized: the hand mouse and the floating keyboard on/off.
 const SHORTCUTS = { mouse: "CommandOrControl+Alt+M", keyboard: "CommandOrControl+Alt+K" };
@@ -2439,7 +2440,7 @@ function registerIpc() {
     return { ok: res.ok, status: res.status };
   });
   // Sentry's models (electron/sentry-models.js: "finder" or "second"), the plant namer's ("plants" and "plantNames", a
-  // beta: plant-namer.js), the Recipe page's (recipe-finder.js) and Sign Reader's (sign-reader.js, and its full translation's: sign-translator.js): its bytes,
+  // beta: plant-namer.js), Recipe Builder's (recipe-finder.js) and Sign Reader's (sign-reader.js, and its full translation's: sign-translator.js): its bytes,
   // downloaded the first time (how many are here so far is told as they come). Its full translation can be taken off again.
   handle("sentry:model", async (event, which) => {
     const { sentryModel } = require("./sentry-models");
