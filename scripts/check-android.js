@@ -63,6 +63,7 @@ const MOUSE_WWW = path.join(outDir, "hand-mouse-www");
 const PLAY_WWW = path.join(outDir, "play-www"); // (Hand Tracker for Google Play's: app://play/, checkPlayApp)
 const PLANTS_WWW = path.join(outDir, "plants-www"); // (Plant & Fungus Namer's, its own app: app://plants/, checkOwnApps)
 const SIGNS_WWW = path.join(outDir, "signs-www"); // (Sign Reader's, its own app: app://signs/, checkOwnApps)
+const RECIPES_WWW = path.join(outDir, "recipes-www"); // (Recipe Builder's, its own app: app://recipes/, checkOwnApps)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 function check(name, ok, detail = "") {
@@ -314,9 +315,10 @@ async function run() {
   execSync("node scripts/build-web.js", { cwd: ROOT, stdio: "inherit" });
   // Hand Mouse's files (its own app), served as app://hand-mouse/.
   execSync(`node scripts/build-web.js --hand-mouse --out "${MOUSE_WWW}"`, { cwd: ROOT, stdio: "inherit" });
-  // ...Plant & Fungus Namer's, as app://plants/, and Sign Reader's, as app://signs/.
+  // ...Plant & Fungus Namer's, as app://plants/, Sign Reader's, as app://signs/, and Recipe Builder's, as app://recipes/.
   execSync(`node scripts/build-web.js --plants --out "${PLANTS_WWW}"`, { cwd: ROOT, stdio: "inherit" });
   execSync(`node scripts/build-web.js --signs --out "${SIGNS_WWW}"`, { cwd: ROOT, stdio: "inherit" });
+  execSync(`node scripts/build-web.js --recipes --out "${RECIPES_WWW}"`, { cwd: ROOT, stdio: "inherit" });
   // Capacitor's web requests (fake-capacitor.js's CapacitorHttp): a file from the checks' model cache by its name, as
   // base64 (a model's part cut from the whole one kept, sentry-models.js saying where); null: not found.
   ipcMain.handle("fake-http:get", (_event, name) => {
@@ -352,9 +354,9 @@ async function run() {
     const rel = part ? part[1] : decodeURIComponent(url.pathname) === "/" ? "/index.html" : decodeURIComponent(url.pathname);
     if (partsKept && (part || LEFT_OUT.test(rel))) partsKept.push((part ? "" : "not ") + rel);
     if (partsKept && !part && LEFT_OUT.test(rel)) return new Response("Not found", { status: 404 });
-    const root = { "hand-mouse": MOUSE_WWW, play: PLAY_WWW, plants: PLANTS_WWW, signs: SIGNS_WWW }[url.host] || WWW;
+    const root = { "hand-mouse": MOUSE_WWW, play: PLAY_WWW, plants: PLANTS_WWW, signs: SIGNS_WWW, recipes: RECIPES_WWW }[url.host] || WWW;
     const file = path.normalize(path.join(root, rel));
-    if (![HOST, "hand-mouse", "play", "plants", "signs"].includes(url.host) || !file.startsWith(root + path.sep) || !fs.existsSync(file)) return new Response("Not found", { status: 404 });
+    if (![HOST, "hand-mouse", "play", "plants", "signs", "recipes"].includes(url.host) || !file.startsWith(root + path.sep) || !fs.existsSync(file)) return new Response("Not found", { status: 404 });
     return new Response(fs.readFileSync(file), { headers: { "Content-Type": MIME[path.extname(file)] || "application/octet-stream" } });
   });
   ipcMain.handle("fake-neckband", (_event, text) => neckbandCamera(JSON.parse(text)));
@@ -2064,8 +2066,8 @@ async function checkSignReaderPhone(js) {
 //    (Back leaves the app), without the remote recording's or the hand mouse's plugins, without
 //    a "Back to tracker", and its own check passes (a recording converted to every motion format
 //    and read back). On an iPhone that check is its self-test, run by itself.
-//  - 3D Models, Plant & Fungus Namer and Sign Reader the same way, each its page alone; the last two with only their own
-//    files (build-web.js --plants, --signs), none of them missing.
+//  - 3D Models, Plant & Fungus Namer, Sign Reader and Recipe Builder the same way, each its page alone; the last three with
+//    only their own files (build-web.js --plants, --signs, --recipes), none of them missing.
 async function checkOwnApps() {
   // (landsOn: the page a first page opens straight away in its place, which it waits for.)
   const open = async (url, landsOn = null) => {
@@ -2085,7 +2087,7 @@ async function checkOwnApps() {
     if (landed) await Promise.race([landed, sleep(15000)]);
     const js = (code) => win.webContents.executeJavaScript(code, true);
     const selfTest = async () => {
-      for (let i = 0; i < (/signs/.test(url) ? 480 : 160) && !logs.some((m) => /^HT-SELFTEST /.test(m)); i++) await sleep(250);
+      for (let i = 0; i < (/signs|recipes/.test(url) ? 480 : 160) && !logs.some((m) => /^HT-SELFTEST /.test(m)); i++) await sleep(250);
       const line = logs.find((m) => /^HT-SELFTEST /.test(m));
       return line ? JSON.parse(line.slice(12)) : null;
     };
@@ -2291,7 +2293,7 @@ async function checkOwnApps() {
   // Plant & Fungus Namer (2026-12-23), Android: its first page, then its page in its place; full screen the app's own;
   // its own check, the model downloaded as the app does. Then the iPhone's: its self-test, run by itself.
   const missing = [];
-  session.defaultSession.webRequest.onCompleted({ urls: ["app://plants/*", "app://signs/*"] }, (d) => d.statusCode === 404 && missing.push(d.url));
+  session.defaultSession.webRequest.onCompleted({ urls: ["app://plants/*", "app://signs/*", "app://recipes/*"] }, (d) => d.statusCode === 404 && missing.push(d.url));
   await cacheModels();
   w = await open(`app://plants/index.html?fakeapp=plants`, "/plant-namer.html");
   try {
@@ -2340,6 +2342,33 @@ async function checkOwnApps() {
     out.signsIos = { url: w.win.webContents.getURL().replace(/^app:\/\/[^/]+/, ""), selfTest: await w.selfTest() };
   } catch (err) {
     out.signsIos = { error: String((err && err.message) || err) };
+  } finally {
+    w.win.destroy();
+  }
+
+  // Recipe Builder (2026-12-31), the same way: a video opened as a copy and its clips cut by its own video converter
+  // (ffmpeg.wasm, in the app), its steps found with its model, downloaded as the app does, and the page saved on the phone.
+  w = await open(`app://recipes/index.html?fakeapp=recipes`, "/recipe-builder.html");
+  try {
+    out.recipesAndroid = { url: w.win.webContents.getURL().replace(/^app:\/\/[^/]+/, ""), ...(await w.js(`(async () => {
+      ${UNTIL}
+      await until(() => window.RecipeBuilder);
+      const r = { title: document.title, back: !!document.querySelector("a.back-link"), plugins: Object.keys(Capacitor.Plugins).sort().join() };
+      r.selfTest = await RecipeBuilder.selfTest();
+      r.fits = document.documentElement.scrollWidth <= innerWidth;
+      return r;
+    })()`)) };
+    out.recipesAndroid.canGoBack = (w.win.webContents.navigationHistory || w.win.webContents).canGoBack();
+  } catch (err) {
+    out.recipesAndroid = { ...(out.recipesAndroid || {}), error: String((err && err.message) || err) };
+  } finally {
+    w.win.destroy();
+  }
+  w = await open(`app://recipes/index.html?fakeplatform=ios&selftest=1`, "/recipe-builder.html");
+  try {
+    out.recipesIos = { url: w.win.webContents.getURL().replace(/^app:\/\/[^/]+/, ""), selfTest: await w.selfTest() };
+  } catch (err) {
+    out.recipesIos = { error: String((err && err.message) || err) };
   } finally {
     w.win.destroy();
     session.defaultSession.webRequest.onCompleted(null);
@@ -2393,6 +2422,13 @@ async function checkOwnApps() {
     JSON.stringify({ ...sa, missing }));
   check("Sign Reader (iPhone): its self-test runs by itself on its page and passes",
     !si.error && si.url === "/sign-reader.html" && si.selfTest && si.selfTest.ok === true && si.selfTest.ownApp === true && si.selfTest.back === false && si.selfTest.models === "ready", JSON.stringify(si));
+  const recA = out.recipesAndroid || {}, recI = out.recipesIos || {}, recT = recA.selfTest || {};
+  check("Recipe Builder (Android): with only its own files (none missing), its first page opens its page in its place (Back leaves the app), with only its own plugins and no Back to tracker; its own check: a video the phone can't play opened as a copy, each step of a recipe found in it with the model, and the page made and saved, all on the phone",
+    !recA.error && recA.url === "/recipe-builder.html" && !recA.canGoBack && recA.title === "Recipe Builder" && !recA.back && recA.plugins === "Filesystem,Remote,Screen,Share" && recA.fits &&
+      recT.ok === true && recT.ownApp === true && /^3 steps found/.test(recT.said) && recT.note.startsWith("Saved to Documents/Hand Tracker") && !missing.length,
+    JSON.stringify({ ...recA, missing }));
+  check("Recipe Builder (iPhone): its self-test runs by itself on its page and passes",
+    !recI.error && recI.url === "/recipe-builder.html" && recI.selfTest && recI.selfTest.ok === true && recI.selfTest.ownApp === true && recI.selfTest.back === false && /^3 steps found/.test(recI.selfTest.said), JSON.stringify(recI));
 }
 
 // The iPhone app (ios/: the same bundle, with Capacitor's iOS bridge, stood in for here with

@@ -7,8 +7,8 @@
  *                                          Raspberry Pi OS) and other ARM boards; built on Linux
  *   node scripts/dist.js mac               macOS (.dmg) for this Mac's processor, built on a Mac
  *   node scripts/dist.js mac --x64         macOS (.dmg) for Intel Macs (or --arm64: Apple silicon)
- *   ... --app mouse | remote | converter | models | plants | signs | cluster | clustercall   Hand Mouse, Remote Recording, Recording Converter, 3D Models, Plant & Fungus Namer,
- *                                          Sign Reader, Cluster or Cluster Call, the
+ *   ... --app mouse | remote | converter | models | plants | signs | recipes | cluster | clustercall   Hand Mouse, Remote Recording, Recording Converter, 3D Models, Plant & Fungus Namer,
+ *                                          Sign Reader, Recipe Builder, Cluster or Cluster Call, the
  *                                          apps of their own built from this one: the same files,
  *                                          their own name, ID, start page (electron/main.js
  *                                          reads appKind) and files' names, so each installs
@@ -68,6 +68,13 @@ const APPS = {
     camera: "Sign Reader watches the signs you or someone else makes, to write them down.",
     rules: ["viture"], // (webcams only, no hand mouse; VITURE glasses)
   },
+  // (Recipe Builder: its page alone, 2026-12-31)
+  recipes: {
+    name: "Recipe Builder", id: "com.handtracker.recipes", slug: "recipe-builder", file: "RecipeBuilder",
+    synopsis: "Turn a cooking video and its recipe into one page with a clip next to each step",
+    camera: "Recipe Builder doesn't use the camera.",
+    rules: [], // (no cameras, no hand mouse, no view for XR glasses)
+  },
   cluster: {
     name: "Cluster", id: "com.handtracker.cluster", slug: "hand-tracker-cluster", file: "Cluster",
     synopsis: "Your Raspberry Pis in one place: their health, camera rigs and updates",
@@ -87,7 +94,7 @@ const APPS = {
 const appAt = process.argv.indexOf("--app");
 const appKind = appAt >= 0 ? process.argv[appAt + 1] : null;
 if (appAt >= 0 && !APPS[appKind]) {
-  console.error("--app is mouse (Hand Mouse), remote (Remote Recording), converter (Recording Converter), models (3D Models), plants (Plant & Fungus Namer), signs (Sign Reader), cluster (Cluster) or clustercall (Cluster Call).");
+  console.error("--app is mouse (Hand Mouse), remote (Remote Recording), converter (Recording Converter), models (3D Models), plants (Plant & Fungus Namer), signs (Sign Reader), recipes (Recipe Builder), cluster (Cluster) or clustercall (Cluster Call).");
   process.exit(1);
 }
 // The commit it's built from (Cluster's service reads it from a Pi's Hand Tracker, to tell whether

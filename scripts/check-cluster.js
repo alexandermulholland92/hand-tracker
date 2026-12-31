@@ -251,7 +251,7 @@ app.whenReady().then(async () => {
     })()`));
     const fileRe = process.platform === "win32" ? /-1\.\d+\.\d+-portable\.exe$/ : process.platform === "darwin" ? /-mac-(arm64|x64)\.dmg$/ : /_(amd64|arm64)\.deb$/;
     check("This computer's apps: Cluster here, the others not yet, each with a download of this system's file from the Latest build",
-      !!mine && mine.list.length === 9 && mine.list.find((a) => a.kind === "cluster").here && mine.list.filter((a) => !a.here).every((a) => fileRe.test(a.file)
+      !!mine && mine.list.length === 10 && mine.list.find((a) => a.kind === "cluster").here && mine.list.filter((a) => !a.here).every((a) => fileRe.test(a.file)
         && a.url.startsWith("https://github.com/alexandermulholland92/hand-tracker/releases/download/latest-build/")) && /This computer's apps/.test(mine.btn) && /not on this computer/.test(mine.box),
       mine);
     await js(`document.getElementById("phoneAppsBox").hidden = true; true`);

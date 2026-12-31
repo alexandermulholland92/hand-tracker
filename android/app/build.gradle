@@ -108,6 +108,12 @@ android {
             dimension "app"
             applicationId "com.handtracker.signs"
         }
+        // Recipe Builder (recipes: recipe-builder-app.html as its index.html, 2026-12-31): its page alone, with only its own
+        // files (build-web.js --recipes).
+        recipes {
+            dimension "app"
+            applicationId "com.handtracker.recipes"
+        }
         // Cluster Call (clustercall: cluster-call.html first): video calls between your own devices over Tailscale.
         clustercall {
             dimension "app"
@@ -182,6 +188,7 @@ android {
         models.assets.srcDirs = ["src/models/assets"]
         plants.assets.srcDirs = ["src/plants/assets"]
         signs.assets.srcDirs = ["src/signs/assets"]
+        recipes.assets.srcDirs = ["src/recipes/assets"]
         cluster.assets.srcDirs = ["src/cluster/assets"]
         play.assets.srcDirs = ["src/play/assets"]
     }
