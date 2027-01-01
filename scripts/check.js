@@ -1850,7 +1850,7 @@ async function checkPlantNamer(js) {
     JSON.stringify(o.several ? { several: sv, views: vw } : { error: out.error }));
   check("Where you are: the Bay Area unless another's picked; California and North America name what's shown again with their own weights and numbers, remembered; the Bay Area again as before; Hand Tracker's page (its cameras' 🌿) follows",
     !out.error && pl.menu === "Bay Area,California,North America" && pl.first === "bay-area" && pl.ca.place === "california" && pl.ca.said && pl.ca.stored === "california" && /^California\|about 8 times in 10\|/.test(pl.ca.numbers) &&
-      pl.na.place === "north-america" && pl.na.said && pl.na.stored === "north-america" && /^North America\|about 3 times in 4\|/.test(pl.na.numbers) && pl.na.share < pl.ca.share && pl.ca.share !== pl.bay0 &&
+      pl.na.place === "north-america" && pl.na.said && pl.na.stored === "north-america" && /^North America\|nearly 8 times in 10\|/.test(pl.na.numbers) && pl.na.share < pl.ca.share && pl.ca.share !== pl.bay0 &&
       pl.bay.place === "bay-area" && pl.bay.said && Math.abs(pl.bay.share - pl.bay0) < 1e-6 && /^the Bay Area\|/.test(pl.bay.numbers) && out.follows === "california,bay-area",
     JSON.stringify(o.places ? { places: pl, follows: out.follows } : { error: out.error }));
   check("Plant & Fungus Namer on the website: linked at the top, its page there names the photo with the site's own copy of the model (in its parts) and names",

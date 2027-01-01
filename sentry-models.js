@@ -10,9 +10,9 @@
  *     run 11's, half each, 2026-12-22), its kinds in models/kinds.js.
  *   second: the second look (second-look.js): a model of another kind (SSDLite, MobileNetV3) that
  *     finds people and animals in a black-and-white close-up (nightlook9, run 11's, 2026-12-25).
- * And the plant namer's (a beta, plant-namer.js), the same way, from the plant-models-4 release, or on the
+ * And the plant namer's (a beta, plant-namer.js), the same way, from the plant-models-5 release, or on the
  * website from its own copy beside the page (site):
- *   plants: the model (plants4, YOLO11s-cls), plantNames: its names (JSON).
+ *   plants: the model (plants5, YOLO11s-cls), plantNames: its names (JSON).
  * And Sign Reader's (sign-reader.js), as the plant namer's, from the sign-models-1 release:
  *   signs: which of 250 signs a movement is, spelling: fingerspelled letters, sentences: the words read as an English
  *   sentence, sentencePieces: its word pieces (JSON).
@@ -34,16 +34,16 @@
     finder: { name: "animals10-11.onnx", url: RELEASES + "sentry-models-5/animals10-11.onnx", size: 13338269, sha256: "5e39f3eaab681d9633464f741b60a2c59bb91ba105d2802bf6f1d84d3682f136" },
     second: { name: "nightlook9.onnx", url: RELEASES + "sentry-models-6/nightlook9.onnx", size: 8982877, sha256: "a07b869aee7c594c22c6709c68571214c8e8ea3450c5a0c2bb8ea303d998101b" },
   };
-  // The plant namer's (a beta: plant-namer.js), from the plant-models-4 release: plant run 4 (YOLO11s-cls trained for
-  // this app on iNaturalist's open photos of 25,682 plants and fungi of North America, on from run 3's, 2026-12-23; its last layer in 8 bits) and its names (each
+  // The plant namer's (a beta: plant-namer.js), from the plant-models-5 release: plant run 4's third session (YOLO11s-cls trained for
+  // this app on iNaturalist's open photos of 25,682 plants and fungi of North America, 2027-01-01; its last layer in 8 bits) and its names (each
   // kind's, its genus's and family's, how much Bay Area sightings count, and when it answers with each).
-  const PLANT_BASE = "https://github.com/alexandermulholland92/hand-tracker/releases/download/plant-models-4/";
+  const PLANT_BASE = "https://github.com/alexandermulholland92/hand-tracker/releases/download/plant-models-5/";
   // site: the website's own copy, beside its page (scripts/build-web.js --website puts it there). parts: the big one in
   // pieces of partBytes, beside it on the release and the website, which a phone and the website download (a phone's
   // app hands a download to the page as text: 30 MB at once crashed the page; the whole is checked once joined).
-  const PLANT_PARTS = [1, 2, 3, 4, 5, 6, 7].map((i) => "plants4.onnx.part" + i);
-  MODELS.plants = { name: "plants4.onnx", url: PLANT_BASE + "plants4.onnx", size: 55312631, sha256: "46b522eb4a4af733da9e2929bd09b67ce640bc19b7357aeafdfa110cd087806a", site: "plant-models/plants4.onnx", parts: PLANT_PARTS, partBytes: 8388608 };
-  MODELS.plantNames = { name: "plants4-names.json", url: PLANT_BASE + "plants4-names.json", size: 1793135, sha256: "6fe0f84722d0a1988159cc966f989e69750c40af2be7d28b969da815797193cc", site: "plant-models/plants4-names.json" };
+  const PLANT_PARTS = [1, 2, 3, 4, 5, 6, 7].map((i) => "plants5.onnx.part" + i);
+  MODELS.plants = { name: "plants5.onnx", url: PLANT_BASE + "plants5.onnx", size: 55312631, sha256: "fac80c413a638d99be82eff0623643d5fce94f2fe5ac2ac7c2c200c8a45d2299", site: "plant-models/plants5.onnx", parts: PLANT_PARTS, partBytes: 8388608 };
+  MODELS.plantNames = { name: "plants5-names.json", url: PLANT_BASE + "plants5-names.json", size: 1793135, sha256: "554dabc6024458e7ae369fc4a5fb242b8c2859309c02225cda4a578e583bb802", site: "plant-models/plants5-names.json" };
   // Sign Reader's (a beta: sign-reader.js), from the sign-models-1 release: Hoyeol Sohn's networks from Google's two sign
   // language contests (2023; whose data and licences: THIRD_PARTY_NOTICES.md), put into ONNX files for this app.
   const SIGN_BASE = RELEASES + "sign-models-1/";
@@ -74,7 +74,7 @@
     MODELS[key] = { name, url: RELEASES + "recipe-models-1/" + name, size, sha256, site: "recipe-models/" + name, parts, partBytes: 8388608 };
   }
   MODELS.recipePieces = { name: "recipe1-pieces.txt", url: RELEASES + "recipe-models-1/recipe1-pieces.txt", size: 524605, sha256: "d308b7377a8ceaa9707a21614fe8c831b9196e197b7aeb69833359362907af02", site: "recipe-models/recipe1-pieces.txt" };
-  const OLD = ["yolov8n_coco.onnx", "animals7.onnx", "nightlook5.onnx", "animals8.onnx", "nightlook6.onnx", "animals10.onnx", "nightlook8.onnx", "plants1.onnx", "plants1-names.json", "plants2.onnx", "plants2-names.json", "plants3.onnx", "plants3-names.json"]; // (sentry-models-1's second look, run 7's: sentry-models-2, run 8's: sentry-models-3, run 10's two: sentry-models-4, plant run 1's: plant-models-1, plant run 2's: plant-models-2, plant run 3's: plant-models-3)
+  const OLD = ["yolov8n_coco.onnx", "animals7.onnx", "nightlook5.onnx", "animals8.onnx", "nightlook6.onnx", "animals10.onnx", "nightlook8.onnx", "plants1.onnx", "plants1-names.json", "plants2.onnx", "plants2-names.json", "plants3.onnx", "plants3-names.json", "plants4.onnx", "plants4-names.json"]; // (sentry-models-1's second look, run 7's: sentry-models-2, run 8's: sentry-models-3, run 10's two: sentry-models-4, plant run 1's: plant-models-1, plant run 2's: plant-models-2, plant run 3's: plant-models-3, plant run 4's second session's: plant-models-4)
   const DB = "hand-tracker-models"; // (a phone's IndexedDB: each model, by its name)
 
   // A download over a gap in the connection: tried again by itself every few seconds, for up to a minute after it

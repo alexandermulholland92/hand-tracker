@@ -4,8 +4,8 @@
  * and an app of its own, Plant & Fungus Namer, plant-namer.html and plant-namer-page.js, its card out of
  * Hand Tracker, which keeps the 🌿 on its cameras behind More settings' "Plant namer on cameras (beta)",
  * off unless turned on; in the apps and on the website): it names the
- * plant or fungus in a picture, or at a spot in it, as iNaturalist does. Its model (plant run 4,
- * 2026-12-23: YOLO11s-cls trained for this app, on from plant run 3's, on iNaturalist's open photos of
+ * plant or fungus in a picture, or at a spot in it, as iNaturalist does. Its model (plant run 4's third session,
+ * 2027-01-01: YOLO11s-cls trained for this app, on from the second's, on iNaturalist's open photos of
  * 25,682 plants and fungi of North America) is downloaded the first time it's wanted and checked
  * (sentry-models.js's "plants", 55.3 MB, and "plantNames", its names), and runs in a worker of its own
  * (plant-namer-worker.js).
@@ -14,16 +14,16 @@
  * clicked or tapped (half that). Bay Area sightings count for more (the user's choice of species,
  * 2026-11-25): each kind's share is weighed by (its sightings / its training photos) ^ 0.5, a Bay
  * Area sighting counting ten times one elsewhere in California (plantNames' weights; chosen on the
- * validation photos: tools/plants_answer.py). It answers with the species when its share is 0.22 or
- * more, else the genus (0.46), else the family (0.74), else it isn't sure: each right 9 times in 10
+ * validation photos: tools/plants_answer.py). It answers with the species when its share is 0.25 or
+ * more, else the genus (0.65), else the family (0.81), else it isn't sure: each right 9 times in 10
  * on validation, as common as each kind is in the Bay Area. On the test photos, counted that way:
- * its first guess right 83% of the time, its five 94%, a species it names 87% (93% of photos). It
+ * its first guess right 84% of the time, its five 94%, a species it names 88% (93% of photos). It
  * shows its five likeliest species beside. It never says whether anything is safe to eat.
  *
  * Where you are (the user, 2026-12-23: "Choose where you are"): California or all of North America instead, picked on
  * Plant & Fungus Namer's page, never looked up; remembered on this device, for Hand Tracker's cameras too. Their weights
- * and limits: plant-places.js. On the test photos, as common as in California, its first guess right 80% of the time and
- * its five 93%; as in North America 76% and 92% (with the Bay Area's weights: 59% and 84%).
+ * and limits: plant-places.js. On the test photos, as common as in California, its first guess right 82% of the time and
+ * its five 94%; as in North America 78% and 93% (with the Bay Area's weights: 64% and 86%).
  * Several photos of one plant (the user, the same day), named together: plant-namer-worker.js's together().
  *
  *   PlantNamer.prepare(now)             // downloaded (once) and loaded, if it isn't; tried again a minute after it fails

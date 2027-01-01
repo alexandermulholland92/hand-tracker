@@ -43,7 +43,7 @@
   const PLACES = {
     "bay-area": { name: "Bay Area", said: "the Bay Area", first: "about 8 times in 10", five: "9 in 10" },
     california: { name: "California", said: "California", first: "about 8 times in 10", five: "9 in 10" },
-    "north-america": { name: "North America", said: "North America", first: "about 3 times in 4", five: "9 in 10" },
+    "north-america": { name: "North America", said: "North America", first: "nearly 8 times in 10", five: "9 in 10" },
   };
   function about(id) {
     const p = PLACES[id] || PLACES["bay-area"];
