@@ -271,7 +271,7 @@ function checkRigRulesMatch() {
 // (What only the website shows: the user, 2026-12-26, "Show it only in a web browser, not inside the Android, desktop or
 // iPhone apps": Google Play's badge and the overview page. In a page of the apps: neither shown, nothing asked for; and
 // neither is in the apps' files.)
-const WEBSITE_ONLY = ["google-play-badge.png", "overview.html", "overview.js"];
+const WEBSITE_ONLY = ["google-play-badge.png", "overview.html", "overview.js", "privacy-torc.html"];
 const NOT_THE_WEBSITE = `(() => { const $ = (id) => document.getElementById(id); return $("playBadge").hidden && !$("playBadge").children.length && $("overviewLink").hidden && $("downloadMenu").hidden; })()`;
 const withoutWebsiteFiles = (...folders) => folders.flatMap((dir) => WEBSITE_ONLY.filter((f) => fs.existsSync(path.join(dir, f))));
 async function checkPlayApp() {

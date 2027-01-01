@@ -71,8 +71,9 @@ const APP_FILES = [
 ];
 
 // Only on the website, not in the apps (the user, 2026-12-26: "Show it only in a web browser, not inside the Android,
-// desktop or iPhone apps"): Google Play's badge and the overview page.
-const WEBSITE_FILES = ["google-play-badge.png", "overview.html", "overview.js"];
+// desktop or iPhone apps"): Google Play's badge and the overview page. And the privacy policy of Torc, an
+// app of its own, which no page links to.
+const WEBSITE_FILES = ["google-play-badge.png", "overview.html", "overview.js", "privacy-torc.html"];
 
 // Hand Mouse: the hand mouse alone (hand-mouse.html), this phone's control window (Android), and
 // the hand browser's pointer (web-pc.js, iPhone).
