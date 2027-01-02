@@ -658,6 +658,7 @@ def runner_tick(node):
         else:
             keep_caps(node)
             unstick(node)
+            ask_in_turn(node)
     elif running:
         stop_here(node, "%s asked it to stop" % home["name"])
 
@@ -722,6 +723,57 @@ def unstick(node, now=None, read=None, online=None):
     start_here(node, _run["where"] or "local", _run["names"] or [])
 
 
+# Its torrents' trackers asked one torrent after another (the user, 2027-01-01, pi: "can you fix the pauses?").
+# Transmission's queue starts seeding torrents ten at a time, and ten more every half hour (the first ones "stalled" by
+# then); each asks its trackers as it starts, and again about every half hour. So more and more of them asked at the
+# same moment: that evening, with Transmission started on pi at 19:47, the router got slow within seconds of every half
+# hour's mark for another computer too, for a minute or two, 12 times of 12, and pi's tunnel dropped at 7 of them. (What
+# it is that the router minds isn't known: at the mark that was measured, pi sent only about a quarter more packets.) So,
+# once after each start, with the time spread evenly over ASK_S: the torrents still waiting to seed are started one by
+# one (only while fewer than the queue's size are sending something, which is what its size is for), then the ones it had
+# started itself are asked again one by one. Their next asks come as far apart. Downloads, and torrents that are paused,
+# are left alone.
+ASK_S, ASK_GAP_S, ASK_AFTER_S = 28 * 60, 60, 60  # (done before the first ones would ask again by themselves, all at once)
+_turn = {"of": None, "left": [], "gap": 0, "next": 0}
+
+
+def ask_in_turn(node, now=None, ask=None):
+    now = time.time() if now is None else now
+    mem = node.memory("apps")
+    started = mem.get("started")
+    if not isinstance(started, dict) or started.get("inTurn") or _run["starting"]:
+        return
+    at = started.get("at") or 0  # (0: started by a version that didn't write it)
+    if now - at < ASK_AFTER_S:  # (it has read its torrents by then)
+        return
+    ask = ask or (lambda method, args: rpc("127.0.0.1", tr_port(node), method, args, timeout=10))
+    try:
+        if _turn["of"] != at:
+            got = ask("torrent-get", {"fields": ["hashString", "status", "queuePosition"]}).get("torrents") or []
+            left = [t["hashString"] for s in (5, 6) for t in sorted((t for t in got if t.get("status") == s), key=lambda t: t.get("queuePosition") or 0)]
+            _turn.update(of=at, left=left, gap=min(ASK_GAP_S, ASK_S / max(1, len(left))), next=now)
+        while _turn["left"] and now >= _turn["next"]:
+            got = ask("torrent-get", {"fields": ["hashString", "status", "peersGettingFromUs"]}).get("torrents") or []
+            h = _turn["left"][0]
+            status = next((t.get("status") for t in got if t.get("hashString") == h), None)
+            if status == 5:
+                s = ask("session-get", {"fields": ["seed-queue-enabled", "seed-queue-size"]})
+                if s.get("seed-queue-enabled") and sum(1 for t in got if t.get("status") == 6 and t.get("peersGettingFromUs")) >= (s.get("seed-queue-size") or 1):
+                    _turn["next"] = now + _turn["gap"]
+                    return
+                ask("torrent-start-now", {"ids": [h]})
+            elif status == 6:
+                ask("torrent-reannounce", {"ids": [h]})
+            _turn["left"].pop(0)
+            if status in (5, 6):  # (one paused or removed since takes no turn)
+                _turn["next"] = max(_turn["next"] + _turn["gap"], now - _turn["gap"])
+    except (RuntimeError, OSError, ValueError):
+        return
+    if not _turn["left"]:
+        started["inTurn"] = True  # (kept through this service's restarts; gone with the next start's note)
+        mem.save()
+
+
 def kept(node, where, names):
     """Whether the Transmission running here is the one this service started before it restarted, with these
     files: its note says so, or, with no note (started by a version that didn't write one), it's this Pi's own
@@ -747,7 +799,7 @@ def start_here(node, where, names):
                     return
                 _run.update(names=names, where=where, error=None, caps=None)
                 mem = node.memory("apps")
-                mem["started"] = {"where": where, "names": list(names), "relay": relay}  # (kept through this service's restarts)
+                mem["started"] = {"where": where, "names": list(names), "relay": relay, "at": time.time()}  # (kept through this service's restarts)
                 mem.save()
                 node.event("apps", "Transmission started here, in this PC's Linux (its files from %s)." % where)
                 return
@@ -760,7 +812,7 @@ def start_here(node, where, names):
             if a.get("ok"):
                 _run.update(names=names, where=where, error=None, caps=None)
                 mem = node.memory("apps")
-                mem["started"] = {"where": where, "names": list(names)}  # (kept through this service's restarts)
+                mem["started"] = {"where": where, "names": list(names), "at": time.time()}  # (kept through this service's restarts)
                 mem.save()
                 node.event("apps", "Transmission started here%s." % ("" if where == "local" else " (its files from " + where + ")"))
             else:

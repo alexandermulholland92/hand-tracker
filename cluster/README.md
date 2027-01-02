@@ -364,6 +364,10 @@ for that Pi.
     again within the hour, and given up after 3 restarts that didn't help, until something downloads.
     Never while the internet itself is away, for a torrent nobody shares, while any download has a
     peer, or with only seeding torrents.
+  - **Trackers asked one torrent after another:** after each start, the torrents waiting to seed are
+    started one by one over half an hour, instead of ten at the same moment every half hour, and the
+    first ones are asked again one by one. So their trackers are asked a few at a time from then on
+    too, not in bursts: at each burst, a home router had got slow for a minute or two.
   - **On the Pis:** Debian's `transmission-daemon` runs as your account (`ht-cluster-transmission`,
     started by the root helper), with its settings in `~/.local/share/ht-cluster/transmission`.
 
@@ -615,6 +619,13 @@ python3 cluster/test_unstick.py
 
 This checks the stuck Transmission's restart, with Transmission's answers, the internet and the
 clock stood in for.
+
+```bash
+python3 cluster/test_in_turn.py
+```
+
+This checks that the torrents ask their trackers one after another after a start, with Transmission
+and the clock stood in for.
 
 ```bash
 npm run check:cluster
